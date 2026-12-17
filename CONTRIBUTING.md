@@ -3,7 +3,20 @@
 ## Development loop
 
 Use stable Rust, edition 2024. Keep your native host toolchain. Install rustfmt, Clippy,
-`just`, and `cargo-deny` as described in the [README](README.md). Check in Cargo.lock.
+`just`, and `cargo-deny` as shown below. Check in Cargo.lock.
+
+After [setting up Blitz](README.md#build-from-source), install the development checks.
+
+```sh
+rustup component add rustfmt clippy
+cargo install --locked cargo-deny
+just check
+```
+
+For a quick test with Rust alone, run `cargo test --locked --workspace`. `just run` builds
+`blitz-server` before starting Blitz, which looks for it beside its own executable. A running
+server locks that file, so close every Blitz window before rebuilding the server. Set
+`BLITZ_SERVER_DIR` to a folder of your own to run a separate server, for example while testing.
 
 | Command | Purpose |
 | --- | --- |

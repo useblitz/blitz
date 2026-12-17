@@ -50,7 +50,7 @@ Activity mode records the set of observed stages per session every five seconds.
 worker discards repetition and ordering within each interval. Empty intervals emit nothing.
 The PTY writer can also send terminal protocol replies, and a frame may reflect a resize
 or input echo. Treat the stages as evidence of activity, not command execution or a
-one-to-one trace. See the [troubleshooting guide](../README.md#troubleshooting-a-stalled-session).
+one-to-one trace. See the [troubleshooting guide](guide.md#troubleshooting-a-stalled-session).
 
 ## Session server
 
