@@ -1,0 +1,44 @@
+id = "blitz.neovim-tokyo-night-day"
+name = "Neovim Tokyo Night Day"
+version = "0.1.0"
+description = "A unified Neovim Tokyo Night Day theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#e1e2e7"
+foreground = "#3760a0"
+active_text = "#243e68"
+muted = "#585f7c"
+border = "#b4bad1"
+hover = "#d6d9e4"
+active = "#c6cce0"
+accent = "#2856af"
+danger = "#b92038"
+warning = "#845400"
+
+[contributes.theme.terminal]
+foreground = "#3760a0"
+cursor = "#3760a0"
+black = "#171821"
+white = "#484e66"
+
+[contributes.theme.syntax]
+keyword = "#b2294e"
+string = "#48691c"
+function = "#845400"
+variable = "#2959aa"
+constant = "#7841ad"
+type_name = "#006984"
+comment = "#585f7c"
+
+[contributes.theme.bright]
+red = "#962242"
+green = "#3c5818"
+yellow = "#6f4700"
+blue = "#224b8f"
+magenta = "#653791"
+cyan = "#00586f"
+white = "#585f7c"

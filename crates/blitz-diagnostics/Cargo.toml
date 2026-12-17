@@ -1,0 +1,21 @@
+[package]
+name = "blitz-diagnostics"
+description = "Bounded, content-free local diagnostics for Blitz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blitz-settings = { path = "../blitz-settings", version = "0.1.0" }
+blitz-core = { path = "../blitz-core", version = "0.1.0" }
+dirs = "6"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+id = "blitz.sounds"
+name = "Blitz Sounds"
+version = "0.1.0"
+description = "Two crisp mechanical impacts with a low, damped thump."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.sounds]
+clack = true
+pitch = 75
+decay_ms = 48
+brightness = 80

@@ -1,0 +1,44 @@
+id = "blitz.macos-basic"
+name = "macOS Basic"
+version = "0.1.0"
+description = "The Basic profile of macOS Terminal for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#808080"
+border = "#d9d9d9"
+hover = "#f2f2f2"
+active = "#e5e5e5"
+accent = "#007aff"
+danger = "#e50000"
+warning = "#999900"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#7f7f7f"
+black = "#000000"
+white = "#bfbfbf"
+
+[contributes.theme.syntax]
+keyword = "#990000"
+string = "#00a600"
+function = "#999900"
+variable = "#0000b2"
+constant = "#b200b2"
+type_name = "#00a6b2"
+comment = "#666666"
+
+[contributes.theme.bright]
+red = "#e50000"
+green = "#00d900"
+yellow = "#e5e500"
+blue = "#0000ff"
+magenta = "#e500e5"
+cyan = "#00e5e5"
+white = "#e5e5e5"

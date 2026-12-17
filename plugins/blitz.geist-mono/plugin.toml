@@ -1,0 +1,14 @@
+id = "blitz.geist-mono"
+name = "Geist Mono"
+version = "0.1.0"
+description = "Geist Mono, the default terminal font. Ships with Blitz."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Geist Mono"
+kind = "monospace"
+license = "OFL-1.1"
+files = [{ path = "GeistMono.ttf" }]

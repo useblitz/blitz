@@ -1,0 +1,234 @@
+# Architecture and performance
+
+The tab model, a native window with tabs, and sessions in a separate session server are
+implemented. The diagram shows the boundaries.
+
+```mermaid
+flowchart LR
+    UI[GPUI frontend] --> Model[Window and pane model]
+    UI <-->|Versioned local IPC| Server[Tokio session server]
+    Server --> Engine[Ghostty VT]
+    Server <--> PTY[ConPTY or Unix PTY]
+    PTY <--> Shell[Managed shell]
+```
+
+The frontend owns windows, focus, selection, and view layout. A tab ID survives reordering
+and cross-window transfers. Dragging a tab out of a window opens a new one at the pointer;
+dropping it on another Blitz window attaches the same server session on that window's client
+connection before the source detaches, so the shell keeps running. Panes are tabs. `blitz_core::Panes` groups tabs shown together into
+a binary tree of splits. It handles splitting, removal, maximizing, divider dragging with
+pixel minimums, balancing, nudging, and geometric focus with a most-recently-used
+tie-break. It has no GPUI dependency and is unit-tested. The frontend keeps a split's tabs
+contiguous in the strip and gives each pane its own grid size. While a divider is held,
+panes do not resize their sessions. They resize once on release, so shells reflow only once.
+The tab model and frame updates are the same for every pane. The server owns the PTY, process, scrollback, and terminal state.
+Detaching a view and terminating a session are distinct operations. A settings tab needs no
+terminal session. See [ADR 0001](decisions/0001-session-boundary.md).
+
+Keep Ghostty handles on their owning thread. Process terminal replies even with no attached
+view. Account for both cursor positions, styles, graphemes, and cell widths. Isolate elevated
+sessions. Before PTY output reaches Ghostty, `blitz-terminal` rewrites the `OSC 133;A` and
+`OSC 133;N` prompt markers to `133;P`, so shells such as Nushell that redraw their prompt with
+them on every keystroke do not scroll the bottom row. The loopback benchmark transport was for
+synthetic data only.
+
+## Local diagnostics
+
+`blitz-diagnostics` accepts typed events and pipeline stages. This deliberately excludes
+free-form tracing fields and dependencies' messages from the file sink. Map failures to
+fixed categories at the source. Never pass an error message, launch data, terminal content
+or a user-supplied identifier. The correlation tag is the low 32 bits of the client's random
+session ID. Collisions are possible, so use the time window as well.
+
+Each process queues events without waiting for disk. A worker owns the JSON Lines journal,
+rotation and cleanup. The queue holds 1,024 messages. Overload drops diagnostics and reports
+the number lost. An unavailable directory or failed write disables the sink for that run.
+Shutdown waits at most 250 ms, so abrupt exits may omit the last records. The elevated
+server never opens a journal. Its frontend can still report client-side events.
+
+Activity mode records the set of observed stages per session every five seconds. The
+worker discards repetition and ordering within each interval. Empty intervals emit nothing.
+The PTY writer can also send terminal protocol replies, and a frame may reflect a resize
+or input echo. Treat the stages as evidence of activity, not command execution or a
+one-to-one trace. See the [troubleshooting guide](../README.md#troubleshooting-a-stalled-session).
+
+## Session server
+
+`blitz-server` is a per-user background process. The frontend starts it from beside its own
+executable when none answers. The server owns every PTY, shell and Ghostty terminal
+(`blitz-terminal`) on a single-threaded Tokio runtime. The frontend links only `blitz-ipc`
+and `blitz-core`, so no Ghostty type reaches GPUI. The client runs its own small runtime on a
+thread and hands the UI plain channels.
+
+- **Endpoint.** A named pipe that refuses remote clients on Windows, or a Unix socket in a
+  0700 directory elsewhere. The folder is `%LOCALAPPDATA%\Blitz\server`,
+  `$XDG_RUNTIME_DIR/blitz`, or a per-user temporary folder, unless `BLITZ_SERVER_DIR` is set.
+  The first pipe instance or a live socket makes a second server exit at once.
+- **Administrator shells.** On Windows a second server listens on `<endpoint>-elevated`, also
+  through a named pipe, started with a UAC prompt and serving only the frontend process that
+  started it. Its pipe is labelled Medium integrity, admits only the launching user's SID,
+  mixes a random per-process value into its name, and leaves when its last connection closes.
+  Elsewhere the tab runs `sudo` or `doas`
+  in front of the shell. See [ADR 0002](decisions/0002-elevated-sessions.md).
+- **Authentication.** Each server run writes a fresh 256-bit token to the folder after binding.
+  A client must present it in its first message. A wrong token gets no answer.
+- **Protocol.** Little-endian length-prefixed JSON, at most 64 MiB a message. The first
+  message, `Hello`, carries the protocol version and never changes shape. The server refuses
+  other versions with a message the frontend shows in the tab.
+- **Sessions.** Clients choose random 64-bit IDs. Attaching sends a full frame, then only the
+  rows that changed. A connection is ordered and lossless, so updates cannot go missing; a new
+  attachment starts over with a full frame. Frames a slow client has not taken are replaced,
+  not queued.
+- **Lifetime.** A dropped connection detaches its sessions, which keep running. Closing a tab
+  or the window closes them; the frontend waits up to half a second for the server to hear it.
+  A frontend that starts while unattached sessions exist, as after a crash, shows them as
+  tabs. A shell that exits with nobody attached is forgotten. The server exits two seconds
+  after it has neither sessions nor clients, or ten seconds after starting if nobody connects.
+- **Export.** `Export` asks for a session's scrollback and screen as VT text with styles,
+  unwrapped and capped at 8 MiB of the newest lines, plus the folder from OSC 7 or OSC 9;9
+  when it is on
+  this host. A full-screen program is switched off the alternate screen to reach the history,
+  so a frontend exports only sessions it is about to close. `Spawn` may carry such history,
+  which the new terminal replays with a muted "Restored session" line before the shell
+  starts. ConPTY is created to inherit the cursor, so the shell continues below it.
+
+The frontend keeps its workspace in a `workspace` folder inside the data folder, which is
+`BLITZ_DATA_DIR` or `Blitz` in the local application data folder. `layout.json` holds every
+window's tabs, names, pins, order, splits, the focused tab and each tab's session ID and
+launch, and is rewritten whenever any window changes, so a crash keeps it and one window
+never overwrites another. A start reattaches the unattached sessions it names, starts new
+shells for the rest, and opens one window per saved layout. Closing a window exports every
+tab first: folders go into its layout, and with `terminal.restore_history` on, the output
+goes into `history.bin`, sealed with ChaCha20-Poly1305 under a fresh random key per save.
+The key lives in the OS credential store through `keyring`, per workspace folder. The next
+start decrypts, then deletes both file and key. A tampered file, a missing key or no
+credential store means no history, never plaintext. With the setting off, the file and key
+are deleted. The server is not kept alive for this.
+
+Known gaps: a second Blitz process starts fresh when the first process has live sessions
+attached. A maximized pane and the divider being dragged during a crash are not saved.
+Shells inherit the environment of the frontend that started the server. A server from an older
+build keeps running until its sessions end, and a frontend with a different protocol version
+cannot use it until then. A running server locks its executable, so rebuilding `blitz-server`
+needs every Blitz window closed. Measure the JSON transport before considering a binary
+encoding or shared memory.
+
+Shells come from declarative plugins (`blitz-plugins`). A plugin is a directory with a
+`plugin.toml` and the files it names, like `plugins/blitz.nushell`. Its `[compatibility]`
+table is required and lists the operating systems, and optionally architectures, it supports.
+Each shell may narrow that list but never widen it. Unknown keys and platform names are errors.
+An incompatible plugin contributes nothing. Explicit system integrations use `program` candidates
+(absolute paths, `${VAR}` expansions, or names on `PATH`) and are hidden if none resolve.
+A shell's logo is an SVG or PNG inside the plugin, with its license notice beside it. The bundled
+plugins are compiled in. A tab keeps the `Launch` it started with, so duplicating or reopening
+it runs the same shell. Administrator tabs keep their shell but not the elevated server, so
+duplicating one, splitting it or restarting Blitz starts an ordinary shell.
+
+### Managed shells
+
+New shell plugins declare one `[[contributes.shells.packages]]` per OS and architecture.
+Blitz lists matching packages even on a clean machine. Each entry supplies an HTTPS ZIP or
+tar.gz URL, the archive SHA-256, the exact executable member and its SHA-256. Verify release
+checksums against upstream before recording pins. Managed and system sources are mutually
+exclusive. The shell ID supplies the local file name, with `.exe` on Windows.
+
+On launch the frontend prepares the package on a background worker. `blitz-fetch` verifies
+the archive before parsing it and the executable before publishing it atomically under
+`downloads/<plugin>/<shell>/<sha256>/`. Concurrent installers lock that directory and recheck
+the cache. A valid cached binary needs no network. Opening a new tab retries a failed setup.
+Closing a pending tab prevents a late launch. Only the resolved launch goes to the server.
+
+For a portable distribution, `runtime_sha256` pins the whole installation. The frontend
+stages regular files in a temporary directory, checks the executable and the complete tree,
+then publishes the directory under its digest. Every launch checks the tree again. To
+generate a runtime pin, unpack the verified upstream archive into a clean directory and run
+`cargo run -p blitz-fetch --example pin -- --runtime DIRECTORY`. The digest covers sorted
+slash-separated file names, lengths and contents. The entry point must be at the archive root.
+
+Blitz expands a standalone `${profile}` argument or environment value to
+`profiles/<plugin>/<shell>` under the
+same data root. This directory survives version changes and cache removal. Nushell uses
+`--config-home` to isolate its config, environment file, history and plugin registry.
+PowerShell uses a private startup script and history file via `BLITZ_SHELL_PROFILE`.
+The private profile provides no process sandbox.
+
+When `terminal.open_command` is enabled (the default), Blitz prepares a `bin/` directory under
+the same data root on Windows (`open.cmd` and a POSIX `open` wrapper for Git Bash) and Linux
+(`open` delegating to `xdg-open` or `gio open`), and prepends it to `PATH` for new tabs. macOS
+already ships `/usr/bin/open`. For interactive Nushell launches on every platform, Blitz passes
+`-e` to forward `open` to `^open` so Nushell's file-reading built-in does not shadow it.
+
+### Settings and fonts
+
+The Settings tab is a single application page. Its reserved ID is excluded from session
+layouts, pane operations and history. Closing it returns to the last focused terminal.
+
+Settings (`blitz-settings`) live in `settings.toml`. Each edit from the tab rereads the file,
+validates one setting, preserves unrelated keys and comments, and replaces the file through a
+temporary file in the same directory. Writes run in order off the UI thread. A broken file
+must be corrected in the system editor before the form can save.
+One schema validates the file, supplies the defaults and generates the commented template
+written on first launch. An unusable value falls back to its default and is reported with its
+line. A file that does not parse is rejected whole, and the last valid settings stay in force.
+Each file that parses is copied to `settings.last-valid.toml`, so a start with a broken file
+uses that copy instead of every default.
+`prefs.json` holds choices made in menus and is written by Blitz through a temporary file.
+The UI polls the settings file's size and modification time twice a second off the UI
+thread. This needs no file-watching dependency and also catches editors that save by
+replacing the file.
+
+Font plugins supply a family and either bundled bytes or a download with a SHA-256 pin per
+file. The frontend registers bundled and cached fonts at startup. It uses `blitz-fetch` off
+the UI thread for missing families requested by settings. Range reads let the downloader
+extract individual ZIP members. New fonts invalidate cached glyph coverage.
+
+Each theme plugin contributes one complete palette. The frontend resolves `ui.theme` by
+display name, ignoring ASCII case. An unknown name raises a settings warning and uses
+Blitz Dark. The session server sends optional color sources alongside the existing RGB
+fallbacks. Old frames without these fields still render with their original RGB values.
+The frontend resolves ANSI slots 0–15 and inverse defaults at paint time, so changing themes
+recolors existing frames without rewriting scrollback or restarting the PTY. Explicit RGB,
+extended palette entries and program-modified palette colors retain their resolved values.
+
+Localization plugins contribute one language tag and a TOML string table. Sections nest in
+the file and flatten to dotted message keys. The frontend resolves `ui.language` ignoring
+case, with English built in and `blitz.de` bundled for German. Missing keys or translations
+whose `{placeholder}` set differs from the English source fall back to English, and an
+unknown tag warns and uses English. Validation problems carry structured kinds so the
+interface can render them in the active language. Third-party diagnostics, shell output and
+terminal content keep the text their source provides.
+
+Executable plugin tabs run on `wasmi` (`blitz-plugins::wasm`). Each tab has its own store with
+32 MiB of linear memory, four tables, per-call fuel and a bounded action queue. Plugins never
+receive native handles. Host imports expose a theme-aware character grid with style bits,
+Unicode text and paste callbacks, extended keys, pointer events, clipboard copy, a native file
+picker, and file storage scoped to `<data_dir>/plugin-data/<plugin-id>`. A file chosen through
+the picker is handed to the plugin once; traversal paths are rejected even with `filesystem`.
+
+Permissions remain explicit: `custom_tabs`, `keyboard_input`, `mouse_input`, `timers` and
+`filesystem` are implemented today. `terminal_read`, `terminal_write` and `network` stay reserved
+until scoped APIs exist. Callbacks run only from input events, timers, layout changes or file
+selection, never from the paint path. Plugin tabs are saved by catalog id in `layout.json` and
+restored without a terminal session; their private storage survives restarts.
+
+## Windows experiments
+
+Scratch experiments used Windows x64 GNU LLVM, GPUI 0.3, ghostty-vt 0.9 with libghostty-vt
+1.0.1, and portable PowerShell 7.7.1. The prototypes live outside this repository.
+
+- GPUI built and prepared 40 rows of Geist Mono in a hidden window. Visible frame pacing,
+  mixed DPI, native drag handoff, and GPU throughput remain unverified.
+- Two successive clients read output from one shell PID. A ConPTY cursor-position request
+  stalled startup until the server forwarded Ghostty's reply.
+- A 240 by 80 ASCII grid took about 255 microseconds to extract and 95 microseconds for
+  synthetic loopback transfer and acknowledgment at the median. These were separate timings
+  with a same-process peer, padded cells, and no real style encoding or GPU presentation.
+- Four concurrent no-profile PowerShell processes reached a custom prompt in 256–267 ms.
+  Each used about 30 MiB private bytes. Measure real incremental tab cost including PTY,
+  scrollback, and rendering before considering dormant tab offloading at 50 MB or more.
+- A minimal Wasmtime experiment interrupted an infinite loop through fuel exhaustion.
+  Validate the Rust host, permissions, and realistic plugin workloads before adoption.
+
+Measure startup, attach time, idle CPU, incremental memory, and end-to-end input latency on
+each OS. Compare frame times with 6.94 ms at 144 Hz and 4.17 ms at 240 Hz. Report the workload,
+hardware, and latency distribution. These budgets are targets.

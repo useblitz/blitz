@@ -1,0 +1,44 @@
+[workspace]
+members = [
+    "crates/blitz-core",
+    "crates/blitz-diagnostics",
+    "crates/blitz-fetch",
+    "crates/blitz-ipc",
+    "crates/blitz-plugins",
+    "crates/blitz-server",
+    "crates/blitz-settings",
+    "crates/blitz-terminal",
+    "crates/blitz-ui",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+dbg_macro = "warn"
+
+[profile.dev.package."*"]
+debug = false
+
+# Debug builds verify hundreds of MB of runtime files when launching a managed shell.
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Distributable binaries trade build time for runtime speed and a smaller footprint.
+[profile.dist]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

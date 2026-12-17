@@ -1,0 +1,33 @@
+[package]
+name = "blitz-ipc"
+description = "The Blitz session protocol, its local endpoint and a frontend client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.1.0" }
+async-channel = "2"
+blitz-core = { path = "../blitz-core", version = "0.1.0" }
+dirs = "6"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

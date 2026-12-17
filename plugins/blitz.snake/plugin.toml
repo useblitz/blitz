@@ -1,0 +1,16 @@
+id = "blitz.snake"
+name = "Snake"
+version = "0.1.0"
+description = "Classic Snake, as a demo of what WebAssembly plugins can do."
+license = "MIT OR Apache-2.0"
+permissions = ["custom_tabs", "keyboard_input", "timers"]
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.tabs]]
+id = "snake"
+name = "Snake"
+icon = "snake.svg"
+wasm = "snake.wasm"
+tick_ms = 70

@@ -1,0 +1,44 @@
+id = "blitz.textmate-twilight"
+name = "TextMate Twilight"
+version = "0.1.0"
+description = "A unified TextMate Twilight theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#141414"
+foreground = "#f8f8f8"
+active_text = "#fcfcfc"
+muted = "#a89f97"
+border = "#49433e"
+hover = "#252321"
+active = "#37332f"
+accent = "#f9ee98"
+danger = "#ff7887"
+warning = "#f9ee98"
+
+[contributes.theme.terminal]
+foreground = "#f8f8f8"
+cursor = "#f8f8f8"
+black = "#0b0b0b"
+white = "#e7e7e7"
+
+[contributes.theme.syntax]
+keyword = "#cf9177"
+string = "#8fba78"
+function = "#f9ee98"
+variable = "#9bbdea"
+constant = "#cf9ac8"
+type_name = "#a5c2a4"
+comment = "#a89f97"
+
+[contributes.theme.bright]
+red = "#daa995"
+green = "#a8c996"
+yellow = "#faf2af"
+blue = "#b1ccef"
+magenta = "#dab0d4"
+cyan = "#b9cfb8"
+white = "#fbfbfb"

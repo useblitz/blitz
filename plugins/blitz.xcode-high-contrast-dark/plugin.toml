@@ -1,0 +1,44 @@
+id = "blitz.xcode-high-contrast-dark"
+name = "Xcode High Contrast Dark"
+version = "0.1.0"
+description = "A unified Xcode High Contrast Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#18171b"
+foreground = "#ffffff"
+active_text = "#ffffff"
+muted = "#858587"
+border = "#3d3c3f"
+hover = "#252428"
+active = "#313134"
+accent = "#8aacff"
+danger = "#e96767"
+warning = "#ebb447"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#ffffff"
+black = "#0d0d0f"
+white = "#ffffff"
+
+[contributes.theme.syntax]
+keyword = "#fc6baa"
+string = "#90cf72"
+function = "#e6cf6e"
+variable = "#8aacff"
+constant = "#e3c4ff"
+type_name = "#6fe0ff"
+comment = "#7cb554"
+
+[contributes.theme.bright]
+red = "#ffa5cc"
+green = "#b2e599"
+yellow = "#f4e49d"
+blue = "#b8ccff"
+magenta = "#f0d9ff"
+cyan = "#acedff"
+white = "#ffffff"

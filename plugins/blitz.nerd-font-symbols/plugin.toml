@@ -1,0 +1,17 @@
+id = "blitz.nerd-font-symbols"
+name = "Symbols Nerd Font"
+version = "0.1.0"
+description = "Nerd Fonts 3.5.1 icons as a fallback font, downloaded the first time it is listed."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Symbols Nerd Font Mono"
+kind = "symbols"
+license = "MIT"
+archive = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip"
+files = [
+    { path = "SymbolsNerdFontMono-Regular.ttf", sha256 = "fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749" },
+]

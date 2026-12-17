@@ -1,0 +1,44 @@
+id = "blitz.atom-one-dark"
+name = "Atom One Dark"
+version = "0.1.0"
+description = "A unified Atom One Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#282c34"
+foreground = "#abb2bf"
+active_text = "#d9dce2"
+muted = "#9098a8"
+border = "#454b56"
+hover = "#323842"
+active = "#3e4451"
+accent = "#61afef"
+danger = "#ff7887"
+warning = "#e5c07b"
+
+[contributes.theme.terminal]
+foreground = "#abb2bf"
+cursor = "#abb2bf"
+black = "#16181d"
+white = "#9fa6b2"
+
+[contributes.theme.syntax]
+keyword = "#e67680"
+string = "#98c379"
+function = "#e5c07b"
+variable = "#61afef"
+constant = "#c678dd"
+type_name = "#56b6c2"
+comment = "#9098a8"
+
+[contributes.theme.bright]
+red = "#e78c93"
+green = "#afd096"
+yellow = "#ebce98"
+blue = "#84c1f3"
+magenta = "#d396e4"
+cyan = "#7bc6cf"
+white = "#d0d4db"

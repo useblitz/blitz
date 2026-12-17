@@ -1,0 +1,20 @@
+id = "blitz.ibm-plex-mono"
+name = "IBM Plex Mono"
+version = "0.1.0"
+description = "IBM Plex Mono 1.1.0, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "IBM Plex Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-mono%401.1.0/ibm-plex-mono.zip"
+files = [
+    { path = "ibm-plex-mono/fonts/complete/ttf/IBMPlexMono-Regular.ttf", sha256 = "fe11304a5fe956d5744e9b6a246cc83d90425245e75a62230044966ca96a7f50" },
+    { path = "ibm-plex-mono/fonts/complete/ttf/IBMPlexMono-Bold.ttf", sha256 = "ca403c56931baef307d20ba64b69acb71abcad61f75e66414661d57484b690ec" },
+    { path = "ibm-plex-mono/fonts/complete/ttf/IBMPlexMono-Italic.ttf", sha256 = "8ebe04c8c6cc82f0be19896ddc61d9935cdd0f027b0173c1945b8d247d7dfc2a" },
+    { path = "ibm-plex-mono/fonts/complete/ttf/IBMPlexMono-BoldItalic.ttf", sha256 = "0e45a5a540992163229d2a29662553f313fab391757ca2ab3dc8f4e0d9be0979" },
+]

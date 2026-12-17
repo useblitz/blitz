@@ -1,0 +1,20 @@
+id = "blitz.jetbrains-mono"
+name = "JetBrains Mono"
+version = "0.1.0"
+description = "JetBrains Mono 2.304, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "JetBrains Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip"
+files = [
+    { path = "fonts/ttf/JetBrainsMono-Regular.ttf", sha256 = "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f" },
+    { path = "fonts/ttf/JetBrainsMono-Bold.ttf", sha256 = "5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb" },
+    { path = "fonts/ttf/JetBrainsMono-Italic.ttf", sha256 = "9d0a1f7a708e6af183f1193b7e81d40da294f5c67682c085d8401c60aac8ded4" },
+    { path = "fonts/ttf/JetBrainsMono-BoldItalic.ttf", sha256 = "4039d5ce0ed225bf9c8b2c8c6436290ae2f356b7e90d70fa666227238324aa3b" },
+]

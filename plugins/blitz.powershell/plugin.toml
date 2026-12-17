@@ -1,0 +1,102 @@
+id = "blitz.powershell"
+name = "PowerShell"
+version = "7.7.1"
+description = "Portable PowerShell 7 with its own profile, plus Windows PowerShell on Windows."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.shells]]
+id = "pwsh"
+name = "PowerShell"
+icon = "pwsh.png"
+args = [
+  "-NoLogo", "-NoProfile", "-NoExit", "-Command",
+  '''
+  $PROFILE = Join-Path $env:BLITZ_SHELL_PROFILE profile.ps1
+  Set-PSReadLineOption -HistorySavePath (Join-Path $env:BLITZ_SHELL_PROFILE history.txt)
+  if (Test-Path -LiteralPath $PROFILE -PathType Leaf) { . $PROFILE }
+  $__BlitzPrompt = ${function:prompt}
+  function global:prompt {
+    $loc = $executionContext.SessionState.Path.CurrentLocation
+    $mark = if ($loc.Provider.Name -eq "FileSystem") { "$([char]27)]9;9;`"$($loc.ProviderPath)`"$([char]27)\" } else { "" }
+    $text = if ($__BlitzPrompt) { & $__BlitzPrompt } else { "PS $loc$(">" * ($nestedPromptLevel + 1)) " }
+    "$mark$text"
+  }
+  '''
+]
+env = { POWERSHELL_UPDATECHECK = "Off", BLITZ_SHELL_PROFILE = "${profile}" }
+
+[[contributes.shells.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell-7.7.1-linux-arm64.tar.gz"
+archive_sha256 = "e406d329edfec0a7c14b97acfce69c58365a4c709c8b682f1b4f71c0988d8ea1"
+member = "pwsh"
+sha256 = "5ce7e0ff2c19192b4b3a7b8c6161d9e77ae97dca81f463e955cb7c2fcfa8df56"
+runtime_sha256 = "1910c51e0c38f454eff3bf60f8f58fee5e9cc625d193175aaf017397a72c7c11"
+
+[[contributes.shells.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell-7.7.1-linux-x64.tar.gz"
+archive_sha256 = "a65a8c81e51dbc4d4f492c737b0a0c635444107748bfb470b04819932dde79eb"
+member = "pwsh"
+sha256 = "474a7114fdefc87d51418e8893a98b20387b0e84d10333cff33604c6c658a5fa"
+runtime_sha256 = "f0608bbd4efa95cecd0fef8bc961c5c1cc0591834ebffb01a5bd95b375c0fbf7"
+
+[[contributes.shells.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell-7.7.1-osx-arm64.tar.gz"
+archive_sha256 = "3f52dfa9246041c054f5014f43662e0823c25ad4a0e61401c878ad15b7863e27"
+member = "pwsh"
+sha256 = "1a1f48c010fb43717c90600749f86451a1bb9fac4f5ce74fa463a37ff0351498"
+runtime_sha256 = "e9d17b4e7383a0e981dc9cbf8cd98edcadcc0f98964fa4b317a0fafa7f20d7ca"
+
+[[contributes.shells.packages]]
+os = "macos"
+arch = "x86_64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell-7.7.1-osx-x64.tar.gz"
+archive_sha256 = "d81d48109194f69b072c2bb518d6adabb5d9b5e7e29df81f1356ab426fb84d90"
+member = "pwsh"
+sha256 = "f6848e94a5b752799e0f4d0b5f3f66342bb217cc53192f1c13cc089a7e744b2e"
+runtime_sha256 = "d7b6a4308af315c9488c5398114e551f432f45bff99e6d83dfb66745b9a80e54"
+
+[[contributes.shells.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-arm64.zip"
+archive_sha256 = "b0717912547d5ec7c1cf02ab61543fe1034ac6d1e91a4bba96d317cab5b9fe42"
+member = "pwsh.exe"
+sha256 = "46000e0da7333b97a1433a699ce5a888223d2020686d76ccc96d899f90a658b1"
+runtime_sha256 = "930ef65cf71e0d614c159c095cbc021c1c2b675b969705e12b47ed5b295f9752"
+
+[[contributes.shells.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip"
+archive_sha256 = "8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48"
+member = "pwsh.exe"
+sha256 = "1d95a10b09d3d2de2afbd95b2094a7de1c4c7196381b73c4a47cb3338109861d"
+runtime_sha256 = "3a1687184de9cadee7b7f935d2ca365a3e199ca4202633464cf5a7ded2f14b2f"
+
+[[contributes.shells]]
+id = "windows-powershell"
+name = "Windows PowerShell"
+icon = "windows-powershell.png"
+os = ["windows"]
+program = "${SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+args = [
+  "-NoLogo", "-NoExit", "-Command",
+  '''
+  $__BlitzPrompt = ${function:prompt}
+  function global:prompt {
+    $loc = $executionContext.SessionState.Path.CurrentLocation
+    $mark = if ($loc.Provider.Name -eq "FileSystem") { "$([char]27)]9;9;`"$($loc.ProviderPath)`"$([char]27)\" } else { "" }
+    $text = if ($__BlitzPrompt) { & $__BlitzPrompt } else { "PS $loc$(">" * ($nestedPromptLevel + 1)) " }
+    "$mark$text"
+  }
+  '''
+]

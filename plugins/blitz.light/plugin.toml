@@ -1,0 +1,44 @@
+id = "blitz.light"
+name = "Blitz Light"
+version = "0.1.0"
+description = "A unified Blitz Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fafafa"
+foreground = "#242424"
+active_text = "#111111"
+muted = "#656565"
+border = "#cfcfcf"
+hover = "#eeeeee"
+active = "#e1e1e1"
+accent = "#225bc4"
+danger = "#c11a2f"
+warning = "#8a5200"
+
+[contributes.theme.terminal]
+foreground = "#242424"
+cursor = "#242424"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#b8203c"
+string = "#28733a"
+function = "#925000"
+variable = "#255cc0"
+constant = "#7f40b2"
+type_name = "#006e7d"
+comment = "#686868"
+
+[contributes.theme.bright]
+red = "#d32747"
+green = "#298348"
+yellow = "#a36100"
+blue = "#3369d7"
+magenta = "#9350bc"
+cyan = "#007f90"
+white = "#767676"

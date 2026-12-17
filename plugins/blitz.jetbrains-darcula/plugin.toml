@@ -1,0 +1,44 @@
+id = "blitz.jetbrains-darcula"
+name = "JetBrains Darcula"
+version = "0.1.0"
+description = "A unified JetBrains Darcula theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#2b2b2b"
+foreground = "#a9b7c6"
+active_text = "#d8dfe5"
+muted = "#979797"
+border = "#515151"
+hover = "#36383a"
+active = "#41464c"
+accent = "#6fa6ed"
+danger = "#ff7887"
+warning = "#ffc66d"
+
+[contributes.theme.terminal]
+foreground = "#a9b7c6"
+cursor = "#a9b7c6"
+black = "#181818"
+white = "#9daab8"
+
+[contributes.theme.syntax]
+keyword = "#dc873e"
+string = "#86a875"
+function = "#ffc66d"
+variable = "#75a8e8"
+constant = "#bd93d1"
+type_name = "#69bfc6"
+comment = "#979797"
+
+[contributes.theme.bright]
+red = "#d7965f"
+green = "#a1bb93"
+yellow = "#ffd38d"
+blue = "#93bbed"
+magenta = "#ccabdb"
+cyan = "#8acdd3"
+white = "#cfd7df"

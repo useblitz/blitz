@@ -1,0 +1,44 @@
+id = "blitz.vs-code-dark-plus"
+name = "VS Code Dark+"
+version = "0.1.0"
+description = "A unified VS Code Dark+ theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1e1e1e"
+foreground = "#d4d4d4"
+active_text = "#ffffff"
+muted = "#999999"
+border = "#454545"
+hover = "#2a2d2e"
+active = "#37373d"
+accent = "#4daafc"
+danger = "#f48771"
+warning = "#cca700"
+
+[contributes.theme.terminal]
+foreground = "#d4d4d4"
+cursor = "#aeafad"
+black = "#101010"
+white = "#cccccc"
+
+[contributes.theme.syntax]
+keyword = "#f48771"
+string = "#b5cea8"
+function = "#dcdcaa"
+variable = "#569cd6"
+constant = "#c586c0"
+type_name = "#4ec9b0"
+comment = "#79a96b"
+
+[contributes.theme.bright]
+red = "#ff9990"
+green = "#caf0bd"
+yellow = "#f5efba"
+blue = "#9cdcfe"
+magenta = "#e3a4dc"
+cyan = "#70e3ce"
+white = "#ffffff"

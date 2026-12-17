@@ -1,0 +1,44 @@
+id = "blitz.vs-code-light-plus"
+name = "VS Code Light+"
+version = "0.1.0"
+description = "A unified VS Code Light+ theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#202020"
+active_text = "#000000"
+muted = "#616161"
+border = "#d4d4d4"
+hover = "#f3f3f3"
+active = "#e4eaf3"
+accent = "#0066b8"
+danger = "#a31515"
+warning = "#805500"
+
+[contributes.theme.terminal]
+foreground = "#202020"
+cursor = "#000000"
+black = "#101010"
+white = "#585858"
+
+[contributes.theme.syntax]
+keyword = "#a31515"
+string = "#008000"
+function = "#795e26"
+variable = "#0000ff"
+constant = "#af00db"
+type_name = "#267369"
+comment = "#597154"
+
+[contributes.theme.bright]
+red = "#cd3131"
+green = "#006b00"
+yellow = "#966000"
+blue = "#0451a5"
+magenta = "#811f91"
+cyan = "#006e78"
+white = "#707070"

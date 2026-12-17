@@ -1,0 +1,44 @@
+id = "blitz.celeste"
+name = "Sublime Celeste"
+version = "0.1.0"
+description = "A unified Sublime Celeste theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#1c1c1c"
+active_text = "#000000"
+muted = "#727272"
+border = "#dbdbdb"
+hover = "#f3f3f3"
+active = "#e6e6e6"
+accent = "#a84e00"
+danger = "#b31919"
+warning = "#9c6e11"
+
+[contributes.theme.terminal]
+foreground = "#1c1c1c"
+cursor = "#c2187a"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#c70556"
+string = "#278637"
+function = "#bd580f"
+variable = "#2276a0"
+constant = "#6039ac"
+type_name = "#1c8473"
+comment = "#6c6c6c"
+
+[contributes.theme.bright]
+red = "#b3004b"
+green = "#1b782b"
+yellow = "#ad4c06"
+blue = "#176992"
+magenta = "#532ba1"
+cyan = "#127464"
+white = "#737373"

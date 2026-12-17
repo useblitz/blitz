@@ -1,0 +1,15 @@
+id = "blitz.sqlite-browser"
+name = "SQLite Browser"
+version = "0.1.0"
+description = "Browse SQLite databases, inspect tables and run read-only SQL queries."
+license = "MIT OR Apache-2.0"
+permissions = ["custom_tabs", "keyboard_input", "mouse_input", "filesystem"]
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.tabs]]
+id = "sqlite-browser"
+name = "SQLite Browser"
+icon = "database.svg"
+wasm = "sqlite-browser.wasm"

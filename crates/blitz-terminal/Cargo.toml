@@ -1,0 +1,20 @@
+[package]
+name = "blitz-terminal"
+description = "PTY sessions and terminal snapshots for Blitz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex = "1"
+unicode-width = "0.2"
+blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.1.0" }
+anyhow = "1"
+blitz-core = { path = "../blitz-core", version = "0.1.0" }
+async-channel = "2"
+ghostty-vt = { version = "0.9", default-features = false }
+portable-pty = "0.9"
+
+[lints]
+workspace = true

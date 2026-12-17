@@ -1,0 +1,44 @@
+id = "blitz.campbell"
+name = "Campbell"
+version = "0.1.0"
+description = "Campbell, the Windows Terminal default, for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#0c0c0c"
+foreground = "#cccccc"
+active_text = "#f2f2f2"
+muted = "#767676"
+border = "#333333"
+hover = "#1f1f1f"
+active = "#2b2b2b"
+accent = "#3b78ff"
+danger = "#e74856"
+warning = "#c19c00"
+
+[contributes.theme.terminal]
+foreground = "#cccccc"
+cursor = "#ffffff"
+black = "#0c0c0c"
+white = "#cccccc"
+
+[contributes.theme.syntax]
+keyword = "#c50f1f"
+string = "#13a10e"
+function = "#c19c00"
+variable = "#0037da"
+constant = "#881798"
+type_name = "#3a96dd"
+comment = "#767676"
+
+[contributes.theme.bright]
+red = "#e74856"
+green = "#16c60c"
+yellow = "#f9f1a5"
+blue = "#3b78ff"
+magenta = "#b4009e"
+cyan = "#61d6d6"
+white = "#f2f2f2"

@@ -1,0 +1,44 @@
+id = "blitz.xcode-civic"
+name = "Xcode Civic"
+version = "0.1.0"
+description = "A unified Xcode Civic theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1f2029"
+foreground = "#e1e2e7"
+active_text = "#ffffff"
+muted = "#8b8c92"
+border = "#3e3f47"
+hover = "#2a2b33"
+active = "#34353e"
+accent = "#63d8f2"
+danger = "#e96767"
+warning = "#ebb447"
+
+[contributes.theme.terminal]
+foreground = "#e1e2e7"
+cursor = "#ffffff"
+black = "#111217"
+white = "#e8e9ed"
+
+[contributes.theme.syntax]
+keyword = "#ea4f9f"
+string = "#57b86a"
+function = "#e0a45c"
+variable = "#6cb6e0"
+constant = "#b08cff"
+type_name = "#63d8f2"
+comment = "#45bb3e"
+
+[contributes.theme.bright]
+red = "#f77fbd"
+green = "#79d38b"
+yellow = "#f0c189"
+blue = "#99d1f0"
+magenta = "#ceb8ff"
+cyan = "#96eafc"
+white = "#ffffff"

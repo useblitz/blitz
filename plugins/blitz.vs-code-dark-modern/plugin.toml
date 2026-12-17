@@ -1,0 +1,44 @@
+id = "blitz.vs-code-dark-modern"
+name = "VS Code Dark Modern"
+version = "0.1.0"
+description = "A unified VS Code Dark Modern theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1f1f1f"
+foreground = "#cccccc"
+active_text = "#ffffff"
+muted = "#9d9d9d"
+border = "#3c3c3c"
+hover = "#2a2d2e"
+active = "#313a46"
+accent = "#4daafc"
+danger = "#f85149"
+warning = "#e2c08d"
+
+[contributes.theme.terminal]
+foreground = "#cccccc"
+cursor = "#aeafad"
+black = "#121212"
+white = "#c8c8c8"
+
+[contributes.theme.syntax]
+keyword = "#f47067"
+string = "#b5cea8"
+function = "#dcdcaa"
+variable = "#75beff"
+constant = "#c586c0"
+type_name = "#4ec9b0"
+comment = "#83a875"
+
+[contributes.theme.bright]
+red = "#ff978d"
+green = "#c6e7ab"
+yellow = "#ffe9a8"
+blue = "#9cdcfe"
+magenta = "#e4afe0"
+cyan = "#78dfcc"
+white = "#f5f5f5"

@@ -1,0 +1,44 @@
+id = "blitz.atom-one-light"
+name = "Atom One Light"
+version = "0.1.0"
+description = "A unified Atom One Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fafafa"
+foreground = "#383a42"
+active_text = "#24262b"
+muted = "#686b76"
+border = "#d1d3da"
+hover = "#eeeff2"
+active = "#e2e5eb"
+accent = "#336ad4"
+danger = "#b92038"
+warning = "#986801"
+
+[contributes.theme.terminal]
+foreground = "#383a42"
+cursor = "#383a42"
+black = "#171821"
+white = "#555861"
+
+[contributes.theme.syntax]
+keyword = "#ca1243"
+string = "#487a13"
+function = "#986801"
+variable = "#336ad4"
+constant = "#a626a4"
+type_name = "#007984"
+comment = "#686b76"
+
+[contributes.theme.bright]
+red = "#aa0f38"
+green = "#3c6610"
+yellow = "#805701"
+blue = "#2b59b2"
+magenta = "#8b208a"
+cyan = "#00666f"
+white = "#686b76"

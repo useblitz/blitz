@@ -1,0 +1,20 @@
+id = "blitz.iosevka"
+name = "Iosevka"
+version = "0.1.0"
+description = "Iosevka 34.9.2, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Iosevka"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/be5invis/Iosevka/releases/download/v34.9.2/PkgTTF-Iosevka-34.9.2.zip"
+files = [
+    { path = "Iosevka-Regular.ttf", sha256 = "a5bd5e6d986b8be6a05b42092ac87b81535fe91a0cf02182444c7f6ad73a7a24" },
+    { path = "Iosevka-Bold.ttf", sha256 = "9f6a3dd596081ef5248fd512ecb101d21ac2a8e2fb58573d9512d3611224be9f" },
+    { path = "Iosevka-Italic.ttf", sha256 = "3b186ae9b166c65edcec326ac57d0ab107296b1318764ed59caba3570d254f06" },
+    { path = "Iosevka-BoldItalic.ttf", sha256 = "50b17de83d8a25d7bf00610f0996f8e8235b0b3cfc40cd801b04517203b2fd9b" },
+]

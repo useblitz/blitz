@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Blitz
+Exec=blitz
+Icon=blitz
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=blitz

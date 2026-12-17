@@ -1,0 +1,553 @@
+//! A frontend's connection to the session server.
+//!
+//! The client runs its own thread with a small Tokio runtime, so the frontend keeps its own
+//! executor and sees only channels: requests go out without blocking, and each session's
+//! frames arrive on a coalescing receiver that holds the latest frame. If no server is
+//! running, the client starts one and retries until it answers.
+
+use crate::endpoint::{Endpoint, Stream};
+use crate::protocol::{self, Reply, Request, SessionInfo, VERSION};
+use async_channel::{Receiver, Sender};
+use blitz_core::{Frame, Key, Launch, Mods, SessionId};
+use blitz_diagnostics::{self as diag, Event as Log, Stage};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncWrite, ReadHalf},
+    sync::mpsc,
+};
+
+/// How long a client keeps trying to reach a server, including starting one, by default.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How a client finds its server.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Where the server listens.
+    pub endpoint: Endpoint,
+    /// The server executable to start when none is running, if any.
+    pub server: Option<PathBuf>,
+    /// How long to keep trying before reporting that the server could not be reached.
+    pub timeout: Duration,
+}
+
+impl Options {
+    /// Options that keep trying for five seconds. Set `timeout` for a shorter probe.
+    pub fn new(endpoint: Endpoint, server: Option<PathBuf>) -> Self {
+        Self {
+            endpoint,
+            server,
+            timeout: CONNECT_TIMEOUT,
+        }
+    }
+}
+
+/// Resolves once the client is connected: the sessions the server already holds, or why
+/// the server could not be reached.
+pub type Ready = Receiver<Result<Vec<SessionInfo>, String>>;
+
+/// A session's frames: always the latest one, older ones dropped unseen.
+pub type Frames = Receiver<Arc<Frame>>;
+
+/// A session's history and directory from [`Session::export`], to start a later session with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// Scrollback and screen as VT text, for [`Client::restore`].
+    pub text: String,
+    /// The local directory the shell last reported.
+    pub cwd: Option<PathBuf>,
+}
+
+enum Event {
+    Request(Request),
+    Watch(SessionId, Sender<Arc<Frame>>),
+    Forget(SessionId),
+    Export(SessionId, Sender<History>),
+    Flush(std::sync::mpsc::Sender<()>),
+    Reply(Reply),
+    Lost(String),
+}
+
+/// A connection to the session server, shared by every session it opened.
+#[derive(Clone)]
+pub struct Client {
+    events: mpsc::UnboundedSender<Event>,
+}
+
+impl Client {
+    /// Connects in the background, starting the server if needed.
+    pub fn start(options: Options) -> (Self, Ready) {
+        Self::launch(move |events, weak, ready| drive(options, events, weak, ready))
+    }
+
+    /// A client that never connects: every session it opens shows `reason`.
+    pub fn unavailable(reason: String) -> (Self, Ready) {
+        Self::launch(move |events, _, ready| async move {
+            diag::event(Log::ConnectionFailed);
+            let _ = ready.try_send(Err(reason.clone()));
+            fail(reason, events).await;
+        })
+    }
+
+    fn launch<F, Fut>(body: F) -> (Self, Ready)
+    where
+        F: FnOnce(
+                mpsc::UnboundedReceiver<Event>,
+                mpsc::WeakUnboundedSender<Event>,
+                ReadySender,
+            ) -> Fut
+            + Send
+            + 'static,
+        Fut: Future<Output = ()>,
+    {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let weak = events.downgrade();
+        let (ready_tx, ready) = async_channel::bounded(1);
+        thread::Builder::new()
+            .name("blitz-ipc".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(runtime) => runtime.block_on(body(receiver, weak, ready_tx)),
+                    Err(err) => {
+                        let reason = format!("Could not start the session client: {err}");
+                        let _ = ready_tx.try_send(Err(reason));
+                    }
+                }
+            })
+            .expect("spawn the session client thread");
+        (Self { events }, ready)
+    }
+
+    /// Starts a shell on the server and attaches to it.
+    pub fn spawn(&self, launch: Launch, cols: u16, rows: u16) -> (Session, Frames) {
+        self.restore(launch, (cols, rows), None)
+    }
+
+    /// Starts a shell like [`Client::spawn`], above history from an earlier session.
+    pub fn restore(
+        &self,
+        launch: Launch,
+        (cols, rows): (u16, u16),
+        history: Option<String>,
+    ) -> (Session, Frames) {
+        let id = SessionId(random_id());
+        diag::session(id, Log::SpawnRequested);
+        let watched = self.watch(id);
+        let _ = self.events.send(Event::Request(Request::Spawn {
+            id,
+            launch,
+            cols,
+            rows,
+            history,
+        }));
+        watched
+    }
+
+    /// Shows a session the server already holds, such as one a crashed frontend left behind.
+    pub fn attach(&self, id: SessionId) -> (Session, Frames) {
+        let watched = self.watch(id);
+        let _ = self.events.send(Event::Request(Request::Attach { id }));
+        watched
+    }
+
+    fn watch(&self, id: SessionId) -> (Session, Frames) {
+        let (frames, updates) = async_channel::bounded(1);
+        let _ = self.events.send(Event::Watch(id, frames));
+        let session = Session {
+            id,
+            events: self.events.clone(),
+            closed: false,
+        };
+        (session, updates)
+    }
+
+    /// Waits until every request made so far has been written, or until `timeout`. Call it
+    /// before the process exits so closing sessions reach the server.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let (done, wait) = std::sync::mpsc::channel();
+        self.events.send(Event::Flush(done)).is_ok() && wait.recv_timeout(timeout).is_ok()
+    }
+}
+
+/// A frontend's handle to one session. Dropping it detaches and leaves the shell running;
+/// [`Session::close`] ends the shell.
+pub struct Session {
+    id: SessionId,
+    events: mpsc::UnboundedSender<Event>,
+    closed: bool,
+}
+
+impl Session {
+    /// The session's ID on the server.
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
+    fn send(&self, request: Request) -> bool {
+        let input = matches!(request, Request::Input { .. } | Request::Key { .. });
+        let sent = self.events.send(Event::Request(request)).is_ok();
+        if input {
+            if sent {
+                diag::stage(self.id, Stage::InputQueued);
+            } else {
+                diag::session(self.id, Log::InputRejected);
+            }
+        }
+        sent
+    }
+
+    /// Writes bytes to the shell. False means the client has stopped.
+    pub fn input(&self, bytes: Vec<u8>) -> bool {
+        self.send(Request::Input { id: self.id, bytes })
+    }
+
+    /// Sends a key for the server to encode against the program's current modes.
+    pub fn key(&self, key: Key, mods: Mods) -> bool {
+        self.send(Request::Key {
+            id: self.id,
+            key,
+            mods,
+        })
+    }
+
+    /// Requests a new grid size.
+    pub fn resize(&self, cols: u16, rows: u16) -> bool {
+        self.send(Request::Resize {
+            id: self.id,
+            cols,
+            rows,
+        })
+    }
+
+    /// Update the output search or move between results.
+    pub fn find(&self, pattern: String, step: i8) {
+        self.send(Request::Find {
+            id: self.id,
+            pattern,
+            step,
+        });
+    }
+    /// Scrolls the visible history by a signed number of lines, positive toward older output.
+    pub fn scroll(&self, lines: i32) {
+        self.send(Request::Scroll { id: self.id, lines });
+    }
+
+    /// Captures the session's history to restore later. A full-screen program loses its
+    /// screen, so export only before closing. The receiver closes without a value when the
+    /// server is unreachable.
+    pub fn export(&self) -> Receiver<History> {
+        let (done, history) = async_channel::bounded(1);
+        let _ = self.events.send(Event::Export(self.id, done));
+        history
+    }
+
+    /// Ends the shell and removes the session from the server.
+    pub fn close(mut self) {
+        diag::session(self.id, Log::CloseRequested);
+        self.closed = self.send(Request::Close { id: self.id });
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.send(Request::Detach { id: self.id });
+        }
+        let _ = self.events.send(Event::Forget(self.id));
+    }
+}
+
+type ReadySender = Sender<Result<Vec<SessionInfo>, String>>;
+
+struct Sink {
+    frames: Sender<Arc<Frame>>,
+    last: Option<Arc<Frame>>,
+}
+
+fn failure(reason: &str) -> Arc<Frame> {
+    Arc::new(Frame {
+        error: Some(reason.to_owned()),
+        ..Frame::default()
+    })
+}
+
+async fn drive(
+    options: Options,
+    mut events: mpsc::UnboundedReceiver<Event>,
+    weak: mpsc::WeakUnboundedSender<Event>,
+    ready: ReadySender,
+) {
+    diag::event(Log::Connecting);
+    let (stream, sessions) = match connect(&options).await {
+        Ok(connected) => connected,
+        Err(reason) => {
+            diag::event(Log::ConnectionFailed);
+            let _ = ready.try_send(Err(reason.clone()));
+            return fail(reason, events).await;
+        }
+    };
+    diag::event(Log::Connected);
+    let _ = ready.try_send(Ok(sessions));
+    let (reader, mut writer) = tokio::io::split(stream);
+    tokio::spawn(read_replies(reader, weak));
+    let mut sinks: HashMap<SessionId, Sink> = HashMap::new();
+    let mut exports: HashMap<SessionId, Vec<Sender<History>>> = HashMap::new();
+    let mut lost: Option<String> = None;
+    while let Some(event) = events.recv().await {
+        match event {
+            Event::Request(request) => {
+                if lost.is_none()
+                    && let Err(err) = send(&mut writer, &request).await
+                {
+                    lost = Some(lose(&mut sinks, &err.to_string()));
+                }
+            }
+            Event::Watch(id, frames) => match &lost {
+                Some(reason) => {
+                    let _ = frames.force_send(failure(reason));
+                }
+                None => {
+                    sinks.insert(id, Sink { frames, last: None });
+                }
+            },
+            Event::Forget(id) => {
+                sinks.remove(&id);
+            }
+            Event::Export(id, done) => {
+                if lost.is_none() {
+                    match send(&mut writer, &Request::Export { id }).await {
+                        Ok(()) => exports.entry(id).or_default().push(done),
+                        Err(err) => lost = Some(lose(&mut sinks, &err.to_string())),
+                    }
+                }
+            }
+            Event::Flush(done) => {
+                let _ = done.send(());
+            }
+            Event::Reply(Reply::Exported { id, history, cwd }) => {
+                if let Some(waiting) = exports.get_mut(&id)
+                    && !waiting.is_empty()
+                {
+                    let done = waiting.remove(0);
+                    let _ = done.try_send(History { text: history, cwd });
+                }
+            }
+            Event::Reply(Reply::Update { id, update }) => {
+                if let Some(sink) = sinks.get_mut(&id) {
+                    if sink.last.is_none() {
+                        diag::session(id, Log::FirstFrame);
+                    }
+                    diag::stage(id, Stage::FrameReceived);
+                    let frame = Arc::new(update.apply(sink.last.as_deref()));
+                    sink.last = Some(frame.clone());
+                    let _ = sink.frames.force_send(frame);
+                }
+            }
+            Event::Reply(Reply::Gone { id }) => {
+                diag::session(id, Log::SessionMissing);
+                if let Some(sink) = sinks.remove(&id) {
+                    let _ = sink
+                        .frames
+                        .force_send(failure("This session no longer exists"));
+                }
+            }
+            Event::Reply(_) => {}
+            Event::Lost(err) => {
+                if lost.is_none() {
+                    lost = Some(lose(&mut sinks, &err));
+                }
+            }
+        }
+        // A lost server answers nothing: close the waiting exports.
+        if lost.is_some() {
+            exports.clear();
+        }
+    }
+}
+
+/// Tells every open session that the server is gone, and returns the message.
+fn lose(sinks: &mut HashMap<SessionId, Sink>, err: &str) -> String {
+    diag::event(Log::ConnectionLost);
+    let reason = format!("Lost the session server: {err}");
+    for (_, sink) in sinks.drain() {
+        let _ = sink.frames.force_send(failure(&reason));
+    }
+    reason
+}
+
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, request: &Request) -> io::Result<()> {
+    protocol::write(writer, request).await
+}
+
+async fn read_replies(mut reader: ReadHalf<Stream>, events: mpsc::WeakUnboundedSender<Event>) {
+    loop {
+        let event = match protocol::read::<_, Reply>(&mut reader).await {
+            Ok(reply) => Event::Reply(reply),
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                Event::Lost("the server closed the connection".into())
+            }
+            Err(err) => Event::Lost(err.to_string()),
+        };
+        let lost = matches!(event, Event::Lost(_));
+        match events.upgrade() {
+            Some(events) if events.send(event).is_ok() && !lost => {}
+            _ => break,
+        }
+    }
+}
+
+/// Answers a client that could not connect: sessions show why, flushes return at once.
+async fn fail(reason: String, mut events: mpsc::UnboundedReceiver<Event>) {
+    while let Some(event) = events.recv().await {
+        match event {
+            Event::Watch(_, frames) => {
+                let _ = frames.force_send(failure(&reason));
+            }
+            Event::Flush(done) => {
+                let _ = done.send(());
+            }
+            _ => {}
+        }
+    }
+}
+
+enum Attempt {
+    /// Worth retrying: no server yet, or one still starting.
+    Failed(io::Error),
+    /// The server answered and said no.
+    Refused(String),
+}
+
+async fn connect(options: &Options) -> Result<(Stream, Vec<SessionInfo>), String> {
+    let deadline = Instant::now() + options.timeout;
+    let mut started = false;
+    let mut delay = Duration::from_millis(10);
+    loop {
+        let err = match attempt(&options.endpoint).await {
+            Ok(connected) => return Ok(connected),
+            Err(Attempt::Refused(reason)) => {
+                diag::event(Log::ConnectionRefused);
+                return Err(reason);
+            }
+            Err(Attempt::Failed(err)) => err,
+        };
+        if !started && let Some(server) = &options.server {
+            start_server(server, options.endpoint.dir()).map_err(|err| {
+                diag::event(Log::ServerStartFailed);
+                format!(
+                    "Could not start the session server {}: {err}",
+                    server.display()
+                )
+            })?;
+            started = true;
+        }
+        if Instant::now() >= deadline {
+            diag::event(Log::ConnectTimeout);
+            return Err(format!("Could not reach the session server: {err}"));
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(200));
+    }
+}
+
+/// Connects, authenticates and lists sessions. A server that has just bound its endpoint
+/// may not have written its token yet; it drops the connection and the caller retries.
+async fn attempt(endpoint: &Endpoint) -> Result<(Stream, Vec<SessionInfo>), Attempt> {
+    let mut stream = endpoint.connect().await.map_err(Attempt::Failed)?;
+    let token = endpoint.read_token().map_err(Attempt::Failed)?;
+    let handshake = async {
+        protocol::write(
+            &mut stream,
+            &Request::Hello {
+                version: VERSION,
+                token,
+            },
+        )
+        .await?;
+        match protocol::read::<_, Reply>(&mut stream).await? {
+            Reply::Welcome { .. } => {}
+            Reply::Refused { reason } => return Ok(Err(reason)),
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected greeting {other:?}"),
+                ));
+            }
+        }
+        protocol::write(&mut stream, &Request::List).await?;
+        match protocol::read::<_, Reply>(&mut stream).await? {
+            Reply::Sessions(sessions) => Ok(Ok(sessions)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected reply {other:?}"),
+            )),
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(2), handshake).await {
+        Ok(Ok(Ok(sessions))) => Ok((stream, sessions)),
+        Ok(Ok(Err(reason))) => Err(Attempt::Refused(reason)),
+        Ok(Err(err)) => Err(Attempt::Failed(err)),
+        Err(_) => Err(Attempt::Failed(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the session server did not answer",
+        ))),
+    }
+}
+
+/// Starts the server detached from this process, so it outlives the frontend.
+fn start_server(server: &Path, dir: &Path) -> io::Result<()> {
+    let mut command = Command::new(server);
+    command
+        .arg("--dir")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Keep the frontend's working directory free to be renamed or removed.
+    if let Some(home) = dirs::home_dir() {
+        command.current_dir(home);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        // A job that closes with the frontend would take the server along; leave it if the
+        // job allows.
+        command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+        if command.spawn().is_err() {
+            command.creation_flags(flags);
+            command.spawn()?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+        let mut child = command.spawn()?;
+        // Reap the server if it exits while this frontend still runs.
+        thread::spawn(move || child.wait());
+    }
+    Ok(())
+}
+
+fn random_id() -> u64 {
+    getrandom::u64().unwrap_or_else(|_| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nanos ^ (u64::from(std::process::id()) << 32)
+    })
+}

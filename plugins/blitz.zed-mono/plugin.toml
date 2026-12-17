@@ -1,0 +1,20 @@
+id = "blitz.zed-mono"
+name = "Zed Mono"
+version = "0.1.0"
+description = "Zed Mono 1.2.0, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Zed Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/zed-industries/zed-fonts/releases/download/1.2.0/zed-mono-1.2.0.zip"
+files = [
+    { path = "zed-mono-regular.ttf", sha256 = "fa32def8f77b8d1f715ec70091e9e8c79459688a4daf89b5733297c45f34c934" },
+    { path = "zed-mono-bold.ttf", sha256 = "1214b6ec1a001541820557b6f40af0b0caa4a074e1a9eaeb0619e15a0b88377b" },
+    { path = "zed-mono-italic.ttf", sha256 = "d1e769d2f6732e2e94ffa2efc6b4ef18adba2392edce7f32294dc31a8a57b9fe" },
+    { path = "zed-mono-bolditalic.ttf", sha256 = "c64db3d3d13e69517dc1be9ec6ceed95eb3ffacf9204bbd621fb36bc65913aab" },
+]

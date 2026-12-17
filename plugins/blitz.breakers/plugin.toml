@@ -1,0 +1,44 @@
+id = "blitz.breakers"
+name = "Sublime Breakers"
+version = "0.1.0"
+description = "A unified Sublime Breakers theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#f9f9f9"
+foreground = "#37434f"
+active_text = "#1e2d38"
+muted = "#5e6f7a"
+border = "#cdd6da"
+hover = "#eaf0f3"
+active = "#dbe6eb"
+accent = "#167499"
+danger = "#c83743"
+warning = "#965200"
+
+[contributes.theme.terminal]
+foreground = "#37434f"
+cursor = "#14759a"
+black = "#26323c"
+white = "#616f7a"
+
+[contributes.theme.syntax]
+keyword = "#bc3544"
+string = "#337446"
+function = "#965400"
+variable = "#2469ad"
+constant = "#895192"
+type_name = "#00767c"
+comment = "#69747d"
+
+[contributes.theme.bright]
+red = "#cf3d51"
+green = "#34834b"
+yellow = "#aa6100"
+blue = "#2b78be"
+magenta = "#995aa3"
+cyan = "#008288"
+white = "#737678"

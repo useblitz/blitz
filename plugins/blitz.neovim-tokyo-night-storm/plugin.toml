@@ -1,0 +1,44 @@
+id = "blitz.neovim-tokyo-night-storm"
+name = "Neovim Tokyo Night Storm"
+version = "0.1.0"
+description = "A unified Neovim Tokyo Night Storm theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#24283b"
+foreground = "#c0caf5"
+active_text = "#e3e7fb"
+muted = "#929dc6"
+border = "#454d70"
+hover = "#2d324a"
+active = "#394263"
+accent = "#7dcfff"
+danger = "#ff7887"
+warning = "#eac078"
+
+[contributes.theme.terminal]
+foreground = "#c0caf5"
+cursor = "#c0caf5"
+black = "#141620"
+white = "#b3bce4"
+
+[contributes.theme.syntax]
+keyword = "#ff8299"
+string = "#a9d675"
+function = "#eac078"
+variable = "#82aaff"
+constant = "#c099ff"
+type_name = "#86e1fc"
+comment = "#929dc6"
+
+[contributes.theme.bright]
+red = "#ff9eaf"
+green = "#bcdf93"
+yellow = "#efce96"
+blue = "#9ebdff"
+magenta = "#ceafff"
+cyan = "#a1e8fd"
+white = "#dce1f9"

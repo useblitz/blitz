@@ -1,0 +1,44 @@
+id = "blitz.xcode-dark"
+name = "Xcode Dark"
+version = "0.1.0"
+description = "A unified Xcode Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#292a30"
+foreground = "#dfdfe0"
+active_text = "#ffffff"
+muted = "#a2a4ae"
+border = "#414249"
+hover = "#33343b"
+active = "#41424a"
+accent = "#55aaff"
+danger = "#ff6961"
+warning = "#ffc66d"
+
+[contributes.theme.terminal]
+foreground = "#dfdfe0"
+cursor = "#ffffff"
+black = "#16171b"
+white = "#d9d9df"
+
+[contributes.theme.syntax]
+keyword = "#ff7ab2"
+string = "#78c2b3"
+function = "#dca65e"
+variable = "#4eb0cc"
+constant = "#dabaff"
+type_name = "#6bdfff"
+comment = "#89919b"
+
+[contributes.theme.bright]
+red = "#ff8170"
+green = "#98e3be"
+yellow = "#ffd580"
+blue = "#83c9ff"
+magenta = "#e4caff"
+cyan = "#99f1ff"
+white = "#ffffff"

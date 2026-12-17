@@ -1,0 +1,15 @@
+id = "blitz.command-prompt"
+name = "Command Prompt"
+version = "0.1.0"
+description = "The Windows Command Prompt, cmd.exe."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows"]
+
+[[contributes.shells]]
+id = "cmd"
+name = "Command Prompt"
+icon = "cmd.png"
+program = ["${SystemRoot}\\System32\\cmd.exe", "cmd"]
+env = { PROMPT = "$E]9;9;$P$E\\$P$G" }

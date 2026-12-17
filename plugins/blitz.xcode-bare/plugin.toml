@@ -1,0 +1,44 @@
+id = "blitz.xcode-bare"
+name = "Xcode Bare"
+version = "0.1.0"
+description = "A unified Xcode Bare theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#727272"
+border = "#d6d6d6"
+hover = "#f1f1f1"
+active = "#e3e3e3"
+accent = "#0f68a0"
+danger = "#b31919"
+warning = "#9c6e11"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#b31942"
+string = "#1e6f43"
+function = "#8a5a00"
+variable = "#0f5999"
+constant = "#8c1d6c"
+type_name = "#0b667a"
+comment = "#555555"
+
+[contributes.theme.bright]
+red = "#990f35"
+green = "#145c35"
+yellow = "#704800"
+blue = "#084880"
+magenta = "#731257"
+cyan = "#055466"
+white = "#737373"

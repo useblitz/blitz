@@ -1,0 +1,26 @@
+[package]
+name = "blitz-fetch"
+description = "Verified downloads for Blitz plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Reuse the HTTP, TLS, hash and zip crates from Ghostty's build.
+[dependencies]
+dirs = "6"
+# Selects the pure-Rust inflate backend that zip's deflate support needs.
+flate2 = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[lints]
+workspace = true

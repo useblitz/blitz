@@ -1,0 +1,14 @@
+id = "blitz.geist"
+name = "Geist"
+version = "0.1.0"
+description = "Geist, the interface font. Ships with Blitz."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Geist"
+kind = "proportional"
+license = "OFL-1.1"
+files = [{ path = "Geist.ttf" }]

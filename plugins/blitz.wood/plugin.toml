@@ -1,0 +1,13 @@
+id = "blitz.wood"
+name = "Wood"
+version = "0.1.0"
+description = "A mellow, lower-pitched button tap."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.sounds]
+pitch = 325
+decay_ms = 80
+brightness = 18

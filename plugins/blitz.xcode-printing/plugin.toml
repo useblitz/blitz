@@ -1,0 +1,44 @@
+id = "blitz.xcode-printing"
+name = "Xcode Printing"
+version = "0.1.0"
+description = "A unified Xcode Printing theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#727272"
+border = "#d6d6d6"
+hover = "#f1f1f1"
+active = "#e3e3e3"
+accent = "#3a3a3a"
+danger = "#4f4f4f"
+warning = "#4f4f4f"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#595959"
+string = "#5d5d5d"
+function = "#414141"
+variable = "#656565"
+constant = "#262626"
+type_name = "#3a3a3a"
+comment = "#6e6e6e"
+
+[contributes.theme.bright]
+red = "#474747"
+green = "#4b4b4b"
+yellow = "#2e2e2e"
+blue = "#525252"
+magenta = "#141414"
+cyan = "#262626"
+white = "#757575"

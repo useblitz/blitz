@@ -1,0 +1,44 @@
+id = "blitz.xcode-dusk"
+name = "Xcode Dusk"
+version = "0.1.0"
+description = "A unified Xcode Dusk theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1e2028"
+foreground = "#ffffff"
+active_text = "#ffffff"
+muted = "#8a8c90"
+border = "#42444a"
+hover = "#2a2c34"
+active = "#373940"
+accent = "#6f83e8"
+danger = "#e96767"
+warning = "#ebb447"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#ffffff"
+black = "#101216"
+white = "#ffffff"
+
+[contributes.theme.syntax]
+keyword = "#db54ab"
+string = "#84c765"
+function = "#e0a35f"
+variable = "#6f83e8"
+constant = "#a08ef2"
+type_name = "#3cc4de"
+comment = "#4eb85c"
+
+[contributes.theme.bright]
+red = "#ed7fc6"
+green = "#a5df8a"
+yellow = "#f0c18c"
+blue = "#9eadf6"
+magenta = "#c7bbfb"
+cyan = "#68d9ef"
+white = "#ffffff"

@@ -1,0 +1,671 @@
+//! Every setting: its key, type, range, default and description.
+//!
+//! One table drives validation, defaults and the template written on first launch, so the three
+//! cannot drift apart. After Element's core settings schema.
+
+use std::fmt;
+
+use crate::InvalidReason;
+
+/// Edge smoothing for terminal glyphs only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AntiAliasing {
+    /// Smooth each color channel independently where supported.
+    Subpixel,
+    /// Smooth all channels equally.
+    Grayscale,
+}
+
+/// Shape of the terminal cursor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CursorStyle {
+    /// A filled cell.
+    #[default]
+    Block,
+    /// A line under the cell.
+    Underline,
+    /// A line before the cell.
+    Bar,
+}
+
+/// The effective settings. Every field holds a usable value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// The terminal grid.
+    pub terminal: Terminal,
+    /// The window chrome.
+    pub ui: Ui,
+}
+
+/// Settings for the terminal grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terminal {
+    /// Ask before closing a shell with child processes.
+    pub confirm_close: bool,
+    /// Terminal font weight from 100 to 900.
+    pub font_weight: f32,
+    /// Extra pixels between terminal cells.
+    pub letter_spacing: f32,
+    /// Allow the terminal font to combine characters.
+    pub ligatures: bool,
+    /// Space on each side of a pane in pixels.
+    pub padding_x: f32,
+    /// Space above and below a pane in pixels.
+    pub padding_y: f32,
+    /// The font family. Whether it exists is checked by the frontend, which knows the fonts.
+    pub font_family: String,
+    /// Text size in pixels.
+    pub font_size: f32,
+    /// Line spacing as a multiple of the font size.
+    pub line_height: f32,
+    /// Families tried, in order, for characters the font lacks.
+    pub font_fallbacks: Vec<String>,
+    /// Shape of the cursor.
+    pub cursor_style: CursorStyle,
+    /// How to smooth terminal text.
+    pub anti_aliasing: AntiAliasing,
+    /// Provide an `open` command in shells to open files in their default application.
+    pub open_command: bool,
+    /// Keep each tab's output when the window closes, encrypted, to show it on the next start.
+    pub restore_history: bool,
+    /// Local diagnostic detail at process startup.
+    pub log_level: &'static str,
+}
+
+/// Settings for the window chrome.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ui {
+    /// Choose the source for tabs without a manual name.
+    pub tab_title: &'static str,
+    /// Interface text size in pixels.
+    pub font_size: f32,
+    /// Maximum horizontal tab width in pixels.
+    pub tab_width: f32,
+    /// Height of a tab in either orientation.
+    pub tab_height: f32,
+    /// Reduce padding and reveal tabs near the top or left edge.
+    pub compact: bool,
+    /// Keep Blitz above other windows on Windows.
+    pub always_on_top: bool,
+    /// The single active theme across chrome and terminal.
+    pub theme: String,
+    /// Control corner radius in pixels.
+    pub border_radius: f32,
+    /// The language tag for interface strings, or `en` for the built-in English.
+    pub language: String,
+    /// Show tabs in a column on the left instead of across the top.
+    pub vertical_tabs: bool,
+    /// Open a fresh terminal when the user closes the last tab.
+    pub new_tab_on_last_close: bool,
+    /// Animate horizontal cursor movement and typed text.
+    pub smooth_typing: bool,
+    /// Use a translucent window with the current theme.
+    pub glass: bool,
+    /// Play a sound when opening or closing terminal tabs.
+    pub sounds: bool,
+    /// Choose the plugin for tab sounds.
+    pub sound_pack: String,
+    /// Turn animation off.
+    pub reduced_motion: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        resolve(|_| None)
+    }
+}
+
+/// The values one setting accepts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    Number {
+        min: f64,
+        max: f64,
+        default: f64,
+    },
+    Bool(bool),
+    Choice(&'static [&'static str], &'static str),
+    /// A non-empty name.
+    Text(&'static str),
+    /// Non-empty names, empty by default.
+    List,
+}
+
+/// One setting in the file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spec {
+    pub section: &'static str,
+    pub key: &'static str,
+    /// What the setting does. Each line becomes one comment line in the template.
+    pub about: &'static str,
+    pub kind: Kind,
+}
+
+/// The terminal font when none is set.
+pub const DEFAULT_FONT: &str = "Geist Mono";
+/// Always bundled as a fallback.
+pub const DEFAULT_THEME: &str = "Blitz Dark";
+/// Built-in interface language, also used when a translation is missing.
+pub const DEFAULT_LANGUAGE: &str = "en";
+
+pub(crate) const SPECS: &[Spec] = &[
+    Spec {
+        section: "terminal",
+        key: "font_family",
+        about: "The terminal font: any installed monospace font, or a font plugin. Geist Mono\n\
+                is built in. JetBrains Mono, Cascadia Mono, Zed Mono, Iosevka, IBM Plex Mono\n\
+                and Fira Code download the first time they are chosen.",
+        kind: Kind::Text(DEFAULT_FONT),
+    },
+    Spec {
+        section: "terminal",
+        key: "font_size",
+        about: "Text size in pixels.",
+        kind: Kind::Number {
+            min: 6.,
+            max: 40.,
+            default: 12.,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "line_height",
+        about: "Line spacing as a multiple of the font size.",
+        kind: Kind::Number {
+            min: 1.,
+            max: 2.5,
+            default: 1.35,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "font_fallbacks",
+        about: "Fonts tried, in order, for characters the terminal font lacks.\n\
+                [\"Symbols Nerd Font Mono\"] adds Nerd Font icons; it downloads when first listed.",
+        kind: Kind::List,
+    },
+    Spec {
+        section: "terminal",
+        key: "cursor_style",
+        about: "Shape of the cursor.",
+        kind: Kind::Choice(&["block", "underline", "bar"], "block"),
+    },
+    Spec {
+        section: "terminal",
+        key: "anti_aliasing",
+        about: "Terminal text smoothing. Subpixel uses RGB edges where supported and grayscale\n\
+                elsewhere. Choose grayscale for neutral edges.",
+        kind: Kind::Choice(&["subpixel", "grayscale"], "subpixel"),
+    },
+    Spec {
+        section: "terminal",
+        key: "open_command",
+        about: "Provide an \"open\" command in shells to open files and folders in their\n\
+                default application. Applies to new tabs.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "confirm_close",
+        about: "Ask before closing a shell with child processes.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "font_weight",
+        about: "Terminal font weight from 100 to 900.",
+        kind: Kind::Number {
+            default: 400.,
+            min: 100.,
+            max: 900.,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "letter_spacing",
+        about: "Extra pixels between terminal cells.",
+        kind: Kind::Number {
+            default: 0.,
+            min: 0.,
+            max: 6.,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "ligatures",
+        about: "Allow the terminal font to combine characters.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "padding_x",
+        about: "Space on each side of a pane in pixels.",
+        kind: Kind::Number {
+            default: 18.,
+            min: 0.,
+            max: 64.,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "padding_y",
+        about: "Space above and below a pane in pixels.",
+        kind: Kind::Number {
+            default: 11.,
+            min: 0.,
+            max: 64.,
+        },
+    },
+    Spec {
+        section: "terminal",
+        key: "log_level",
+        about: "Local diagnostics at startup. Activity adds pipeline checkpoints.",
+        kind: Kind::Choice(&["off", "private", "activity"], "private"),
+    },
+    Spec {
+        section: "terminal",
+        key: "restore_history",
+        about: "Bring back each tab's output and folder after Blitz restarts. The output is\n\
+                encrypted with a key in the system's credential store and deleted once shown.\n\
+                Tabs, names and splits come back either way.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "ui",
+        key: "tab_title",
+        about: "Choose the source for tabs without a manual name.",
+        kind: Kind::Choice(
+            &["automatic", "shell", "folder", "path", "shell-folder"],
+            "automatic",
+        ),
+    },
+    Spec {
+        section: "ui",
+        key: "font_size",
+        about: "Interface text size in pixels.",
+        kind: Kind::Number {
+            default: 12.,
+            min: 10.,
+            max: 16.,
+        },
+    },
+    Spec {
+        section: "ui",
+        key: "tab_height",
+        about: "Tab height in pixels.",
+        kind: Kind::Number {
+            min: 26.,
+            max: 44.,
+            default: 26.,
+        },
+    },
+    Spec {
+        section: "ui",
+        key: "tab_width",
+        about: "Maximum horizontal tab width in pixels.",
+        kind: Kind::Number {
+            default: 180.,
+            min: 90.,
+            max: 360.,
+        },
+    },
+    Spec {
+        section: "ui",
+        key: "compact",
+        about: "Reduce padding and reveal tabs near the top or left edge.",
+        kind: Kind::Bool(false),
+    },
+    Spec {
+        section: "ui",
+        key: "always_on_top",
+        about: "Keep Blitz above other windows on Windows.",
+        kind: Kind::Bool(false),
+    },
+    Spec {
+        section: "ui",
+        key: "border_radius",
+        about: "Control corner radius in pixels.",
+        kind: Kind::Number {
+            min: 0.,
+            max: 13.,
+            default: 7.,
+        },
+    },
+    Spec {
+        section: "ui",
+        key: "theme",
+        about: "One theme for the interface, terminal and syntax colors.\n\
+                Blitz Dark, Blitz Light, Sublime Monokai, Sublime Mariana, Sublime Breakers, \
+                Sublime Sixteen, Sublime Celeste, \
+                TextMate Twilight, TextMate Mac Classic, Atom One Dark, Atom One Light, \
+                JetBrains Darcula, JetBrains IntelliJ Light, Neovim Tokyo Night, \
+                Neovim Tokyo Night Storm, Neovim Tokyo Night Day, \
+                VS Code Dark+, VS Code Light+, VS Code Dark Modern, \
+                Campbell, Ubuntu, macOS Basic, \
+                Xcode Dark, Xcode Light, Xcode Midnight, Xcode Bare, Xcode Basic, \
+                Xcode Civic, Xcode Classic Dark, Xcode Classic Light, Xcode Dusk, \
+                Xcode High Contrast Dark, Xcode High Contrast Light, Xcode Low Key, \
+                Xcode Presentation Dark, Xcode Presentation Light, Xcode Printing, \
+                Xcode Spartan or Xcode Sunset.",
+        kind: Kind::Text(DEFAULT_THEME),
+    },
+    Spec {
+        section: "ui",
+        key: "language",
+        about: "The language for interface strings. English is built in; localization plugins\n\
+                add languages such as German (\"de\").",
+        kind: Kind::Text(DEFAULT_LANGUAGE),
+    },
+    Spec {
+        section: "ui",
+        key: "vertical_tabs",
+        about: "Show tabs in a column on the left instead of across the top.",
+        kind: Kind::Bool(false),
+    },
+    Spec {
+        section: "ui",
+        key: "new_tab_on_last_close",
+        about: "Open a new terminal tab when you close the last tab in a window.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "ui",
+        key: "smooth_typing",
+        about: "Animate horizontal cursor movement and typed text unless motion is reduced.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "ui",
+        key: "glass",
+        about: "Use a translucent window with the current theme.",
+        kind: Kind::Bool(false),
+    },
+    Spec {
+        section: "ui",
+        key: "sounds",
+        about: "Play a sound when opening or closing terminal tabs.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "ui",
+        key: "sound_pack",
+        about: "Choose the plugin for tab sounds.",
+        kind: Kind::Text("Blitz Sounds"),
+    },
+    Spec {
+        section: "ui",
+        key: "reduced_motion",
+        about: "Turn animation off. BLITZ_REDUCED_MOTION=1 also does.",
+        kind: Kind::Bool(false),
+    },
+];
+
+/// A value that passed validation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Value {
+    Number(f64),
+    Bool(bool),
+    Choice(&'static str),
+    Text(String),
+    List(Vec<String>),
+}
+
+/// The value in words, for messages.
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(n) => write!(f, "{n}"),
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Choice(s) => f.write_str(s),
+            Self::Text(s) => f.write_str(s),
+            Self::List(items) if items.is_empty() => f.write_str("none"),
+            Self::List(items) => f.write_str(&items.join(", ")),
+        }
+    }
+}
+
+/// A TOML basic string.
+fn quote(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+impl Value {
+    /// The value as TOML, for the template.
+    fn toml(&self) -> String {
+        match self {
+            Self::Choice(s) => quote(s),
+            Self::Text(s) => quote(s),
+            Self::List(items) => {
+                let items: Vec<_> = items.iter().map(|s| quote(s)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
+/// What a raw file value looks like, as far as validation needs to know.
+pub(crate) enum Raw<'a> {
+    Number(f64),
+    Bool(bool),
+    Text(&'a str),
+    /// An array, with `None` for each item that is not a string.
+    List(Vec<Option<&'a str>>),
+    /// A table or date.
+    Other,
+}
+
+/// A trimmed name, or nothing if it is blank.
+fn name(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+impl Kind {
+    pub fn default_value(self) -> Value {
+        match self {
+            Self::Number { default, .. } => Value::Number(default),
+            Self::Bool(default) => Value::Bool(default),
+            Self::Choice(_, default) => Value::Choice(default),
+            Self::Text(default) => Value::Text(default.to_owned()),
+            Self::List => Value::List(Vec::new()),
+        }
+    }
+
+    /// The value, or why it cannot be used.
+    pub fn check(self, raw: Raw<'_>) -> Result<Value, InvalidReason> {
+        match (self, raw) {
+            (Self::Number { min, max, .. }, Raw::Number(n)) if (min..=max).contains(&n) => {
+                Ok(Value::Number(n))
+            }
+            (Self::Number { min, max, .. }, Raw::Number(_)) => Err(InvalidReason::NumberRange {
+                min: min.to_string(),
+                max: max.to_string(),
+            }),
+            (Self::Number { .. }, _) => Err(InvalidReason::Number),
+            (Self::Bool(_), Raw::Bool(b)) => Ok(Value::Bool(b)),
+            (Self::Bool(_), _) => Err(InvalidReason::Bool),
+            (Self::Choice(options, _), Raw::Text(text)) => options
+                .iter()
+                .find(|option| **option == text)
+                .map(|option| Value::Choice(option))
+                .ok_or_else(|| InvalidReason::Choice {
+                    options: options.iter().map(|option| (*option).to_owned()).collect(),
+                }),
+            (Self::Choice(options, _), _) => Err(InvalidReason::Choice {
+                options: options.iter().map(|option| (*option).to_owned()).collect(),
+            }),
+            (Self::Text(_), Raw::Text(text)) => {
+                name(text).map(Value::Text).ok_or(InvalidReason::NotEmpty)
+            }
+            (Self::Text(_), _) => Err(InvalidReason::NameInQuotes),
+            (Self::List, Raw::List(items)) => items
+                .into_iter()
+                .map(|item| item.and_then(name))
+                .collect::<Option<Vec<_>>>()
+                .map(Value::List)
+                .ok_or(InvalidReason::NamesInQuotes),
+            (Self::List, _) => Err(InvalidReason::ListInBrackets),
+        }
+    }
+
+    /// The accepted values in words, for the template.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Number { min, max, .. } => format!("From {min} to {max}."),
+            Self::Bool(_) => "Either true or false.".into(),
+            Self::Choice(options, _) => format!("One of {}.", one_of(options, true)),
+            Self::Text(_) => "A name in quotes.".into(),
+            Self::List => "A list of names in quotes.".into(),
+        }
+    }
+}
+
+/// "a, b or c", quoted as TOML strings for the template.
+fn one_of(options: &[&str], quote: bool) -> String {
+    let quoted: Vec<_> = options
+        .iter()
+        .map(|o| {
+            if quote {
+                format!("\"{o}\"")
+            } else {
+                (*o).into()
+            }
+        })
+        .collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => quoted.concat(),
+    }
+}
+
+/// Builds settings from `lookup`, which returns each spec's checked value or `None` for the
+/// default.
+pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Settings {
+    let mut get = |section: &str, key: &str| {
+        let spec = SPECS
+            .iter()
+            .find(|spec| spec.section == section && spec.key == key)
+            .expect("every field has a spec");
+        lookup(spec).unwrap_or_else(|| spec.kind.default_value())
+    };
+    let number = |value: Value| match value {
+        Value::Number(n) => n as f32,
+        _ => unreachable!("number specs yield numbers"),
+    };
+    let font_family = match get("terminal", "font_family") {
+        Value::Text(name) => name,
+        _ => unreachable!("text specs yield text"),
+    };
+    let font_size = number(get("terminal", "font_size"));
+    let line_height = number(get("terminal", "line_height"));
+    let font_fallbacks = match get("terminal", "font_fallbacks") {
+        Value::List(names) => names,
+        _ => unreachable!("list specs yield lists"),
+    };
+    let cursor_style = match get("terminal", "cursor_style") {
+        Value::Choice("underline") => CursorStyle::Underline,
+        Value::Choice("bar") => CursorStyle::Bar,
+        _ => CursorStyle::Block,
+    };
+    let anti_aliasing = match get("terminal", "anti_aliasing") {
+        Value::Choice("grayscale") => AntiAliasing::Grayscale,
+        _ => AntiAliasing::Subpixel,
+    };
+    let open_command = matches!(get("terminal", "open_command"), Value::Bool(true));
+    let restore_history = matches!(get("terminal", "restore_history"), Value::Bool(true));
+    let new_tab_on_last_close = matches!(get("ui", "new_tab_on_last_close"), Value::Bool(true));
+    let vertical_tabs = matches!(get("ui", "vertical_tabs"), Value::Bool(true));
+    let reduced_motion = matches!(get("ui", "reduced_motion"), Value::Bool(true));
+    Settings {
+        terminal: Terminal {
+            confirm_close: matches!(get("terminal", "confirm_close"), Value::Bool(true)),
+            font_weight: number(get("terminal", "font_weight")),
+            letter_spacing: number(get("terminal", "letter_spacing")),
+            ligatures: matches!(get("terminal", "ligatures"), Value::Bool(true)),
+            padding_x: number(get("terminal", "padding_x")),
+            padding_y: number(get("terminal", "padding_y")),
+            font_family,
+            font_size,
+            line_height,
+            font_fallbacks,
+            cursor_style,
+            anti_aliasing,
+            open_command,
+            restore_history,
+            log_level: match get("terminal", "log_level") {
+                Value::Choice(v) => v,
+                _ => unreachable!("choice spec"),
+            },
+        },
+        ui: Ui {
+            tab_title: match get("ui", "tab_title") {
+                Value::Choice(v) => v,
+                _ => unreachable!("choice spec"),
+            },
+            font_size: number(get("ui", "font_size")),
+            tab_width: number(get("ui", "tab_width")),
+            tab_height: number(get("ui", "tab_height")),
+            compact: matches!(get("ui", "compact"), Value::Bool(true)),
+            always_on_top: matches!(get("ui", "always_on_top"), Value::Bool(true)),
+            border_radius: number(get("ui", "border_radius")),
+            theme: match get("ui", "theme") {
+                Value::Text(name) => name,
+                _ => unreachable!("text specs yield text"),
+            },
+            language: match get("ui", "language") {
+                Value::Text(name) => name,
+                _ => unreachable!("text specs yield text"),
+            },
+            vertical_tabs,
+            new_tab_on_last_close,
+            smooth_typing: matches!(get("ui", "smooth_typing"), Value::Bool(true)),
+            glass: matches!(get("ui", "glass"), Value::Bool(true)),
+            sounds: matches!(get("ui", "sounds"), Value::Bool(true)),
+            sound_pack: match get("ui", "sound_pack") {
+                Value::Text(v) => v,
+                _ => unreachable!("text spec"),
+            },
+            reduced_motion,
+        },
+    }
+}
+
+/// The file written on first launch: every setting commented out at its default.
+pub fn template() -> String {
+    let mut out = String::from(
+        "# Blitz settings\n\
+         #\n\
+         # Saved changes apply right away. Remove the # in front of a setting to change it.\n\
+         # A value Blitz cannot use falls back to its default and shows a warning in the tab bar.\n",
+    );
+    let mut section = "";
+    for spec in SPECS {
+        if spec.section != section {
+            section = spec.section;
+            out.push_str(&format!("\n[{section}]\n\n"));
+        } else {
+            out.push('\n');
+        }
+        for line in spec.about.lines() {
+            out.push_str(&format!("# {}\n", line.trim()));
+        }
+        out.push_str(&format!(
+            "# {}\n# {} = {}\n",
+            spec.kind.describe(),
+            spec.key,
+            spec.kind.default_value().toml()
+        ));
+    }
+    out
+}

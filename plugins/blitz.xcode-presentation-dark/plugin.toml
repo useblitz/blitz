@@ -1,0 +1,44 @@
+id = "blitz.xcode-presentation-dark"
+name = "Xcode Presentation Dark"
+version = "0.1.0"
+description = "A unified Xcode Presentation Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#18181c"
+foreground = "#ffffff"
+active_text = "#ffffff"
+muted = "#858587"
+border = "#3d3d40"
+hover = "#252528"
+active = "#313135"
+accent = "#63b2ff"
+danger = "#e96767"
+warning = "#ebb447"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#ffffff"
+black = "#0d0d0f"
+white = "#ffffff"
+
+[contributes.theme.syntax]
+keyword = "#f2248c"
+string = "#66d8a8"
+function = "#ffe76d"
+variable = "#63b2ff"
+constant = "#d9b0ff"
+type_name = "#66daff"
+comment = "#8592a0"
+
+[contributes.theme.bright]
+red = "#fe55aa"
+green = "#90ebc5"
+yellow = "#fff1aa"
+blue = "#a0d0ff"
+magenta = "#ddb8ff"
+cyan = "#a3e9ff"
+white = "#ffffff"

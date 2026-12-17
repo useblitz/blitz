@@ -1,0 +1,44 @@
+id = "blitz.textmate-mac-classic"
+name = "TextMate Mac Classic"
+version = "0.1.0"
+description = "A unified TextMate Mac Classic theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#111111"
+active_text = "#0b0b0b"
+muted = "#676767"
+border = "#cccce0"
+hover = "#f0f0fa"
+active = "#e0e1f4"
+accent = "#0000cc"
+danger = "#b92038"
+warning = "#885000"
+
+[contributes.theme.terminal]
+foreground = "#111111"
+cursor = "#111111"
+black = "#171821"
+white = "#545454"
+
+[contributes.theme.syntax]
+keyword = "#990000"
+string = "#007000"
+function = "#885000"
+variable = "#0000cc"
+constant = "#770088"
+type_name = "#006477"
+comment = "#676767"
+
+[contributes.theme.bright]
+red = "#810000"
+green = "#005e00"
+yellow = "#724300"
+blue = "#0000ab"
+magenta = "#640072"
+cyan = "#005464"
+white = "#676767"

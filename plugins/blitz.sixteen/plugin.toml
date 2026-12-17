@@ -1,0 +1,44 @@
+id = "blitz.sixteen"
+name = "Sublime Sixteen"
+version = "0.1.0"
+description = "A unified Sublime Sixteen theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#181818"
+foreground = "#d8d8d8"
+active_text = "#f8f8f8"
+muted = "#969696"
+border = "#393939"
+hover = "#252525"
+active = "#333333"
+accent = "#7cafc2"
+danger = "#ab4642"
+warning = "#dc9656"
+
+[contributes.theme.terminal]
+foreground = "#d8d8d8"
+cursor = "#d8d8d8"
+black = "#080808"
+white = "#d8d8d8"
+
+[contributes.theme.syntax]
+keyword = "#d86a65"
+string = "#a1b56c"
+function = "#f7ca88"
+variable = "#7cafc2"
+constant = "#ba8baf"
+type_name = "#86c1b9"
+comment = "#909090"
+
+[contributes.theme.bright]
+red = "#f18981"
+green = "#b8cf86"
+yellow = "#ffda9e"
+blue = "#9acfe4"
+magenta = "#d7a6ce"
+cyan = "#a2dfd8"
+white = "#f8f8f8"

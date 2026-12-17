@@ -1,0 +1,44 @@
+id = "blitz.jetbrains-intellij-light"
+name = "JetBrains IntelliJ Light"
+version = "0.1.0"
+description = "A unified JetBrains IntelliJ Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#202124"
+active_text = "#151517"
+muted = "#696969"
+border = "#cfd3da"
+hover = "#f0f3f8"
+active = "#dfe8f5"
+accent = "#175ac6"
+danger = "#b92038"
+warning = "#946000"
+
+[contributes.theme.terminal]
+foreground = "#202124"
+cursor = "#202124"
+black = "#171821"
+white = "#565656"
+
+[contributes.theme.syntax]
+keyword = "#b33a19"
+string = "#067d17"
+function = "#946000"
+variable = "#0033b3"
+constant = "#871094"
+type_name = "#007278"
+comment = "#696969"
+
+[contributes.theme.bright]
+red = "#963115"
+green = "#056913"
+yellow = "#7c5100"
+blue = "#002b96"
+magenta = "#710d7c"
+cyan = "#006065"
+white = "#696969"

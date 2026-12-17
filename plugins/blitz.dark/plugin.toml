@@ -1,0 +1,44 @@
+id = "blitz.dark"
+name = "Blitz Dark"
+version = "0.1.0"
+description = "A unified Blitz Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#000000"
+foreground = "#e6e6e6"
+active_text = "#f2f2f2"
+muted = "#7d7d7d"
+border = "#1c1c1c"
+hover = "#131313"
+active = "#1c1c1c"
+accent = "#7aa2f7"
+danger = "#e81123"
+warning = "#e3b341"
+
+[contributes.theme.terminal]
+foreground = "#e6e6e6"
+cursor = "#e6e6e6"
+black = "#343434"
+white = "#d8d8d8"
+
+[contributes.theme.syntax]
+keyword = "#ff7884"
+string = "#a6d980"
+function = "#e8c37e"
+variable = "#7aa2f7"
+constant = "#c29bff"
+type_name = "#74dce0"
+comment = "#898989"
+
+[contributes.theme.bright]
+red = "#ff9da5"
+green = "#c4ed99"
+yellow = "#ffdb96"
+blue = "#a3c4ff"
+magenta = "#d7baff"
+cyan = "#a5f8ff"
+white = "#ffffff"

@@ -1,0 +1,44 @@
+id = "blitz.ubuntu"
+name = "Ubuntu"
+version = "0.1.0"
+description = "The Ubuntu GNOME Terminal palette for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#300a24"
+foreground = "#eeeeec"
+active_text = "#ffffff"
+muted = "#b39aab"
+border = "#4f2a44"
+hover = "#3d1430"
+active = "#4a1d3c"
+accent = "#e95420"
+danger = "#ef2929"
+warning = "#fce94f"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#ffffff"
+black = "#2e3436"
+white = "#d3d7cf"
+
+[contributes.theme.syntax]
+keyword = "#cc0000"
+string = "#4e9a06"
+function = "#c4a000"
+variable = "#3465a4"
+constant = "#75507b"
+type_name = "#06989a"
+comment = "#555753"
+
+[contributes.theme.bright]
+red = "#ef2929"
+green = "#8ae234"
+yellow = "#fce94f"
+blue = "#729fcf"
+magenta = "#ad7fa8"
+cyan = "#34e2e2"
+white = "#eeeeec"

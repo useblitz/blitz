@@ -1,0 +1,44 @@
+id = "blitz.xcode-midnight"
+name = "Xcode Midnight"
+version = "0.1.0"
+description = "A unified Xcode Midnight theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1f2532"
+foreground = "#e1e4ec"
+active_text = "#ffffff"
+muted = "#9da9bd"
+border = "#374154"
+hover = "#293143"
+active = "#354158"
+accent = "#80baff"
+danger = "#ff766e"
+warning = "#ffd080"
+
+[contributes.theme.terminal]
+foreground = "#e1e4ec"
+cursor = "#fff3cb"
+black = "#121620"
+white = "#d0d6df"
+
+[contributes.theme.syntax]
+keyword = "#ff80a8"
+string = "#91d49b"
+function = "#ffd479"
+variable = "#72bfff"
+constant = "#c6a0ff"
+type_name = "#6cdadf"
+comment = "#8595ae"
+
+[contributes.theme.bright]
+red = "#ff998e"
+green = "#b2edb7"
+yellow = "#ffe69c"
+blue = "#9dd5ff"
+magenta = "#e4bcff"
+cyan = "#99f5f8"
+white = "#ffffff"

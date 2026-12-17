@@ -1,0 +1,44 @@
+id = "blitz.xcode-classic-light"
+name = "Xcode Classic Light"
+version = "0.1.0"
+description = "A unified Xcode Classic Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#1a1a1a"
+active_text = "#000000"
+muted = "#727272"
+border = "#dadada"
+hover = "#f2f2f2"
+active = "#e6e6e6"
+accent = "#0f68a0"
+danger = "#b31919"
+warning = "#9c6e11"
+
+[contributes.theme.terminal]
+foreground = "#1a1a1a"
+cursor = "#000000"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#9b2393"
+string = "#26754d"
+function = "#815f03"
+variable = "#0f68a0"
+constant = "#6c36a9"
+type_name = "#0b6f7e"
+comment = "#5d6c60"
+
+[contributes.theme.bright]
+red = "#8d1885"
+green = "#1b6740"
+yellow = "#6a4e00"
+blue = "#075a8f"
+magenta = "#5f289e"
+cyan = "#045e6b"
+white = "#737373"

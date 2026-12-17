@@ -1,0 +1,12 @@
+id = "blitz.de"
+name = "Deutsch"
+version = "0.1.0"
+description = "German interface translations for Blitz."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.localization]
+locale = "de"
+strings = "strings.toml"

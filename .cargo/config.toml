@@ -1,0 +1,22 @@
+# Windows builds use the MSVC targets linked by Rust's bundled lld, so no
+# Visual Studio is needed. Machine-specific xwin library paths live in the
+# user-level Cargo config.
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/IGNORE:4099",
+]
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = [
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/IGNORE:4099",
+]
+
+# Windows MSVC builds link the prebuilt libghostty-vt instead of building it
+# from source with Zig.
+[env]
+GHOSTTY_VT_PREBUILT_MSVC = "1"

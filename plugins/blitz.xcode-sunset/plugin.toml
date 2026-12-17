@@ -1,0 +1,44 @@
+id = "blitz.xcode-sunset"
+name = "Xcode Sunset"
+version = "0.1.0"
+description = "A unified Xcode Sunset theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fffce5"
+foreground = "#1c1a12"
+active_text = "#000000"
+muted = "#737063"
+border = "#dbd8c3"
+hover = "#f3f0d9"
+active = "#e6e3ce"
+accent = "#a35f00"
+danger = "#b31919"
+warning = "#996c11"
+
+[contributes.theme.terminal]
+foreground = "#1c1a12"
+cursor = "#000000"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#a63a12"
+string = "#5f6f2c"
+function = "#a35f00"
+variable = "#294277"
+constant = "#4349ac"
+type_name = "#14656b"
+comment = "#96570a"
+
+[contributes.theme.bright]
+red = "#952f09"
+green = "#526220"
+yellow = "#8a5000"
+blue = "#1d3669"
+magenta = "#333aa2"
+cyan = "#0c545a"
+white = "#737373"

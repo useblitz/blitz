@@ -1,0 +1,44 @@
+id = "blitz.xcode-low-key"
+name = "Xcode Low Key"
+version = "0.1.0"
+description = "A unified Xcode Low Key theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#727272"
+border = "#d6d6d6"
+hover = "#f1f1f1"
+active = "#e3e3e3"
+accent = "#476a97"
+danger = "#b31919"
+warning = "#9c6e11"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#151515"
+white = "#666666"
+
+[contributes.theme.syntax]
+keyword = "#702c51"
+string = "#435138"
+function = "#7a5a1b"
+variable = "#476a97"
+constant = "#5f3a86"
+type_name = "#2f6470"
+comment = "#5f665d"
+
+[contributes.theme.bright]
+red = "#632044"
+green = "#364629"
+yellow = "#6a4c11"
+blue = "#375d8e"
+magenta = "#522c7b"
+cyan = "#225763"
+white = "#737373"

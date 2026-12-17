@@ -1,0 +1,20 @@
+id = "blitz.cascadia-mono"
+name = "Cascadia Mono"
+version = "0.1.0"
+description = "Cascadia Mono 2407.24, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Cascadia Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip"
+files = [
+    { path = "ttf/static/CascadiaMono-Regular.ttf", sha256 = "06520d032ec274fa5040b22c6f4a1d829081b24ba40b2da56dae89bf10c7b481" },
+    { path = "ttf/static/CascadiaMono-Bold.ttf", sha256 = "b22cb603ed23cac36e8444846e1841caca21719a5e852780a8d37ae7a49b0a36" },
+    { path = "ttf/static/CascadiaMono-Italic.ttf", sha256 = "8d98a33e7617c14dd1d200b4900bc6c2d5d7165abb5c09e9d2fd51c38ce9c9ff" },
+    { path = "ttf/static/CascadiaMono-BoldItalic.ttf", sha256 = "ecaeab55e6334408f8ff1fde78a99ddaeb3bb7fad4fcd177df8475c88a7d240f" },
+]
