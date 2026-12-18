@@ -8,8 +8,9 @@
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use thiserror::Error;
@@ -35,6 +36,19 @@ const MAX_STORAGE_READ: usize = 8 * 1024 * 1024;
 
 /// Maximum bytes a plugin may write to storage in one host call (8 MiB).
 const MAX_STORAGE_WRITE: usize = 8 * 1024 * 1024;
+
+/// Maximum total bytes a plugin may keep in its private storage (16 MiB).
+const MAX_PLUGIN_STORAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum number of files a plugin may keep in its private storage.
+const MAX_PLUGIN_STORAGE_FILES: usize = 256;
+
+/// Maximum length of a plugin-supplied storage path.
+const MAX_STORAGE_PATH: usize = 1024;
+const MAX_STORAGE_DEPTH: usize = 32;
+
+/// Maximum host actions a plugin callback may queue before returning.
+const MAX_PENDING_ACTIONS: usize = 64;
 
 /// Maximum bytes a plugin may pass to or receive from a host text callback (64 KiB).
 const MAX_GUEST_STRING: usize = 64 * 1024;
@@ -299,7 +313,7 @@ pub enum WasmError {
 }
 
 struct HostState {
-    surface: PluginSurface,
+    surface: Arc<PluginSurface>,
     limits: StoreLimits,
     permissions: HashSet<Permission>,
     plugin_id: String,
@@ -315,6 +329,7 @@ pub fn plugin_data_dir(plugin_id: &str) -> Option<PathBuf> {
 
 fn safe_plugin_dir(plugin_id: &str) -> Option<&str> {
     (!plugin_id.is_empty()
+        && !matches!(plugin_id, "." | "..")
         && plugin_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
@@ -323,6 +338,9 @@ fn safe_plugin_dir(plugin_id: &str) -> Option<&str> {
 
 /// Resolves a plugin-supplied relative path inside its private folder.
 fn storage_path(root: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.len() > MAX_STORAGE_PATH {
+        return None;
+    }
     let raw = raw.replace('\\', "/");
     if raw.is_empty() || raw.starts_with('/') || raw.contains(':') || raw.contains('\0') {
         return None;
@@ -335,6 +353,149 @@ fn storage_path(root: &Path, raw: &str) -> Option<PathBuf> {
         out.push(part);
     }
     Some(out)
+}
+
+/// Whether a filesystem entry is a symbolic link or, on Windows, any reparse point.
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn existing_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_link_or_reparse(&meta))
+}
+
+fn ensure_storage_root(root: &Path) -> bool {
+    if existing_dir(root) {
+        return true;
+    }
+    match fs::symlink_metadata(root) {
+        Ok(_) => false,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(root).is_ok() && existing_dir(root)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Resolves a storage path while refusing symlinks, Windows reparse points, and non-file
+/// endpoints. Missing parent folders are created only when `create` is set.
+fn checked_storage_path(root: &Path, raw: &str, create: bool) -> Option<PathBuf> {
+    if let Some(parent) = root.parent()
+        && parent.ends_with("plugin-data")
+        && !(if create {
+            ensure_storage_root(parent)
+        } else {
+            existing_dir(parent)
+        })
+    {
+        return None;
+    }
+    let path = storage_path(root, raw)?;
+    let relative = path.strip_prefix(root).ok()?;
+    let parts: Vec<_> = relative.components().collect();
+    // Never create a directory tree the quota walker cannot traverse.
+    if parts.is_empty() || (create && parts.len() > MAX_STORAGE_DEPTH + 1) {
+        return None;
+    }
+    if create {
+        if !ensure_storage_root(root) {
+            return None;
+        }
+    } else if !existing_dir(root) {
+        return None;
+    }
+    let mut current = root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        let Component::Normal(name) = part else {
+            return None;
+        };
+        current.push(name);
+        let final_part = index + 1 == parts.len();
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if is_link_or_reparse(&meta) {
+                    return None;
+                }
+                if final_part {
+                    if !meta.is_file() {
+                        return None;
+                    }
+                } else if !meta.is_dir() {
+                    return None;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    return None;
+                }
+                if final_part {
+                    continue;
+                }
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return None,
+                }
+                if !existing_dir(&current) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(current)
+}
+
+/// Total bytes and file count in a plugin's storage, without following links.
+fn storage_usage(root: &Path) -> Option<(u64, usize)> {
+    fn walk(dir: &Path, depth: usize, bytes: &mut u64, files: &mut usize) -> Option<()> {
+        if depth > MAX_STORAGE_DEPTH {
+            return None;
+        }
+        for entry in fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            if is_link_or_reparse(&meta) {
+                return None;
+            }
+            if meta.is_dir() {
+                walk(&entry.path(), depth + 1, bytes, files)?;
+            } else if meta.is_file() {
+                *files = files.checked_add(1)?;
+                *bytes = bytes.checked_add(meta.len())?;
+                if *files > MAX_PLUGIN_STORAGE_FILES || *bytes > MAX_PLUGIN_STORAGE_BYTES {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+    if !existing_dir(root) {
+        return Some((0, 0));
+    }
+    let mut bytes = 0;
+    let mut files = 0;
+    walk(root, 0, &mut bytes, &mut files)?;
+    Some((bytes, files))
+}
+
+fn queue_action(state: &mut HostState, action: PluginAction) {
+    if state.pending.len() < MAX_PENDING_ACTIONS {
+        state.pending.push(action);
+    }
 }
 
 /// A live sandboxed instance of a WebAssembly custom tab.
@@ -373,7 +534,7 @@ impl WasmTabHost {
         let mut store = Store::new(
             &engine,
             HostState {
-                surface: PluginSurface::new(cols, rows),
+                surface: Arc::new(PluginSurface::new(cols, rows)),
                 limits,
                 permissions,
                 plugin_id: plugin_id.to_owned(),
@@ -392,7 +553,7 @@ impl WasmTabHost {
                 "blitz",
                 "clear",
                 |mut caller: Caller<'_, HostState>, bg: i32| {
-                    caller.data_mut().surface.clear(ColorRole::from_i32(bg));
+                    Arc::make_mut(&mut caller.data_mut().surface).clear(ColorRole::from_i32(bg));
                 },
             )
             .map_err(|err| WasmError::Load(err.to_string()))?;
@@ -408,7 +569,7 @@ impl WasmTabHost {
                         .ok()
                         .and_then(char::from_u32)
                         .unwrap_or(' ');
-                    caller.data_mut().surface.set_styled(
+                    Arc::make_mut(&mut caller.data_mut().surface).set_styled(
                         x as usize,
                         y as usize,
                         ch,
@@ -437,7 +598,7 @@ impl WasmTabHost {
                         .ok()
                         .and_then(char::from_u32)
                         .unwrap_or(' ');
-                    caller.data_mut().surface.set_styled(
+                    Arc::make_mut(&mut caller.data_mut().surface).set_styled(
                         x as usize,
                         y as usize,
                         ch,
@@ -512,7 +673,7 @@ impl WasmTabHost {
                     if let Some(title) = read_guest_str(&caller, ptr as usize, len as usize) {
                         let trimmed = title.trim();
                         if !trimmed.is_empty() {
-                            caller.data_mut().surface.title =
+                            Arc::make_mut(&mut caller.data_mut().surface).title =
                                 Some(trimmed.chars().take(64).collect());
                         }
                     }
@@ -536,7 +697,7 @@ impl WasmTabHost {
                     if let Some(text) = read_guest_str(&caller, ptr as usize, len as usize)
                         && !text.is_empty()
                     {
-                        caller.data_mut().pending.push(PluginAction::CopyText(text));
+                        queue_action(caller.data_mut(), PluginAction::CopyText(text));
                     }
                 },
             )
@@ -554,10 +715,7 @@ impl WasmTabHost {
                     } else {
                         String::new()
                     };
-                    caller
-                        .data_mut()
-                        .pending
-                        .push(PluginAction::PickFile { extensions });
+                    queue_action(caller.data_mut(), PluginAction::PickFile { extensions });
                 },
             )
             .map_err(|err| WasmError::Load(err.to_string()))?;
@@ -575,10 +733,11 @@ impl WasmTabHost {
                     let Some(raw) = read_guest_str(&caller, ptr as usize, len as usize) else {
                         return -1;
                     };
-                    let Some(path) = storage_path(&caller.data().data_dir, &raw) else {
+                    let Some(path) = checked_storage_path(&caller.data().data_dir, &raw, false)
+                    else {
                         return -1;
                     };
-                    fs::metadata(path)
+                    fs::symlink_metadata(path)
                         .ok()
                         .and_then(|meta| i32::try_from(meta.len()).ok())
                         .unwrap_or(-1)
@@ -609,16 +768,40 @@ impl WasmTabHost {
                     else {
                         return -1;
                     };
-                    let Some(path) = storage_path(&caller.data().data_dir, &raw) else {
+                    let Some(path) = checked_storage_path(&caller.data().data_dir, &raw, false)
+                    else {
                         return -1;
                     };
                     let Ok(mut file) = File::open(path) else {
                         return -1;
                     };
+                    let Ok(meta) = file.metadata() else {
+                        return -1;
+                    };
+                    if offset as u64 >= meta.len() && meta.len() > 0 {
+                        return 0;
+                    }
                     if file.seek(SeekFrom::Start(offset as u64)).is_err() {
                         return -1;
                     }
-                    let want = (len as usize).min(MAX_STORAGE_READ);
+                    let remaining = meta.len().saturating_sub(offset as u64);
+                    let want = (len as usize)
+                        .min(MAX_STORAGE_READ)
+                        .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+                    let start = ptr as usize;
+                    let Some(end) = start.checked_add(want) else {
+                        return -1;
+                    };
+                    {
+                        let Some(memory) =
+                            caller.get_export("memory").and_then(|e| e.into_memory())
+                        else {
+                            return -1;
+                        };
+                        if end > memory.data(&caller).len() {
+                            return -1;
+                        }
+                    }
                     let mut buf = vec![0u8; want];
                     let Ok(read) = file.read(&mut buf) else {
                         return -1;
@@ -629,14 +812,7 @@ impl WasmTabHost {
                         return -1;
                     };
                     let data = memory.data_mut(&mut caller);
-                    let start = ptr as usize;
-                    let Some(end) = start.checked_add(read) else {
-                        return -1;
-                    };
-                    if end > data.len() {
-                        return -1;
-                    }
-                    data[start..end].copy_from_slice(&buf);
+                    data[start..start + read].copy_from_slice(&buf);
                     i32::try_from(read).unwrap_or(-1)
                 },
             )
@@ -663,7 +839,8 @@ impl WasmTabHost {
                     else {
                         return -1;
                     };
-                    let Some(path) = storage_path(&caller.data().data_dir, &raw) else {
+                    let Some(path) = checked_storage_path(&caller.data().data_dir, &raw, true)
+                    else {
                         return -1;
                     };
                     let Some(bytes) =
@@ -671,10 +848,27 @@ impl WasmTabHost {
                     else {
                         return -1;
                     };
-                    if let Some(parent) = path.parent()
-                        && fs::create_dir_all(parent).is_err()
-                    {
-                        return -1;
+                    let root = &caller.data().data_dir;
+                    // Allow existing installations over quota to shrink files in place.
+                    let new_bytes = bytes.len() as u64;
+                    let old = match fs::symlink_metadata(&path) {
+                        Ok(meta) if meta.is_file() && !is_link_or_reparse(&meta) => {
+                            Some(meta.len())
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                        Err(_) => return -1,
+                        Ok(_) => return -1,
+                    };
+                    if old.is_none_or(|size| new_bytes > size) {
+                        let Some((used, files)) = storage_usage(root) else {
+                            return -1;
+                        };
+                        if used.saturating_sub(old.unwrap_or(0)) + new_bytes
+                            > MAX_PLUGIN_STORAGE_BYTES
+                            || (old.is_none() && files >= MAX_PLUGIN_STORAGE_FILES)
+                        {
+                            return -1;
+                        }
                     }
                     match fs::write(&path, &bytes) {
                         Ok(()) => i32::try_from(bytes.len()).unwrap_or(-1),
@@ -714,6 +908,11 @@ impl WasmTabHost {
         &self.store.data().surface
     }
 
+    /// A cheap shared snapshot of the current surface for painting.
+    pub fn surface_shared(&self) -> Arc<PluginSurface> {
+        Arc::clone(&self.store.data().surface)
+    }
+
     /// Takes the host actions a plugin has queued since the last call.
     pub fn take_actions(&mut self) -> Vec<PluginAction> {
         std::mem::take(&mut self.store.data_mut().pending)
@@ -723,11 +922,13 @@ impl WasmTabHost {
     pub fn resize(&mut self, cols: usize, rows: usize) -> Result<(), WasmError> {
         let cols = cols.clamp(1, MAX_COLS);
         let rows = rows.clamp(1, MAX_ROWS);
-        let surface = &mut self.store.data_mut().surface;
-        if surface.cols == cols && surface.rows == rows {
-            return Ok(());
+        {
+            let surface = &self.store.data().surface;
+            if surface.cols == cols && surface.rows == rows {
+                return Ok(());
+            }
         }
-        surface.resize(cols, rows);
+        Arc::make_mut(&mut self.store.data_mut().surface).resize(cols, rows);
         if let Ok(func) = self
             .instance
             .get_typed_func::<(i32, i32), ()>(&self.store, "blitz_resize")
@@ -1001,7 +1202,7 @@ fn set_text(caller: &mut Caller<'_, HostState>, cell: TextCell) {
     };
     let fg = ColorRole::from_i32(cell.fg);
     let bg = ColorRole::from_i32(cell.bg);
-    let surface = &mut caller.data_mut().surface;
+    let surface = Arc::make_mut(&mut caller.data_mut().surface);
     for (offset, ch) in text.chars().enumerate() {
         surface.set_styled(
             cell.x as usize + offset,
@@ -1196,6 +1397,187 @@ mod tests {
         .expect("loads");
         escape_host.notify("blitz_escape").expect("callback");
         assert!(!dir.parent().expect("parent").join("escape").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_action_queue_is_bounded() {
+        let wat = r#"
+            (module
+              (import "blitz" "copy_text" (func $copy (param i32 i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "x")
+              (func (export "blitz_render"))
+              (func (export "blitz_spam")
+                (local $i i32)
+                (loop $loop
+                  (call $copy (i32.const 0) (i32.const 1))
+                  (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                  (br_if $loop (i32.lt_u (local.get $i) (i32.const 500))))))
+        "#;
+        let dir = temp_plugin_dir("actions");
+        let mut host = WasmTabHost::new(
+            wat.as_bytes(),
+            4,
+            2,
+            1,
+            &[Permission::CustomTabs, Permission::KeyboardInput],
+            "test",
+            &dir,
+        )
+        .expect("loads");
+        host.notify("blitz_spam").expect("callback");
+        let actions = host.take_actions();
+        assert_eq!(actions.len(), MAX_PENDING_ACTIONS);
+        assert!(
+            actions
+                .iter()
+                .all(|action| matches!(action, PluginAction::CopyText(text) if text == "x"))
+        );
+        assert!(host.take_actions().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_refuses_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_plugin_dir("links");
+        let outside = temp_plugin_dir("outside");
+        fs::write(outside.join("secret.txt"), b"secret").expect("secret");
+        symlink(&outside, dir.join("link")).expect("directory link");
+        symlink(outside.join("secret.txt"), dir.join("state.txt")).expect("file link");
+        let wat = r#"
+            (module
+              (import "blitz" "storage_read" (func $read (param i32 i32 i32 i32 i32) (result i32)))
+              (import "blitz" "storage_write" (func $write (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "link/secret.txt")
+              (data (i32.const 32) "link/new.txt")
+              (data (i32.const 64) "state.txt")
+              (data (i32.const 128) "changed")
+              (func (export "blitz_render"))
+              (func (export "blitz_probe")
+                (drop (call $read (i32.const 0) (i32.const 15) (i32.const 0)
+                  (i32.const 256) (i32.const 16)))
+                (drop (call $write (i32.const 32) (i32.const 12)
+                  (i32.const 128) (i32.const 7)))
+                (drop (call $write (i32.const 64) (i32.const 9)
+                  (i32.const 128) (i32.const 7)))))
+        "#;
+        let mut host = WasmTabHost::new(
+            wat.as_bytes(),
+            4,
+            2,
+            1,
+            &[
+                Permission::CustomTabs,
+                Permission::Filesystem,
+                Permission::KeyboardInput,
+            ],
+            "test.plugin",
+            &dir,
+        )
+        .expect("loads");
+        host.notify("blitz_probe").expect("callback");
+        assert_eq!(
+            fs::read(outside.join("secret.txt")).expect("unchanged"),
+            b"secret"
+        );
+        assert!(!outside.join("new.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn rejected_deep_writes_do_not_create_directories() {
+        let root = temp_plugin_dir("depth").join("storage");
+        let path = format!("{}file", "a/".repeat(MAX_STORAGE_DEPTH + 1));
+        assert!(checked_storage_path(&root, &path, true).is_none());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn storage_has_a_total_quota() {
+        let wat = r#"
+            (module
+              (import "blitz" "storage_write" (func $write (param i32 i32 i32 i32) (result i32)))
+              (memory (export "memory") 1)
+              (data (i32.const 0) "a.bin")
+              (data (i32.const 16) "b.bin")
+              (data (i32.const 32) "c.bin")
+              (func (export "blitz_render"))
+              (func (export "blitz_fill")
+                (drop (memory.grow (i32.const 511)))
+                (drop (call $write (i32.const 0) (i32.const 5) (i32.const 1024)
+                  (i32.const 8388608)))
+                (drop (call $write (i32.const 16) (i32.const 5) (i32.const 1024)
+                  (i32.const 8388608)))
+                (drop (call $write (i32.const 32) (i32.const 5) (i32.const 1024)
+                  (i32.const 1)))))
+        "#;
+        let dir = temp_plugin_dir("quota");
+        let mut host = WasmTabHost::new(
+            wat.as_bytes(),
+            4,
+            2,
+            1,
+            &[
+                Permission::CustomTabs,
+                Permission::Filesystem,
+                Permission::KeyboardInput,
+            ],
+            "test.plugin",
+            &dir,
+        )
+        .expect("loads");
+        host.notify("blitz_fill").expect("callback");
+        assert_eq!(
+            fs::metadata(dir.join("a.bin")).expect("first").len(),
+            MAX_STORAGE_WRITE as u64
+        );
+        assert_eq!(
+            fs::metadata(dir.join("b.bin")).expect("second").len(),
+            MAX_STORAGE_WRITE as u64
+        );
+        assert!(!dir.join("c.bin").exists());
+        fs::write(dir.join("legacy.bin"), [1]).expect("legacy data");
+        fs::write(dir.join("c.bin"), [2, 3]).expect("legacy file");
+        host.notify("blitz_fill").expect("shrink existing file");
+        assert_eq!(fs::metadata(dir.join("c.bin")).expect("shrunk").len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn surface_snapshots_do_not_change_until_the_next_render() {
+        let wat = r#"
+            (module
+              (import "blitz" "set_cell" (func $set (param i32 i32 i32 i32 i32)))
+              (memory (export "memory") 1)
+              (global $n (mut i32) (i32.const 0))
+              (func (export "blitz_key") (param i32)
+                (global.set $n (i32.add (global.get $n) (i32.const 1))))
+              (func (export "blitz_render")
+                (call $set (i32.const 0) (i32.const 0)
+                  (i32.add (i32.const 48) (global.get $n)) (i32.const 1) (i32.const 0))))
+        "#;
+        let dir = temp_plugin_dir("snapshots");
+        let mut host = WasmTabHost::new(
+            wat.as_bytes(),
+            4,
+            2,
+            1,
+            &[Permission::CustomTabs, Permission::KeyboardInput],
+            "test",
+            &dir,
+        )
+        .expect("loads");
+        let before = host.surface_shared();
+        assert_eq!(before.row(0)[0].ch, '0');
+        host.key(PluginKey::Up).expect("key");
+        assert_eq!(before.row(0)[0].ch, '0');
+        assert_eq!(host.surface_shared().row(0)[0].ch, '1');
         let _ = fs::remove_dir_all(&dir);
     }
 }

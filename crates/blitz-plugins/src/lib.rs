@@ -401,8 +401,16 @@ impl ModelRuntime {
 
     /// Download or verify the runtime. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
+        self.prepare_cancellable(&blitz_fetch::Cancel::new())
+    }
+
+    /// Cancel a pending runtime download or wait for the installer lock.
+    pub fn prepare_cancellable(
+        &self,
+        cancel: &blitz_fetch::Cancel,
+    ) -> Result<(), blitz_fetch::Error> {
         let package = &self.package;
-        blitz_fetch::install_executable(
+        blitz_fetch::install_executable_cancellable(
             &self.program,
             blitz_fetch::Asset {
                 url: &package.archive,
@@ -414,6 +422,7 @@ impl ModelRuntime {
                 sha256: &package.sha256,
             },
             package.runtime_sha256.as_deref(),
+            cancel,
         )
     }
 }
@@ -650,32 +659,41 @@ impl Catalog {
                 dir: plugin_dir.clone(),
                 repo,
             };
-            match load_disk_tabs(&plugin_dir, &manifest, false) {
-                Ok(tabs) => {
-                    let plugin_icon = tabs.first().and_then(|t| t.icon.clone());
-                    let is_wasm = !tabs.is_empty();
-                    self.plugins.push(PluginInfo {
-                        id: manifest.id.clone(),
-                        name: manifest.name.clone(),
-                        version: manifest.version.clone(),
-                        description: manifest.description.clone(),
-                        source,
-                        permissions: manifest.permissions.clone(),
-                        is_wasm,
-                        icon: plugin_icon,
-                    });
-                    self.tabs.extend(tabs);
-                    if !enabled(&manifest.id) {
+            let active = enabled(&manifest.id);
+            let (tabs, plugin_icon, is_wasm) = if active {
+                match load_disk_tabs(&plugin_dir, &manifest, false) {
+                    Ok(tabs) => {
+                        let icon = tabs.first().and_then(|t| t.icon.clone());
+                        let is_wasm = !tabs.is_empty();
+                        (tabs, icon, is_wasm)
+                    }
+                    Err(err) => {
+                        self.skipped.push((manifest.id, Skip::Invalid(err)));
                         continue;
                     }
-                    if let Some(sounds) = manifest.contributes.sounds {
-                        self.sounds.push((manifest.name.clone(), sounds));
-                    }
-                    if let Some(theme) = manifest.contributes.theme {
-                        self.themes.push((manifest.name.clone(), theme));
-                    }
                 }
-                Err(err) => self.skipped.push((manifest.id, Skip::Invalid(err))),
+            } else {
+                (Vec::new(), None, !manifest.contributes.tabs.is_empty())
+            };
+            self.plugins.push(PluginInfo {
+                id: manifest.id.clone(),
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                description: manifest.description.clone(),
+                source,
+                permissions: manifest.permissions.clone(),
+                is_wasm,
+                icon: plugin_icon,
+            });
+            self.tabs.extend(tabs);
+            if !active {
+                continue;
+            }
+            if let Some(sounds) = manifest.contributes.sounds {
+                self.sounds.push((manifest.name.clone(), sounds));
+            }
+            if let Some(theme) = manifest.contributes.theme {
+                self.themes.push((manifest.name.clone(), theme));
             }
         }
     }
@@ -1927,6 +1945,47 @@ mod tests {
         .expect("reopens persisted database");
         assert!(text(&restored).contains("500 rows"));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn disabled_installed_plugins_skip_reading_payloads() {
+        let root =
+            std::env::temp_dir().join(format!("blitz-plugins-disabled-{}", std::process::id()));
+        let plugin_dir = root.join("example.demo");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&plugin_dir).expect("plugin dir");
+        fs::write(
+            plugin_dir.join("plugin.toml"),
+            r#"id = "example.demo"
+name = "Demo"
+version = "0.1.0"
+permissions = ["custom_tabs"]
+[compatibility]
+os = ["windows", "macos", "linux"]
+[[contributes.tabs]]
+id = "demo"
+name = "Demo"
+wasm = "demo.wasm"
+"#,
+        )
+        .expect("manifest");
+
+        let mut disabled = Catalog::default();
+        disabled.load_dir(&root, WINDOWS, |_| false);
+        assert!(disabled.skipped.is_empty(), "{:?}", disabled.skipped);
+        assert_eq!(disabled.plugins.len(), 1);
+        assert!(disabled.plugins[0].is_wasm);
+        assert!(disabled.tabs.is_empty());
+
+        let mut enabled = Catalog::default();
+        enabled.load_dir(&root, WINDOWS, |_| true);
+        assert!(matches!(
+            enabled.skipped.as_slice(),
+            [(id, Skip::Invalid(ManifestError::Tab { id: tab_id, .. }))]
+                if id == "example.demo" && tab_id == "demo"
+        ));
+        assert!(enabled.tabs.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
