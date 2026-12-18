@@ -145,6 +145,7 @@ pub fn install_shims(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn write_if_changed(path: &Path, content: &[u8], executable: bool) -> io::Result<()> {
     let unchanged = fs::read(path)
         .map(|existing| existing == content)

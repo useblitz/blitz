@@ -78,6 +78,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libwayland-dev \
             libfontconfig1-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev
+      - name: Install Zig for libghostty-vt on Linux
+        if: runner.os == 'Linux'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --profile dist --bin blitz --bin blitz-server
       - name: Package
