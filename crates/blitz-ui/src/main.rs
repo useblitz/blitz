@@ -381,6 +381,8 @@ struct Blitz {
     checking_close: bool,
     /// Managed shells being verified or downloaded, by tab and shell name.
     installing: Vec<(TabId, String)>,
+    /// Whether the idle check for the built-in model has been started.
+    watching_idle: bool,
 }
 
 /// How many closed tabs can be reopened.
@@ -509,13 +511,13 @@ impl Blitz {
             restored: false,
             checking_close: false,
             installing: Vec::new(),
+            watching_idle: false,
         }
     }
 
     fn setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.watch_settings(w, cx);
         self.fetch_fonts(cx);
-        self.watch_idle(cx);
         // Focus loss interrupts a drag before its mouse-up arrives.
         cx.observe_window_activation(w, |app, window, cx| {
             if !window.is_window_active() && ui::pressing_tab(app) {
@@ -1470,21 +1472,20 @@ impl Blitz {
         let record_cwd = self.config.settings.terminal.history
             && !tab.elevated
             && cwd_changed.then(|| frame.cwd.clone()).flatten().is_some();
-        let changed =
-            tab.frame.title != frame.title || cwd_changed || tab.frame.error != frame.error;
-        if visible || !tab.activity || changed {
-            cx.notify();
-        }
         // ConPTY can send a title and an empty grid before a shell is interactive.
         // Once the first output arrives, clearing the screen must not restart the spinner.
-        if tab.loading
-            && (frame.ended
-                || frame.error.is_some()
-                || frame.rows.iter().any(|row| !row.is_empty()))
-        {
-            tab.loading = false;
+        let loading = tab.loading && !frame_ends_loading(&frame);
+        let changed = tab.frame.title != frame.title
+            || cwd_changed
+            || tab.frame.error != frame.error
+            || tab.loading != loading;
+        tab.loading = loading;
+        let activity = tab_activity(visible, loading);
+        let changed = changed || tab.activity != activity;
+        tab.activity = activity;
+        if visible || changed {
+            cx.notify();
         }
-        tab.activity = !visible && !tab.loading;
         // Rows keep their place in the history until it is cleared, or drops its oldest part.
         let moved = match (tab.frame.view, frame.view) {
             (Some(old), Some(new)) => new.total < old.total,
@@ -2568,8 +2569,26 @@ impl Render for Blitz {
         self.collapsed
             .retain(|members| self.panes.members(members[0]) == *members);
         self.sync_find(0);
+        if !self.watching_idle
+            && self.restored
+            && (self.config.settings.ai.mode == blitz_settings::AiMode::Builtin
+                || cx.global::<builtin::Builtin>().phase() != builtin::Phase::Idle)
+        {
+            self.watching_idle = true;
+            self.watch_idle(cx);
+        }
         ui::render(self, w, cx)
     }
+}
+
+/// Whether `frame` ends the startup spinner.
+fn frame_ends_loading(frame: &Frame) -> bool {
+    frame.ended || frame.error.is_some() || frame.rows.iter().any(|row| !row.is_empty())
+}
+
+/// Whether a background tab shows unseen activity.
+fn tab_activity(visible: bool, loading: bool) -> bool {
+    !visible && !loading
 }
 
 /// Connects to the session server, starting the one installed beside this executable when
@@ -2708,4 +2727,55 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_ends_on_output_error_or_exit_not_on_an_empty_grid() {
+        assert!(!frame_ends_loading(&Frame::default()));
+        let titled = Frame {
+            title: "shell".into(),
+            ..Frame::default()
+        };
+        assert!(!frame_ends_loading(&titled));
+        let failed = Frame {
+            error: Some("failed".into()),
+            ..Frame::default()
+        };
+        assert!(frame_ends_loading(&failed));
+        let ended = Frame {
+            ended: true,
+            ..Frame::default()
+        };
+        assert!(frame_ends_loading(&ended));
+        let mut output = Frame {
+            rows: vec![vec![]],
+            ..Frame::default()
+        };
+        assert!(!frame_ends_loading(&output));
+        output.rows = vec![vec![blitz_core::Run {
+            col: 0,
+            width: 1,
+            text: "x".into(),
+            fg: None,
+            bg: None,
+            fg_source: None,
+            bg_source: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        }]];
+        assert!(frame_ends_loading(&output));
+    }
+
+    #[test]
+    fn hidden_tabs_only_show_activity_once_loading_finishes() {
+        assert!(!tab_activity(false, true));
+        assert!(tab_activity(false, false));
+        assert!(!tab_activity(true, false));
+        assert!(!tab_activity(true, true));
+    }
 }

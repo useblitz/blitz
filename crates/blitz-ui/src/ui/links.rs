@@ -40,10 +40,51 @@ impl Hover {
 
     /// The cells to mark in `tab`, while `frame` still shows the link there.
     pub fn cells(&self, tab: TabId, frame: &Frame) -> Option<(Cell, Cell)> {
-        let (start, end) = self.link.cells;
-        (self.exists && self.tab == tab && frame.text_between(start, end) == self.link.text)
-            .then_some((start, end))
+        let cells = self.link.cells;
+        (self.exists && self.tab == tab && matches(frame, cells, &self.link.text)).then_some(cells)
     }
+
+    /// Whether `cell` is still part of the hovered link in `frame`, whether or not its path
+    /// exists yet.
+    pub fn covers(&self, tab: TabId, frame: &Frame, cell: Cell) -> bool {
+        let (start, end) = self.link.cells;
+        self.tab == tab
+            && cell.row == start.row
+            && (start.col..=end.col).contains(&cell.col)
+            && matches(frame, self.link.cells, &self.link.text)
+    }
+}
+
+/// Whether the cells still contain `text`, without copying the row out of the frame.
+fn matches(frame: &Frame, cells: (Cell, Cell), text: &str) -> bool {
+    let (start, end) = cells;
+    if start.row != end.row {
+        return frame.text_between(start, end) == text;
+    }
+    let Some(runs) = frame.rows.get(start.row) else {
+        return text.is_empty();
+    };
+    let cols = start.col..end.col.saturating_add(1);
+    let mut at = start.col;
+    let mut want = text.chars();
+    let mut same = |actual: char| match want.next() {
+        Some(expected) => actual == expected,
+        None => actual == ' ',
+    };
+    for run in runs {
+        let slice = run.slice(&cols);
+        if slice.is_empty() {
+            continue;
+        }
+        if !(0..run.col.saturating_sub(at)).all(|_| same(' ')) {
+            return false;
+        }
+        if !slice.chars().all(&mut same) {
+            return false;
+        }
+        at = (run.col + run.width).min(cols.end);
+    }
+    want.next().is_none()
 }
 
 /// The address or path written at `cell`, whether or not the path exists.
@@ -113,12 +154,16 @@ pub fn hover(app: &mut Blitz, id: TabId, link: Option<Link>, cx: &mut Context<Bl
         Some(Target::Path(path)) => Some(path.clone()),
         _ => None,
     };
+    let marked = app.ui.link.as_ref().is_some_and(|hover| hover.exists);
+    let marks = link.is_some() && path.is_none();
     app.ui.link = link.map(|link| Hover {
         tab: id,
         link,
         exists: path.is_none(),
     });
-    cx.notify();
+    if marked || marks {
+        cx.notify();
+    }
     if let Some(path) = path {
         cx.spawn(async move |view, cx| {
             let checked = path.clone();
@@ -299,6 +344,24 @@ mod tests {
         assert!(hover.cells(TabId(1), &f).is_some());
         assert_eq!(hover.cells(TabId(2), &f), None);
         assert_eq!(hover.cells(TabId(1), &frame("something else here")), None);
+    }
+
+    #[test]
+    fn hover_covers_its_cells_without_copying_and_ignores_trailing_spaces() {
+        let f = frame("abc  ");
+        let link = Link {
+            cells: (Cell::new(0, 0), Cell::new(4, 0)),
+            text: "abc".into(),
+            target: Target::Url("https://blitz.dev".into()),
+        };
+        let hover = Hover {
+            tab: TabId(1),
+            link,
+            exists: true,
+        };
+        assert!(hover.covers(TabId(1), &f, Cell::new(4, 0)));
+        assert!(!hover.covers(TabId(1), &f, Cell::new(5, 0)));
+        assert!(!hover.covers(TabId(1), &frame("xyz  "), Cell::new(0, 0)));
     }
 
     #[test]
