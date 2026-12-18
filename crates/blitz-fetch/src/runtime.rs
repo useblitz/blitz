@@ -21,6 +21,12 @@ fn invalid(reason: &str) -> io::Error {
 /// Hash a complete runtime for the package manifest. The same paths and bytes must be
 /// present at launch, including managed assemblies and native libraries beside the shell.
 pub fn runtime_sha256(root: &Path) -> io::Result<String> {
+    runtime_digest(root, None).map(|(runtime, _)| runtime)
+}
+
+/// Hash a complete runtime and, when `member` names a file in it, that file in the same pass.
+/// This checks both pins without reading the executable twice.
+fn runtime_digest(root: &Path, member: Option<&str>) -> io::Result<(String, Option<String>)> {
     fn collect(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) -> io::Result<()> {
         if depth > 32 || !dir.symlink_metadata()?.is_dir() {
             return Err(invalid("invalid runtime directory"));
@@ -51,10 +57,13 @@ pub fn runtime_sha256(root: &Path) -> io::Result<String> {
         names.push((name, path));
     }
     names.sort_unstable();
+    let wanted = member.map(|name| name.replace('\\', "/"));
     let mut digest = Sha256::new();
+    let mut program = None;
     let mut remaining = MAX_TOTAL;
+    let mut buffer = vec![0; 64 << 10];
     for (name, path) in names {
-        let file = fs::File::open(path)?;
+        let mut file = fs::File::open(path)?;
         let len = file.metadata()?.len();
         if len > remaining || len > MAX_FILE {
             return Err(invalid("runtime is too large"));
@@ -63,11 +72,34 @@ pub fn runtime_sha256(root: &Path) -> io::Result<String> {
         digest.update(name.as_bytes());
         digest.update([0]);
         digest.update(len.to_le_bytes());
-        if io::copy(&mut file.take(len + 1), &mut digest)? != len {
+        let mut member_digest = (wanted.as_deref() == Some(name.as_str())).then(Sha256::new);
+        let mut read = 0u64;
+        let mut limited = (&mut file).take(len + 1);
+        loop {
+            let count = limited.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            read += count as u64;
+            digest.update(&buffer[..count]);
+            if let Some(member_digest) = &mut member_digest {
+                member_digest.update(&buffer[..count]);
+            }
+        }
+        if read != len {
             return Err(invalid("runtime changed during verification"));
         }
+        if let Some(member_digest) = member_digest {
+            program = Some(format!("{:x}", member_digest.finalize()));
+        }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok((format!("{:x}", digest.finalize()), program))
+}
+
+/// Whether `root` matches both its runtime pin and the pinned executable inside it.
+pub(crate) fn verify(root: &Path, pin: &str, member: &str, member_pin: &str) -> bool {
+    runtime_digest(root, Some(member))
+        .is_ok_and(|(runtime, program)| runtime == pin && program.as_deref() == Some(member_pin))
 }
 
 struct Staging<'a> {
@@ -227,6 +259,8 @@ pub(super) fn publish(
     url: &str,
     bytes: &[u8],
     pin: &str,
+    member: &str,
+    member_pin: &str,
     verify_program: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Error> {
     let parent = root
@@ -240,10 +274,19 @@ pub(super) fn publish(
     }
     .extract(url, bytes)
     .map_err(|e| Error::Archive(e.to_string()))?;
-    let actual = runtime_sha256(staging.path()).map_err(Error::Io)?;
+    let (actual, program) = runtime_digest(staging.path(), Some(member)).map_err(Error::Io)?;
     if actual != pin {
         return Err(Error::Mismatch {
             expected: pin.into(),
+            actual,
+        });
+    }
+    let Some(actual) = program else {
+        return Err(Error::Archive("missing or invalid executable".into()));
+    };
+    if actual != member_pin {
+        return Err(Error::Mismatch {
+            expected: member_pin.into(),
             actual,
         });
     }
@@ -288,14 +331,34 @@ mod tests {
             zip.write_all(data.as_bytes())?;
         }
         let archive = zip.finish()?.into_inner();
+        let program = crate::sha256(b"program");
         assert!(matches!(
-            publish(&root, "shell.zip", &archive, "bad", |_| true),
+            publish(
+                &root,
+                "shell.zip",
+                &archive,
+                "bad",
+                "shell",
+                &program,
+                |_| true
+            ),
             Err(Error::Mismatch { .. })
         ));
         assert_eq!(fs::read(root.join("Modules/a.dll"))?, b"changed");
-        publish(&root, "shell.zip", &archive, &pin, |dir| {
-            dir.join("shell").is_file()
-        })?;
+        assert!(matches!(
+            publish(&root, "shell.zip", &archive, &pin, "shell", "bad", |_| true),
+            Err(Error::Mismatch { .. })
+        ));
+        assert_eq!(fs::read(root.join("Modules/a.dll"))?, b"changed");
+        publish(
+            &root,
+            "shell.zip",
+            &archive,
+            &pin,
+            "shell",
+            &program,
+            |dir| dir.join("shell").is_file(),
+        )?;
         assert_eq!(runtime_sha256(&root)?, pin);
         fs::write(root.join("extra.dll"), b"extra")?;
         assert_ne!(runtime_sha256(&root)?, pin);

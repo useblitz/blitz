@@ -71,11 +71,27 @@ impl Manifest {
         if !newer(&self.version, current) {
             return None;
         }
-        let asset = self.assets.get(&platform())?;
-        let format = asset.url.ends_with(".zip") || asset.url.ends_with(".tar.gz");
-        let pinned =
-            asset.sha256.len() == 64 && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit());
-        (asset.url.starts_with(RELEASES) && format && pinned && asset.size > 0).then_some(asset)
+        let (major, minor, patch) = version(&self.version)?;
+        if self.version != format!("{major}.{minor}.{patch}") {
+            return None;
+        }
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            "macos-aarch64" | "linux-x86_64" => "tar.gz",
+            _ => return None,
+        };
+        let expected = format!(
+            "{RELEASES}v{}/blitz-{}-{platform}.{extension}",
+            self.version, self.version
+        );
+        let asset = self.assets.get(&platform)?;
+        let pinned = asset.sha256.len() == 64
+            && asset
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        (asset.url == expected && pinned && asset.size > 0).then_some(asset)
     }
 }
 
@@ -289,8 +305,15 @@ impl Updater {
             .map_err(|e| e.to_string())?;
         let programs = programs();
         let names: Vec<&str> = programs.iter().map(String::as_str).collect();
-        let staged =
-            Staged::unpack(&archive, &asset.url, install, &names).map_err(|e| e.to_string())?;
+        let staged = Staged::unpack(
+            &archive,
+            &asset.url,
+            install,
+            &names,
+            asset.size,
+            &asset.sha256,
+        )
+        .map_err(|e| e.to_string())?;
         let keeps_shells = manifest.protocol == blitz_ipc::protocol::VERSION;
         let phase = Phase::Ready {
             version,
@@ -398,11 +421,21 @@ mod tests {
         .expect("a manifest")
     }
 
+    fn archive_url(version: &str) -> String {
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            _ => "tar.gz",
+        };
+        format!("{RELEASES}v{version}/blitz-{version}-{platform}.{extension}")
+    }
+
     #[test]
     fn only_a_later_stable_release_from_this_project_is_offered() {
-        let url = format!("{RELEASES}v0.2.0/blitz-0.2.0-{}.zip", platform());
+        let url = archive_url("0.2.0");
         assert!(manifest("0.2.0", &url).newer_asset("0.1.0").is_some());
-        assert!(manifest("0.10.0", &url).newer_asset("0.9.3").is_some());
+        let newer = archive_url("0.10.0");
+        assert!(manifest("0.10.0", &newer).newer_asset("0.9.3").is_some());
         assert!(manifest("0.1.0", &url).newer_asset("0.1.0").is_none());
         assert!(manifest("0.0.9", &url).newer_asset("0.1.0").is_none());
         assert!(manifest("0.2.0-rc.1", &url).newer_asset("0.1.0").is_none());
@@ -410,6 +443,45 @@ mod tests {
         assert!(manifest("0.2.0", elsewhere).newer_asset("0.1.0").is_none());
         let unknown = format!("{RELEASES}v0.2.0/blitz.exe");
         assert!(manifest("0.2.0", &unknown).newer_asset("0.1.0").is_none());
+    }
+
+    #[test]
+    fn the_archive_url_must_match_the_release_workflow() {
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            _ => "tar.gz",
+        };
+        let url = archive_url("0.2.0");
+        assert!(manifest("0.2.0", &url).newer_asset("0.1.0").is_some());
+        for url in [
+            format!("{RELEASES}v0.1.0/blitz-0.2.0-{platform}.{extension}"),
+            format!("{RELEASES}v0.2.0/blitz-0.3.0-{platform}.{extension}"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.zip"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.tar.gz"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-other.{extension}"),
+            format!("{url}?download=1"),
+        ] {
+            if url == format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.{extension}") {
+                continue;
+            }
+            assert!(
+                manifest("0.2.0", &url).newer_asset("0.1.0").is_none(),
+                "{url}"
+            );
+        }
+        let noncanonical = archive_url("v0.2.0");
+        assert!(
+            manifest("v0.2.0", &noncanonical)
+                .newer_asset("0.1.0")
+                .is_none()
+        );
+        let uppercase = "A".repeat(64);
+        let text = format!(
+            r#"{{"version":"0.2.0","protocol":4,"assets":{{"{platform}":{{"url":"{url}","sha256":"{uppercase}","size":10}}}}}}"#
+        );
+        let parsed: Manifest = serde_json::from_str(&text).expect("a manifest");
+        assert!(parsed.newer_asset("0.1.0").is_none());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 
-use crate::{Asset, Error, MAX_FILE, Member, download, verify};
+use crate::{Asset, Error, MAX_FILE, Member, fetch_with_cancel, verify};
 
 /// Ensure a private executable is intact. Verify cached programs without buffering them.
 /// A runtime pin requests a whole directory named after its digest, including all libraries;
@@ -19,6 +19,23 @@ pub fn install_executable(
     archive: Asset<'_>,
     program: Member<'_>,
     runtime: Option<&str>,
+) -> Result<(), Error> {
+    install_executable_cancellable(
+        destination,
+        archive,
+        program,
+        runtime,
+        &crate::Cancel::new(),
+    )
+}
+
+/// Like [install_executable], with interruptible lock acquisition and archive transfer.
+pub fn install_executable_cancellable(
+    destination: &Path,
+    archive: Asset<'_>,
+    program: Member<'_>,
+    runtime: Option<&str>,
+    cancel: &crate::Cancel,
 ) -> Result<(), Error> {
     let (root, dir) = if let Some(pin) = runtime {
         let member = Path::new(program.path);
@@ -55,34 +72,53 @@ pub fn install_executable(
         .write(true)
         .open(dir.join(".install.lock"))
         .map_err(Error::Io)?;
-    lock.lock().map_err(Error::Io)?;
-    if valid_program(destination, program.sha256)
-        && runtime.is_none_or(|pin| crate::runtime_sha256(root).is_ok_and(|hash| hash == pin))
-    {
+    cancel.lock_file(&lock)?;
+    let cached = match runtime {
+        Some(pin) => {
+            valid_program_metadata(destination)
+                && crate::runtime::verify(root, pin, program.path, program.sha256)
+        }
+        None => valid_program(destination, program.sha256),
+    };
+    if cached {
         return Ok(());
     }
-    let bytes = download(&archive)?;
+    let bytes = fetch_with_cancel(&archive, cancel)?;
+    verify(&bytes, archive.sha256)?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
     if let Some(pin) = runtime {
-        return crate::runtime::publish(root, archive.url, &bytes, pin, |stage| {
-            valid_program(&stage.join(program.path), program.sha256)
-        });
+        return crate::runtime::publish(
+            root,
+            archive.url,
+            &bytes,
+            pin,
+            program.path,
+            program.sha256,
+            |stage| valid_program_metadata(&stage.join(program.path)),
+        );
     }
     install_from_archive(destination, archive.url, &bytes, program)
 }
 
-fn valid_program(path: &Path, pin: &str) -> bool {
+fn valid_program_metadata(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return false;
-    }
     #[cfg(unix)]
-    {
+    let executable = {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o100 == 0 {
-            return false;
-        }
+        meta.permissions().mode() & 0o100 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = true;
+    meta.is_file() && meta.len() <= MAX_FILE && executable
+}
+
+pub(crate) fn valid_program(path: &Path, pin: &str) -> bool {
+    if !valid_program_metadata(path) {
+        return false;
     }
     let Ok(mut file) = fs::File::open(path) else {
         return false;
@@ -200,6 +236,53 @@ mod tests {
         assert!(!valid_program(&path, member.sha256));
         install_from_archive(&path, url, &bytes, member)?;
         assert!(valid_program(&path, member.sha256));
+        Ok(())
+    }
+
+    #[test]
+    fn a_managed_runtime_cache_verifies_both_pins_and_detects_damage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let parent = dir.path().join("downloads/plugin/shell");
+        let staging = parent.join("staging");
+        fs::create_dir_all(staging.join("lib"))?;
+        let program = staging.join("nu");
+        fs::write(&program, b"program")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        }
+        fs::write(staging.join("lib/a.so"), b"library")?;
+        let pin = crate::runtime_sha256(&staging)?;
+        let root = parent.join(&pin);
+        fs::rename(&staging, &root)?;
+        let destination = root.join("nu");
+        let asset = Asset {
+            url: "offline",
+            member: None,
+            sha256: "",
+        };
+        let program_pin = crate::sha256(b"program");
+        let member = Member {
+            path: "nu",
+            sha256: &program_pin,
+        };
+        install_executable(&destination, asset, member, Some(&pin))?;
+        let wrong = "0".repeat(64);
+        let wrong_member = Member {
+            sha256: &wrong,
+            ..member
+        };
+        assert!(matches!(
+            install_executable(&destination, asset, wrong_member, Some(&pin)),
+            Err(Error::Network(_))
+        ));
+        fs::write(root.join("lib/a.so"), b"changed")?;
+        assert!(matches!(
+            install_executable(&destination, asset, member, Some(&pin)),
+            Err(Error::Network(_))
+        ));
         Ok(())
     }
 

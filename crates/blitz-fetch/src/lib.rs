@@ -14,8 +14,8 @@ pub mod release;
 mod remote;
 mod runtime;
 
-pub use executable::install_executable;
-pub use large::LargeFile;
+pub use executable::{install_executable, install_executable_cancellable};
+pub use large::{Cancel, LargeFile};
 pub use runtime::{runtime_pin, runtime_sha256};
 
 use sha2::{Digest, Sha256};
@@ -73,6 +73,8 @@ pub enum Error {
     },
     /// The cache could not be written.
     Io(io::Error),
+    /// The download was cancelled.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
@@ -82,6 +84,7 @@ impl fmt::Display for Error {
             Self::Archive(err) => write!(f, "the archive could not be read: {err}"),
             Self::Mismatch { .. } => f.write_str("the download did not match its pinned checksum"),
             Self::Io(err) => write!(f, "the file could not be saved: {err}"),
+            Self::Cancelled => f.write_str("the download was cancelled"),
         }
     }
 }
@@ -115,15 +118,23 @@ pub fn download(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
 
 /// Downloads a file without checking it, to learn a new pin. Only for maintainers.
 pub fn fetch_unverified(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
+    fetch_with_cancel(asset, &Cancel::new())
+}
+
+fn fetch_with_cancel(asset: &Asset<'_>, cancel: &Cancel) -> Result<Vec<u8>, Error> {
     if !asset.url.starts_with("https://") {
         return Err(Error::Network(format!("{} is not https", asset.url)));
     }
-    match asset.member {
-        None => remote::Http::new(asset.url).whole(),
-        Some(member) => {
-            let source = remote::Http::new(asset.url);
-            read_member(source, member)
-        }
+    let source = remote::Http::new(asset.url);
+    let _transfer = cancel.attach(&source.agent).ok_or(Error::Cancelled)?;
+    let result = match asset.member {
+        None => source.whole(),
+        Some(member) => read_member(source, member),
+    };
+    if cancel.is_cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        result
     }
 }
 
