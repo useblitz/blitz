@@ -124,6 +124,22 @@ pub enum ManifestError {
         /// What is wrong.
         reason: String,
     },
+    /// A model runtime is declared incompletely or unsafely.
+    #[error("runtime `{id}`: {reason}")]
+    Runtime {
+        /// The offending runtime id.
+        id: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A language model is declared incompletely or unsafely.
+    #[error("model `{id}`: {reason}")]
+    Model {
+        /// The offending model id.
+        id: String,
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 /// A parsed and validated `plugin.toml`.
@@ -182,6 +198,133 @@ pub struct Contributions {
     /// Custom non-terminal tabs backed by WebAssembly modules.
     #[serde(default)]
     pub tabs: Vec<TabSpec>,
+    /// Programs that serve language models on this computer.
+    #[serde(default)]
+    pub runtimes: Vec<RuntimeSpec>,
+    /// Language models for Ask AI, run by a runtime.
+    #[serde(default)]
+    pub models: Vec<ModelSpec>,
+}
+
+/// A program that serves language models over an OpenAI-compatible API on the loopback
+/// interface. It is a portable runtime: each package unpacks to a folder pinned as a whole.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeSpec {
+    /// Kebab-case id, unique within the plugin.
+    pub id: String,
+    /// Name shown in settings.
+    pub name: String,
+    /// One pinned release per supported platform.
+    pub packages: Vec<Package>,
+}
+
+/// A language model file and how its runtime serves it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpec {
+    /// Kebab-case id, unique within the plugin. Dots are allowed for version numbers.
+    pub id: String,
+    /// Name shown in Ask AI and settings.
+    pub name: String,
+    /// SPDX license expression of the weights.
+    pub license: String,
+    /// The runtime that serves it, as `plugin-id/runtime-id`.
+    pub runtime: String,
+    /// An `https` URL of the model file, pinned to a revision.
+    pub file: String,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: String,
+    /// The file's size in bytes, shown before the download and checked after it.
+    pub size: u64,
+    /// Context length in tokens.
+    pub context: u32,
+    /// Runtime arguments that tune the model. Blitz chooses the file, address, port, context
+    /// and key itself.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Arguments a model may not set, because Blitz owns them: what file is loaded, where the
+/// server listens and who may use it, and anything that reaches the network or writes files.
+const RESERVED_ARGS: &[&str] = &[
+    "-m",
+    "--model",
+    "-mu",
+    "--model-url",
+    "-hf",
+    "-hfr",
+    "--hf-repo",
+    "-hff",
+    "--hf-file",
+    "-hft",
+    "--hf-token",
+    "--host",
+    "--port",
+    "--path",
+    "--api-key",
+    "--api-key-file",
+    "--ssl-key-file",
+    "--ssl-cert-file",
+    "--connect",
+    "-c",
+    "--ctx-size",
+    "--props",
+    "--ui",
+    "--webui",
+    "--log-file",
+    "--slot-save-path",
+    "--rpc",
+];
+
+impl ModelSpec {
+    fn validate(&self) -> Result<(), ManifestError> {
+        let fail = |reason: &str| ManifestError::Model {
+            id: self.id.clone(),
+            reason: reason.into(),
+        };
+        if !self.id.split('.').all(kebab) {
+            return Err(fail("id must be kebab-case"));
+        }
+        if self.name.trim().is_empty() || self.license.trim().is_empty() {
+            return Err(fail("name and license must not be empty"));
+        }
+        if !self
+            .runtime
+            .split_once('/')
+            .is_some_and(|(plugin, runtime)| {
+                plugin.split('.').count() >= 2 && plugin.split('.').all(kebab) && kebab(runtime)
+            })
+        {
+            return Err(fail("runtime must be `plugin-id/runtime-id`"));
+        }
+        let name = self.file.rsplit('/').next().unwrap_or_default();
+        if !self.file.starts_with("https://")
+            || !relative(name)
+            || name.contains(['?', '#'])
+            || !name.to_ascii_lowercase().ends_with(".gguf")
+        {
+            return Err(fail("file must be an https URL of a .gguf file"));
+        }
+        if !valid_pin(&self.sha256) || self.size == 0 {
+            return Err(fail("needs a lowercase hex sha256 and a size"));
+        }
+        if !(512..=1 << 20).contains(&self.context) {
+            return Err(fail("context must be between 512 and 1048576 tokens"));
+        }
+        if let Some(arg) = self.args.iter().find(|arg| {
+            let flag = arg.split('=').next().unwrap_or(arg);
+            RESERVED_ARGS.contains(&flag) || flag.starts_with("--no-ui") || flag.starts_with("--hf")
+        }) {
+            return Err(fail(&format!("`{arg}` is set by Blitz")));
+        }
+        Ok(())
+    }
+
+    /// The file name it is stored under.
+    pub fn file_name(&self) -> &str {
+        self.file.rsplit('/').next().unwrap_or(&self.file)
+    }
 }
 
 /// A custom non-terminal tab contributed by a WebAssembly plugin.
@@ -562,6 +705,51 @@ impl Manifest {
                 }
             }
         }
+        let mut runtime_ids = HashSet::new();
+        for runtime in &self.contributes.runtimes {
+            let fail = |reason: &str| ManifestError::Runtime {
+                id: runtime.id.clone(),
+                reason: reason.into(),
+            };
+            if !kebab(&runtime.id) || !runtime_ids.insert(&runtime.id) {
+                return Err(fail("id must be kebab-case and unique"));
+            }
+            if runtime.name.trim().is_empty() || runtime.packages.is_empty() {
+                return Err(fail("needs a name and at least one package"));
+            }
+            let mut targets = HashSet::new();
+            for package in &runtime.packages {
+                let target = Platform {
+                    os: package.os,
+                    arch: Some(package.arch),
+                };
+                let program = package.member.rsplit('/').next().unwrap_or_default();
+                if !self.supports(target)
+                    || !targets.insert((package.os, package.arch))
+                    || !package.archive.starts_with("https://")
+                    || !(package.archive.ends_with(".zip") || package.archive.ends_with(".tar.gz"))
+                    || !relative(&package.member)
+                    || package.member.contains('\\')
+                    || (package.os == Os::Windows) != program.ends_with(".exe")
+                    || !valid_pin(&package.archive_sha256)
+                    || !valid_pin(&package.sha256)
+                    || !package.runtime_sha256.as_deref().is_some_and(valid_pin)
+                {
+                    return Err(fail("has invalid or ambiguous packages"));
+                }
+            }
+        }
+        let mut model_ids = HashSet::new();
+        let mut files = HashSet::new();
+        for model in &self.contributes.models {
+            model.validate()?;
+            if !model_ids.insert(&model.id) || !files.insert(model.file_name().to_lowercase()) {
+                return Err(ManifestError::Model {
+                    id: model.id.clone(),
+                    reason: "id and file name must be unique in this plugin".into(),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -601,6 +789,70 @@ mod tests {
     }
 
     const SHELL: &str = "[[contributes.shells]]\nid = \"sh\"\nname = \"Sh\"\nprogram = \"sh\"";
+
+    const MODEL: &str = "[[contributes.models]]\nid = \"tiny-1.5b\"\nname = \"Tiny\"\n\
+        license = \"MIT\"\nruntime = \"blitz.llama-cpp/llama-server\"\n\
+        file = \"https://example.com/r/1/tiny.gguf\"\n\
+        sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
+        size = 10\ncontext = 4096\nargs = [\"-ngl\", \"99\"]";
+
+    #[test]
+    fn models_cannot_choose_their_file_address_or_network_access() {
+        let any = "os = [\"windows\"]";
+        let model = Manifest::parse(&manifest(any, MODEL)).expect("valid");
+        assert_eq!(model.contributes.models[0].file_name(), "tiny.gguf");
+        for (from, to) in [
+            ("\"-ngl\", \"99\"", "\"--host\", \"0.0.0.0\""),
+            ("\"-ngl\", \"99\"", "\"--port=80\""),
+            ("\"-ngl\", \"99\"", "\"-m\", \"other.gguf\""),
+            ("\"-ngl\", \"99\"", "\"--connect\""),
+            ("\"-ngl\", \"99\"", "\"--hf-repo-v\", \"x\""),
+            ("\"-ngl\", \"99\"", "\"--no-ui-mcp-proxy\""),
+            (
+                "https://example.com/r/1/tiny.gguf",
+                "http://example.com/tiny.gguf",
+            ),
+            (
+                "https://example.com/r/1/tiny.gguf",
+                "https://example.com/tiny.bin",
+            ),
+            ("blitz.llama-cpp/llama-server", "llama-server"),
+            ("size = 10", "size = 0"),
+            ("context = 4096", "context = 64"),
+        ] {
+            let text = manifest(any, &MODEL.replace(from, to));
+            assert!(
+                matches!(Manifest::parse(&text), Err(ManifestError::Model { .. })),
+                "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn runtimes_pin_a_whole_folder_per_platform() {
+        let package = "[[contributes.runtimes]]\nid = \"llama-server\"\nname = \"Server\"\n\
+            [[contributes.runtimes.packages]]\nos = \"linux\"\narch = \"aarch64\"\n\
+            archive = \"https://example.com/rt.tar.gz\"\nmember = \"rt/llama-server\"\n\
+            archive_sha256 = \"1111111111111111111111111111111111111111111111111111111111111111\"\n\
+            sha256 = \"2222222222222222222222222222222222222222222222222222222222222222\"\n\
+            runtime_sha256 = \"3333333333333333333333333333333333333333333333333333333333333333\"";
+        let linux = "os = [\"linux\"]";
+        assert!(Manifest::parse(&manifest(linux, package)).is_ok());
+        for (from, to) in [
+            ("runtime_sha256", "# runtime_sha256"),
+            ("rt/llama-server", "../llama-server"),
+            ("rt/llama-server", "rt/llama-server.exe"),
+            ("https://example.com/rt.tar.gz", "https://example.com/rt.7z"),
+        ] {
+            let text = manifest(linux, &package.replace(from, to));
+            assert!(
+                matches!(Manifest::parse(&text), Err(ManifestError::Runtime { .. })),
+                "{to}"
+            );
+        }
+        let windows = manifest("os = [\"windows\"]", package);
+        assert!(Manifest::parse(&windows).is_err());
+    }
 
     #[test]
     fn a_windows_only_plugin_loads_only_on_windows() {

@@ -1,6 +1,8 @@
 //! The native Blitz application.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod ai;
+mod builtin;
 mod closing;
 mod config;
 mod elevate;
@@ -8,11 +10,13 @@ mod fonts;
 mod history;
 mod i18n;
 mod input;
+mod line;
 mod menu;
 mod selection;
 mod settings;
 mod title;
 mod ui;
+mod update;
 mod workspace;
 use gpui::AppContext;
 
@@ -107,6 +111,8 @@ struct LiveTab {
     grid: (u16, u16),
     /// Output from before a restart, for a managed shell that starts once it is verified.
     history: Option<String>,
+    /// Where the line typed at the prompt starts.
+    line: line::Line,
     _updates: Task<()>,
 }
 
@@ -264,6 +270,8 @@ enum Dock {
 }
 
 enum Action {
+    /// Opens Ask AI, asking a question right away if given.
+    Ask(Option<String>),
     CommandBar(bool),
     SearchTabs,
     SearchOutput,
@@ -306,9 +314,12 @@ enum Action {
     NewTabMenu(bool),
     /// Lists settings that could not be applied, under the ribbon's warning.
     SettingsMenu(Point<Pixels>),
+    /// Opens the ready update's details below the ribbon button.
+    UpdateMenu(Point<Pixels>),
     Hover(usize),
     Choose(usize),
-    Scroll(TabId, i32),
+    /// Lines toward older output, and the column and row under the pointer for a wheel.
+    Scroll(TabId, i32, Option<(u16, u16)>),
     Resize(TabId, u16, u16),
     /// Starts a text selection at a cell of a pane, or extends the current one.
     SelectText(TabId, Cell, Unit, bool),
@@ -318,6 +329,7 @@ enum Action {
 }
 
 struct Blitz {
+    ai: ai::Ai,
     settings: settings::Page,
     ui: ui::UiState,
     focus: FocusHandle,
@@ -367,6 +379,8 @@ struct Blitz {
     /// Whether the saved layout has been read. Until then, saving would overwrite it.
     restored: bool,
     checking_close: bool,
+    /// Managed shells being verified or downloaded, by tab and shell name.
+    installing: Vec<(TabId, String)>,
 }
 
 /// How many closed tabs can be reopened.
@@ -458,6 +472,7 @@ impl Blitz {
             .and_then(|id| shells.shells.iter().position(|shell| shell.id == id));
         let language = i18n::Language::resolve(&shells, &config.settings.ui.language);
         Self {
+            ai: ai::Ai::default(),
             settings: settings::Page::default(),
             ui: ui::UiState::default(),
             focus: cx.focus_handle(),
@@ -493,12 +508,14 @@ impl Blitz {
             saved: None,
             restored: false,
             checking_close: false,
+            installing: Vec::new(),
         }
     }
 
     fn setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.watch_settings(w, cx);
         self.fetch_fonts(cx);
+        self.watch_idle(cx);
         // Focus loss interrupts a drag before its mouse-up arrives.
         cx.observe_window_activation(w, |app, window, cx| {
             if !window.is_window_active() && ui::pressing_tab(app) {
@@ -958,6 +975,7 @@ impl Blitz {
         let id = self.add(name, (launch, grid), session, source, w, cx);
         if let Some(tab) = self.live.get_mut(&id) {
             tab.history = history;
+            tab.line = ai::fresh_line();
         }
         id
     }
@@ -1021,6 +1039,19 @@ impl Blitz {
     ) -> TabId {
         let id = next_tab_id();
         let elevated = matches!(&source, FrameSource::Elevate(_));
+        if matches!(
+            &source,
+            FrameSource::Install(_) | FrameSource::Elevate(Some(_))
+        ) {
+            let name = self
+                .shells
+                .shells
+                .iter()
+                .find(|shell| shell.launch.program == launch.program)
+                .map(|shell| shell.name.clone())
+                .unwrap_or_default();
+            self.installing.push((id, name));
+        }
         let task = cx.spawn_in(w, async move |view, cx| {
             let updates = match source {
                 FrameSource::Connected(frames) => frames,
@@ -1030,6 +1061,7 @@ impl Blitz {
                         .spawn(async move { program.prepare() })
                         .await;
                     let Ok(Some(frames)) = view.update_in(cx, |app, _, cx| {
+                        app.installing.retain(|(tab, _)| *tab != id);
                         if let Err(err) = result {
                             let error = err.to_string();
                             let message = app.format(Text::ShellSetupFailed, &[("error", &error)]);
@@ -1057,6 +1089,10 @@ impl Blitz {
                             .background_executor()
                             .spawn(async move { program.prepare() })
                             .await;
+                        let _ = view.update(cx, |app, cx| {
+                            app.installing.retain(|(tab, _)| *tab != id);
+                            cx.notify();
+                        });
                         if let Err(err) = result {
                             let error = err.to_string();
                             let _ = view.update_in(cx, |app, _, cx| {
@@ -1131,6 +1167,7 @@ impl Blitz {
                 activity: false,
                 grid,
                 history: None,
+                line: line::Line::default(),
                 _updates: task,
             },
         );
@@ -1241,6 +1278,7 @@ impl Blitz {
                 activity,
                 grid,
                 history: None,
+                line: line::Line::default(),
                 _updates: updates,
             },
         );
@@ -1444,7 +1482,16 @@ impl Blitz {
             tab.loading = false;
         }
         tab.activity = !visible && !tab.loading;
+        // Rows keep their place in the history until it is cleared, or drops its oldest part.
+        let moved = match (tab.frame.view, frame.view) {
+            (Some(old), Some(new)) => new.total < old.total,
+            (old, new) => old != new,
+        };
         tab.frame = frame;
+        if moved && self.selection.as_ref().is_some_and(|(tab, _)| *tab == id) {
+            self.selection = None;
+        }
+        ui::follow_drag(self, id);
     }
 
     fn title(&self, id: TabId) -> String {
@@ -1588,8 +1635,33 @@ impl Blitz {
             .map(|(_, selection)| selection)
     }
 
-    fn selected_text(&self) -> Option<String> {
-        self.selection()?.text(&self.frame())
+    /// Copies the selection in the focused pane, if there is one. Text scrolled out of view
+    /// comes from the session and reaches the clipboard a moment later.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        use selection::Copied;
+        let (start, end) = match self.selection().and_then(|s| s.text(&self.frame())) {
+            Some(Copied::Visible(text)) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return true;
+            }
+            Some(Copied::Beyond(start, end)) => (start, end),
+            None => return false,
+        };
+        let Some(session) = self.session() else {
+            return false;
+        };
+        let text = session.text(start, end);
+        cx.spawn(async move |view, cx| {
+            if let Ok(text) = text.recv().await
+                && !text.is_empty()
+            {
+                let _ = view.update(cx, |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                });
+            }
+        })
+        .detach();
+        true
     }
 
     /// Whether a plugin's custom tab should appear in the new-tab popover.
@@ -2248,12 +2320,15 @@ impl Blitz {
                 self.persist();
                 return;
             }
-            Action::Scroll(id, lines) => {
+            Action::Scroll(id, lines, at) => {
                 if self.menu.is_none()
                     && let Some(session) = self.live.get(&id).and_then(|tab| tab.session.as_ref())
                 {
-                    session.scroll(lines);
-                    if self.selection.as_ref().is_some_and(|(tab, _)| *tab == id) {
+                    session.scroll(lines, at);
+                    // Without a history to count rows in, the text moves from under it.
+                    if self.live[&id].frame.view.is_none()
+                        && self.selection.as_ref().is_some_and(|(tab, _)| *tab == id)
+                    {
                         self.selection = None;
                     }
                 }
@@ -2266,6 +2341,7 @@ impl Blitz {
                 }
             }
             Action::CommandBar(history) => {
+                self.ai.dismiss();
                 self.finish_rename();
                 self.composition.clear();
                 self.open_bar(history, w, cx);
@@ -2296,17 +2372,21 @@ impl Blitz {
                 }
             }
             Action::ExtendText(cell) => {
+                let frame = self.frame();
                 if let Some((_, selection)) = &mut self.selection {
-                    selection.extend(cell);
+                    selection.extend(&frame, cell);
                 }
             }
             Action::FinishText => {
-                let frame = self.frame();
-                if self.selection().is_some_and(|s| s.range(&frame).is_none()) {
+                if self.selection().is_some_and(|s| s.range().is_none()) {
                     self.selection = None;
                 }
             }
             action => {
+                // A background shell may end while a question is open.
+                if !matches!(action, Action::Exited(_)) {
+                    self.ai.dismiss();
+                }
                 self.menu = None;
                 self.finish_rename();
                 self.composition.clear();
@@ -2328,6 +2408,7 @@ impl Blitz {
                             self.collapsed.push(self.panes.members(id));
                         }
                     }
+                    Action::Ask(question) => self.open_ask(question, w, cx),
                     Action::New => self.new_terminal_tab(w, cx),
                     Action::NewAdmin => self.admin(w, cx),
                     Action::AppMenu => {
@@ -2340,6 +2421,9 @@ impl Blitz {
                     }
                     Action::SettingsMenu(position) => {
                         self.menu = Some(self.settings_menu(position));
+                    }
+                    Action::UpdateMenu(position) => {
+                        self.menu = self.update_menu(position, cx);
                     }
                     Action::Select(id) => self.select(id),
                     Action::Close(id) => self.request_close(vec![id], false, w, cx),
@@ -2365,7 +2449,7 @@ impl Blitz {
                         let frame = self.frame();
                         match &mut self.selection {
                             Some((tab, selection)) if extend && *tab == id => {
-                                selection.extend(cell)
+                                selection.extend(&frame, cell)
                             }
                             _ => self.selection = Some((id, Selection::new(&frame, cell, unit))),
                         }
@@ -2569,6 +2653,17 @@ fn main() {
                 blitz_diagnostics::event(blitz_diagnostics::Event::SettingsWarning);
             }
             let catalog = Catalog::load_all(|id| config.prefs.plugin_enabled(id));
+            // One model server for every window, stopped when Blitz quits. On Windows it also
+            // ends with a crashed Blitz.
+            cx.set_global(builtin::Builtin::new(&catalog));
+            cx.on_app_quit(|cx| {
+                cx.global::<builtin::Builtin>().stop();
+                async {}
+            })
+            .detach();
+            // Updates download in the background and wait for the user to restart.
+            cx.set_global(update::Updater::new());
+            update::watch(cx);
             let language = i18n::Language::resolve(&catalog, &config.settings.ui.language);
             let client = session_client(&language);
             // Before the window opens, so the first frame already uses the chosen font.

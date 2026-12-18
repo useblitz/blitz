@@ -236,6 +236,21 @@ async fn handle(
             };
             let _ = out.send(reply).await;
         }
+        Request::Text { id, start, end } => {
+            let pending = lock(state)
+                .sessions
+                .get(&id)
+                .map(|entry| entry.session.text(start, end));
+            let text = match pending {
+                Some(pending) => tokio::time::timeout(EXPORT_TIMEOUT, pending.recv())
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                None => None,
+            };
+            let text = text.unwrap_or_default();
+            let _ = out.send(Reply::Text { id, text }).await;
+        }
         Request::Attach { id } => attach(state, id, out, views).await,
         Request::Detach { id } => {
             if let Some(view) = views.remove(&id) {
@@ -275,9 +290,9 @@ async fn handle(
                 entry.session.find(pattern, step);
             }
         }
-        Request::Scroll { id, lines } => {
+        Request::Scroll { id, lines, at } => {
             if let Some(entry) = lock(state).sessions.get(&id) {
-                entry.session.scroll(lines);
+                entry.session.scroll(lines, at);
             }
         }
         Request::Close { id } => {
@@ -308,7 +323,7 @@ fn list(state: &Shared) -> Vec<SessionInfo> {
         .collect()
 }
 
-/// How long an export may take before the session counts as lost.
+/// How long an export or a text may take before the session counts as lost.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn spawn(

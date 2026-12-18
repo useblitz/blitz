@@ -1,0 +1,62 @@
+id = "blitz.llama-cpp"
+name = "llama.cpp"
+version = "0.13435.0"
+license = "MIT"
+description = "A private llama.cpp server that runs built-in models on this computer, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Each release unpacks to a folder of plain files: links in the tarballs become copies. Recompute
+# the pins with `cargo run -p blitz-fetch --example pin -- --runtime-archive URL`, and the
+# program's own pin with any SHA-256 tool. Vulkan builds use the GPU where a driver offers one
+# and fall back to the CPU, Metal does the same on macOS.
+[[contributes.runtimes]]
+id = "llama-server"
+name = "llama.cpp server b13435"
+
+[[contributes.runtimes.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip"
+archive_sha256 = "3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4"
+member = "llama-server.exe"
+sha256 = "5112dd775d8689f0fb4383c5353db9ac1e652ef98639b82b508fc306df721c4e"
+runtime_sha256 = "240389f520981388d2a7984d0f86222fa28101e8e7118ba7cd7a0191ddbf6c1c"
+
+[[contributes.runtimes.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cpu-arm64.zip"
+archive_sha256 = "0d8731086664c9c93d9008b5652a0c817513252336f4433da2f58c6c3a4d548c"
+member = "llama-server.exe"
+sha256 = "560f5c6142b8e7941860a14da8aa224d21558141a411c2c7133a2fc2d5d58f3d"
+runtime_sha256 = "c5c907dbb43ce7dcb4be3131214a1863d1a5ae4d1ad183e7f4dcd3b5288aa3e3"
+
+[[contributes.runtimes.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-ubuntu-vulkan-x64.tar.gz"
+archive_sha256 = "ee501b9984abf969c13f98bf05b71046f8d15020fcf7049af11bc17769afc2e4"
+member = "llama-b13435/llama-server"
+sha256 = "1fceb1ff1999b344d356af686602b5469d0ebaf991042626be91452290dfc886"
+runtime_sha256 = "8c6cd4ff5b1a674c9f6d6d63f5f2a8f9c6e070cb12be9680e2a19558efb7f88c"
+
+[[contributes.runtimes.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-ubuntu-vulkan-arm64.tar.gz"
+archive_sha256 = "3b9613b5b50d0c5ee24569d3d41596fb12e646ced50109d9040982dc6a529394"
+member = "llama-b13435/llama-server"
+sha256 = "dfab7f07625a61d7d917ed7e62c67804fec7c093d4eccd97e74d9b1d1616e299"
+runtime_sha256 = "9059baf5a45472fa23334afb7e03597a43cbf379c9a68f753ea1a67b935ec677"
+
+[[contributes.runtimes.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-macos-arm64.tar.gz"
+archive_sha256 = "b8fc9481304339d3cc5f65765c15a586ac23685a889e7f1c0d72a2e3218240b4"
+member = "llama-b13435/llama-server"
+sha256 = "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f"
+runtime_sha256 = "a8a43354a8035320fd47708adcc44901703b9d884c69cd64b006d7bb720dcb94"

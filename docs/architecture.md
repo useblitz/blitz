@@ -142,8 +142,10 @@ For a portable distribution, `runtime_sha256` pins the whole installation. The f
 stages regular files in a temporary directory, checks the executable and the complete tree,
 then publishes the directory under its digest. Every launch checks the tree again. To
 generate a runtime pin, unpack the verified upstream archive into a clean directory and run
-`cargo run -p blitz-fetch --example pin -- --runtime DIRECTORY`. The digest covers sorted
-slash-separated file names, lengths and contents. The entry point must be at the archive root.
+`cargo run -p blitz-fetch --example pin -- --runtime DIRECTORY`, or let
+`--runtime-archive URL` download and unpack it the way Blitz does. The digest covers sorted
+slash-separated file names, lengths and contents. A shell's entry point must be at the archive
+root. Links inside a tar.gz become copies of the files they name, and may not leave the archive.
 
 Blitz expands a standalone `${profile}` argument or environment value to
 `profiles/<plugin>/<shell>` under the
@@ -157,6 +159,82 @@ the same data root on Windows (`open.cmd` and a POSIX `open` wrapper for Git Bas
 (`open` delegating to `xdg-open` or `gio open`), and prepends it to `PATH` for new tabs. macOS
 already ships `/usr/bin/open`. For interactive Nushell launches on every platform, Blitz passes
 `-e` to forward `open` to `^open` so Nushell's file-reading built-in does not shadow it.
+
+### Ask AI
+
+`blitz-ai` speaks the OpenAI-compatible protocol and knows nothing of GPUI or settings. The
+frontend calls it on a background worker, only after a submitted question or when the model list
+is opened. It follows no redirects and sends a key only over HTTPS. Answers are stripped of control
+and bidirectional characters, so a command is what it looks like. Questions, answers and keys are
+never logged.
+
+`blitz-ui/src/line.rs` finds the typed line without shell integration. The first key after Enter
+arrives with the cursor right behind the prompt, so its column and text locate the line later, even
+after a redraw. Keys that may move the cursor into the line make it unknown until the next Enter.
+Before inserting, the frontend checks that the line is unchanged. To replace it, it sends
+Backspaces and pastes only once the screen shows an empty prompt. Otherwise it offers the clipboard.
+
+### Built-in models
+
+A plugin contributes `[[contributes.runtimes]]`, a program that serves models over the
+OpenAI-compatible API, and `[[contributes.models]]`, a GGUF file pinned by URL revision,
+SHA-256 and size, with the runtime it needs and arguments that tune it. Runtime packages are
+portable runtimes with a required `runtime_sha256`, installed like managed shells under
+`downloads/<plugin>/<runtime>/<sha256>/`. The member may sit in a folder of the archive. The
+model goes to `downloads/<plugin>/<file>`, streamed in 64 MB ranges that resume after an
+interruption, and a `.verified` stamp of pin, size and modification time spares hashing
+gigabytes on every start. [ADR 0003](decisions/0003-built-in-model-runtime.md) explains why the
+runtime is llama.cpp's `llama-server`.
+
+`blitz-ai::local` owns the server process and knows nothing of GPUI or plugins: it binds
+127.0.0.1 at a free port, passes a random key in `LLAMA_API_KEY`, waits until the model answers
+and kills the process when dropped. On Windows a job object ends the server with Blitz. The
+server's log stays in memory and only its last lines appear, when it fails to start.
+
+`blitz-ui/src/builtin.rs` is a GPUI global shared by every window. With `ai.mode = "builtin"`,
+each window checks once a second whether nobody has typed for five seconds and then starts
+preparation on a dedicated thread: runtime, model, server. A question starts it at once and the
+ribbon's download indicator (`ui/download.rs`) shows the download with its progress, as it
+does for fonts and managed shells, and the panel says when the model starts. Choosing another
+source stops the server and frees its memory. A failed preparation is retried by the next question.
+
+### Updates
+
+A release is GitHub release `v<version>`, built by the
+[release workflow](../.github/workflows/release.yml) once CI passes on a commit whose workspace
+version has no release yet. It holds one archive per platform, with `blitz` and `blitz-server`
+at its root, `SHA256SUMS`, and `release.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "protocol": 4,
+  "assets": {
+    "windows-x86_64": { "url": "https://github.com/useblitz/blitz/releases/download/v0.2.0/blitz-0.2.0-windows-x86_64.zip", "sha256": "…", "size": 31457280 }
+  }
+}
+```
+
+`blitz-ui/src/update.rs` is a GPUI global like the built-in model. Thirty seconds after start
+and every six hours, with `ui.auto_update` on, a thread reads the latest release's manifest. A
+newer stable version for this platform's `{os}-{arch}` key, hosted under this project's
+releases, downloads through `Store::fetch_large` into `downloads/blitz/`, so it resumes and is
+verified like a model; the ribbon shows it. `blitz_fetch::release::Staged` then unpacks both
+programs into `.blitz-update/` beside the installed ones, which fails early when the folder is
+not writable.
+
+**Restart to update** saves every window's layout and swaps the programs: each installed one is
+renamed to `<name>.old`, which Windows allows for a running program, and the new one takes its
+place; any failure renames everything back. GPUI then restarts the new `blitz`. A release that
+speaks the same protocol keeps shells running, since the old server keeps serving them and the
+next server to start is the new one. A protocol change ends every window's shells first, saving
+folders and output as a window close does, so the old server exits and the restarted Blitz
+starts the new one. The next start removes `.old` files that are no longer in use and any
+unpacked update that was never applied.
+
+Debug builds, `target/` folders and installs that a package manager owns, recognized by their
+folder (Scoop, Chocolatey, WinGet, Homebrew, Nix, Cargo, snap, Flatpak and `/usr`), never update
+themselves. [ADR 0004](decisions/0004-in-place-updates.md) records the trade-offs.
 
 ### Settings and fonts
 

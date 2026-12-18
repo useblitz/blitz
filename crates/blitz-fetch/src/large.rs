@@ -1,0 +1,231 @@
+//! Files too large to hold in memory, such as language models: streamed to disk, resumed after
+//! an interruption and verified before use.
+
+use std::{
+    fs,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+use sha2::{Digest, Sha256};
+
+use crate::{Error, Store, agent, large_agent};
+
+/// One request asks for at most this much, so its time limit allows slow connections.
+const SEGMENT: u64 = 64 << 20;
+
+/// One pinned file to download whole.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LargeFile<'a> {
+    /// An `https` URL of the file.
+    pub url: &'a str,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: &'a str,
+    /// Its exact size in bytes.
+    pub size: u64,
+}
+
+/// Bytes are written and hashed in pieces this large.
+const CHUNK: usize = 1 << 20;
+
+impl Store {
+    /// The path of a large file, downloading and verifying it first if needed. `progress`
+    /// hears the bytes present so far and the total. A download that stopped partway resumes
+    /// where it ended, when the server allows. Hashing several gigabytes takes seconds, so a
+    /// verified file is remembered by its size and modification time.
+    pub fn fetch_large(
+        &self,
+        plugin: &str,
+        name: &str,
+        file: &LargeFile<'_>,
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<PathBuf, Error> {
+        let path = self.path(plugin, name);
+        let dir = path
+            .parent()
+            .ok_or_else(|| Error::Archive("missing download directory".into()))?;
+        fs::create_dir_all(dir).map_err(Error::Io)?;
+        // Two windows asking at once share one download.
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(suffixed(&path, ".lock"))
+            .map_err(Error::Io)?;
+        lock.lock().map_err(Error::Io)?;
+        let mark = suffixed(&path, ".verified");
+        if stamp(&path, file).is_some_and(|stamp| fs::read_to_string(&mark).ok() == Some(stamp)) {
+            progress(file.size, file.size);
+            return Ok(path);
+        }
+        if path.exists() {
+            if hash_file(&path, file.size).is_ok_and(|hash| hash == file.sha256) {
+                remember(&path, &mark, file);
+                progress(file.size, file.size);
+                return Ok(path);
+            }
+            let _ = fs::remove_file(&path);
+        }
+        if !file.url.starts_with("https://") {
+            return Err(Error::Network(format!("{} is not https", file.url)));
+        }
+        let partial = suffixed(&path, ".partial");
+        download(&partial, file, progress)?;
+        fs::rename(&partial, &path).map_err(Error::Io)?;
+        remember(&path, &mark, file);
+        Ok(path)
+    }
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// What identifies a verified copy: its pin, size and modification time.
+fn stamp(path: &Path, file: &LargeFile<'_>) -> Option<String> {
+    let meta = path.metadata().ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    (meta.is_file() && meta.len() == file.size)
+        .then(|| format!("{} {} {}", file.sha256, meta.len(), modified.as_nanos()))
+}
+
+fn remember(path: &Path, mark: &Path, file: &LargeFile<'_>) {
+    if let Some(stamp) = stamp(path, file) {
+        let _ = fs::write(mark, stamp);
+    }
+}
+
+fn hash_file(path: &Path, size: u64) -> io::Result<String> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() != size {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong size"));
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut io::BufReader::with_capacity(CHUNK, file), &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Completes `partial`, hashing what is already there first, and checks the result.
+fn download(
+    partial: &Path,
+    file: &LargeFile<'_>,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), Error> {
+    let mut out = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(partial)
+        .map_err(Error::Io)?;
+    let mut have = out.metadata().map_err(Error::Io)?.len();
+    if have > file.size {
+        out.set_len(0).map_err(Error::Io)?;
+        have = 0;
+    }
+    let mut hash = Sha256::new();
+    if have > 0 {
+        out.seek(SeekFrom::Start(0)).map_err(Error::Io)?;
+        let copied = io::copy(&mut (&mut out).take(have), &mut hash).map_err(Error::Io)?;
+        if copied != have {
+            return Err(Error::Io(io::ErrorKind::UnexpectedEof.into()));
+        }
+    }
+    let network = |err: ureq::Error| Error::Network(err.to_string());
+    let mut buffer = vec![0; CHUNK];
+    progress(have, file.size);
+    // Pieces of a bounded size, each with a time limit, so a stalled connection fails and the
+    // next attempt resumes. Without range support, the whole file comes in one response.
+    // Model hubs redirect each request to a short-lived signed address, so every piece starts
+    // from the pinned URL.
+    let url = file.url;
+    while have < file.size {
+        let end = (have + SEGMENT).min(file.size);
+        let response = agent()
+            .get(url)
+            .header("Range", format!("bytes={have}-{}", end - 1))
+            .call()
+            .map_err(network)?;
+        let whole = response.status() != 206;
+        if whole {
+            out.set_len(0).map_err(Error::Io)?;
+            have = 0;
+            hash = Sha256::new();
+        }
+        let body = if whole {
+            drop(response);
+            large_agent().get(url).call().map_err(network)?.into_body()
+        } else {
+            response.into_body()
+        };
+        let limit = if whole { file.size } else { end - have };
+        let mut body = body.into_with_config().limit(limit).reader();
+        out.seek(SeekFrom::Start(have)).map_err(Error::Io)?;
+        loop {
+            let read = body
+                .read(&mut buffer)
+                .map_err(|err| Error::Network(err.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            out.write_all(&buffer[..read]).map_err(Error::Io)?;
+            have += read as u64;
+            progress(have, file.size);
+        }
+        if whole || have < end {
+            break;
+        }
+    }
+    out.sync_all().map_err(Error::Io)?;
+    drop(out);
+    let actual = format!("{:x}", hash.finalize());
+    if have != file.size || actual != file.sha256 {
+        // A complete file with the wrong bytes cannot be resumed; start over next time.
+        if have >= file.size {
+            let _ = fs::remove_file(partial);
+        }
+        return Err(Error::Mismatch {
+            expected: file.sha256.to_owned(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sha256;
+
+    #[test]
+    fn a_kept_file_is_verified_once_and_a_changed_one_is_refused() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path());
+        let pin = sha256(b"weights");
+        let file = LargeFile {
+            url: "http://example.com/model.gguf",
+            sha256: &pin,
+            size: 7,
+        };
+        let path = store.path("blitz.test", "model.gguf");
+        fs::create_dir_all(path.parent().expect("a folder"))?;
+        fs::write(&path, b"weights")?;
+        let seen = std::cell::Cell::new(0);
+        let found = store.fetch_large("blitz.test", "model.gguf", &file, &|have, _| seen.set(have));
+        assert_eq!(found.ok(), Some(path.clone()));
+        assert_eq!(seen.get(), 7);
+        assert!(suffixed(&path, ".verified").is_file());
+        // A damaged copy is removed and, without https, cannot be fetched again.
+        fs::write(&path, b"weightz")?;
+        assert!(matches!(
+            store.fetch_large("blitz.test", "model.gguf", &file, &|_, _| {}),
+            Err(Error::Network(_))
+        ));
+        assert!(!path.exists());
+        Ok(())
+    }
+}

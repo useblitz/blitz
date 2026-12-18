@@ -25,8 +25,8 @@ use toml_edit::{Document, Item};
 pub use edit::update;
 pub use prefs::Prefs;
 pub use schema::{
-    AntiAliasing, CursorStyle, DEFAULT_FONT, DEFAULT_LANGUAGE, DEFAULT_THEME, Settings, Terminal,
-    Ui, template,
+    Ai, AiMode, AntiAliasing, CursorStyle, DEFAULT_FONT, DEFAULT_LANGUAGE, DEFAULT_THEME, Level,
+    Settings, Terminal, Ui, template,
 };
 use schema::{Raw, SPECS, Value};
 
@@ -477,11 +477,28 @@ mod tests {
     }
 
     #[test]
-    fn smooth_typing_is_on_by_default_and_can_be_disabled() {
-        assert!(Settings::default().ui.smooth_typing);
-        let loaded = parse("ui.smooth_typing = false").expect("valid setting");
-        assert!(!loaded.settings.ui.smooth_typing);
-        assert!(loaded.problems.is_empty());
+    fn smooth_motion_has_levels_and_still_accepts_the_old_switch() {
+        let ui = Settings::default().ui;
+        assert_eq!(
+            (ui.smooth_typing, ui.smooth_scrolling),
+            (Level::Subtle, Level::Subtle)
+        );
+        for (value, level) in [
+            ("\"off\"", Level::Off),
+            ("\"subtle\"", Level::Subtle),
+            ("\"strong\"", Level::Strong),
+            ("false", Level::Off),
+            ("true", Level::Subtle),
+        ] {
+            let text = format!("[ui]\nsmooth_typing = {value}\nsmooth_scrolling = {value}");
+            let loaded = parse(&text).expect("valid TOML");
+            assert!(loaded.problems.is_empty(), "{value}");
+            let ui = loaded.settings.ui;
+            assert_eq!((ui.smooth_typing, ui.smooth_scrolling), (level, level));
+        }
+        // Other choices never were switches.
+        let wrong = parse("terminal.cursor_style = true").expect("valid TOML");
+        assert_eq!(wrong.problems.len(), 1);
     }
 
     #[test]
@@ -572,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn ai_is_off_until_a_source_is_chosen() {
+        assert_eq!(Settings::default().ai.mode, AiMode::Off);
+        let invalid = parse("ai.mode = \"on\"").expect("valid TOML");
+        assert_eq!(invalid.problems.len(), 1);
+        assert_eq!(invalid.settings.ai.mode, AiMode::Off);
+        let local = parse("[ai]\nmode = \"local\"\nlocal_model = \"qwen\"\n").expect("parses");
+        assert!(local.problems.is_empty());
+        assert_eq!(local.settings.ai.mode, AiMode::Local);
+        assert_eq!(local.settings.ai.local_model, "qwen");
+        let routed = parse("ai.mode = \"openrouter\"").expect("parses").settings;
+        assert_eq!(routed.ai.mode, AiMode::OpenRouter);
+        let builtin = parse("ai.mode = \"builtin\"").expect("parses").settings;
+        assert_eq!(builtin.ai.mode, AiMode::Builtin);
+    }
+
+    #[test]
     fn valid_values_apply_in_any_toml_form() {
         let dotted = parse("terminal.font_size = 14.5\n").expect("parses");
         assert_eq!(dotted.settings.terminal.font_size, 14.5);
@@ -581,7 +614,7 @@ mod tests {
         )
         .expect("parses");
         assert!(loaded.problems.is_empty());
-        let Settings { terminal, ui } = loaded.settings;
+        let Settings { terminal, ui, .. } = loaded.settings;
         assert_eq!(terminal.font_size, 14.5);
         assert_eq!(terminal.line_height, 2.);
         assert_eq!(terminal.cursor_style, CursorStyle::Bar);

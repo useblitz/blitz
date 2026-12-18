@@ -152,7 +152,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                         .gap(px(8.))
                         .px(px(6.))
                         .h(px(26.))
-                        .rounded(px(palette.radius))
+                        .rounded(px(palette.nested_radius()))
                         .cursor_pointer()
                         .hover(|d| d.bg(palette.hover()))
                         .on_click(cx.listener(move |app, _, w, cx| {
@@ -220,7 +220,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                         .items_center()
                         .justify_center()
                         .size(px(26.))
-                        .rounded(px(palette.radius))
+                        .rounded(px(palette.nested_radius()))
                         .cursor_pointer()
                         .hover(|d| d.bg(palette.hover()))
                         .on_click(cx.listener(|app, _, w, cx| app.dispatch(Action::Cancel, w, cx)))
@@ -357,7 +357,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                 .right(px(PAD))
                 .top(px(top))
                 .h(px(ROW))
-                .rounded(px(palette.radius))
+                .rounded(px(palette.nested_radius()))
                 .bg(if glow_danger {
                     palette.danger_hover()
                 } else if bar {
@@ -471,7 +471,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
             } else {
                 10.
             }))
-            .rounded(px(palette.radius))
+            .rounded(px(palette.nested_radius()))
             .whitespace_nowrap()
             .text_color(if danger {
                 palette.danger_text()
@@ -558,11 +558,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         .max_w(px(max_width))
         .when(!bar, |d| d.pb(px(PAD)))
         .when(search.is_none(), |d| d.pt(px(PAD)))
-        .rounded(px(if palette.radius == 0. {
-            0.
-        } else {
-            palette.radius + PAD
-        }))
+        .rounded(px(palette.panel_radius()))
         .border_1()
         .border_color(palette.border())
         .bg(palette.background())

@@ -6,7 +6,10 @@ Blitz is a native terminal emulator for Windows, macOS, and Linux, written in Ru
 GPUI and Ghostty’s terminal engine. Arrange tabs into split panes, search your scrollback,
 and restart the app while your shells keep running.
 
-**Development status** — Blitz is pre-release. Build it from source to try it today.
+**Development status** — Blitz is pre-release. Build it from source to try it today, or
+unpack a [release archive](https://github.com/useblitz/blitz/releases) for Windows x64,
+macOS on Apple silicon or Linux x64 into a folder of your own, where it
+[updates itself](docs/guide.md#updates).
 Development has been verified on Windows. Feedback from macOS and Linux users is welcome.
 
 [Build from source](#build-from-source) · [User guide](docs/guide.md) ·
@@ -53,7 +56,7 @@ just run
 
 `just run` builds the session server and opens Blitz. For an optimized build, run
 `just release`. Keep `blitz` and `blitz-server` together in `target/release/` or copy both
-to the same directory.
+to the same directory. Builds in `target/` do not update themselves.
 
 ## First session
 

@@ -29,7 +29,7 @@ use std::{
 pub use blitz_core::Launch;
 pub use manifest::{
     Compatibility, Contributions, FontFileSpec, FontKind, FontSpec, LocalizationSpec, Manifest,
-    ManifestError, Package, Permission, ShellSpec, SoundSpec, TabSpec,
+    ManifestError, ModelSpec, Package, Permission, RuntimeSpec, ShellSpec, SoundSpec, TabSpec,
 };
 pub use platform::{Arch, Os, Platform};
 
@@ -285,6 +285,14 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.llama-cpp/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.nanbeige/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.snake/plugin.toml"),
         files: &[
             (
@@ -372,6 +380,53 @@ impl ManagedProgram {
         )?;
         std::fs::create_dir_all(&self.profile).map_err(blitz_fetch::Error::Io)
     }
+}
+
+/// A program that serves language models, installed privately for this platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelRuntime {
+    /// `plugin-id/runtime-id`, which models refer to.
+    pub id: String,
+    /// Name for settings.
+    pub name: String,
+    package: Package,
+    program: PathBuf,
+}
+
+impl ModelRuntime {
+    /// The server program, inside the folder of its verified runtime.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Download or verify the runtime. May block.
+    pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
+        let package = &self.package;
+        blitz_fetch::install_executable(
+            &self.program,
+            blitz_fetch::Asset {
+                url: &package.archive,
+                member: None,
+                sha256: &package.archive_sha256,
+            },
+            blitz_fetch::Member {
+                path: &package.member,
+                sha256: &package.sha256,
+            },
+            package.runtime_sha256.as_deref(),
+        )
+    }
+}
+
+/// A language model a plugin offers, downloaded the first time it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// The plugin that offers it, which also names its download folder.
+    pub plugin: String,
+    /// `plugin-id/model-id`, which settings refer to.
+    pub id: String,
+    /// The declaration: file, pin, runtime and arguments.
+    pub spec: ModelSpec,
 }
 
 /// A font family a plugin offers.
@@ -523,6 +578,10 @@ pub struct Catalog {
     pub sounds: Vec<(String, SoundSpec)>,
     /// Interface translations, in plugin order.
     pub locales: Vec<Locale>,
+    /// Model runtimes with a package for this platform.
+    pub runtimes: Vec<ModelRuntime>,
+    /// Language models, in plugin and declaration order, whether downloaded yet or not.
+    pub models: Vec<Model>,
     /// Plugins that contribute nothing here, by id or, if unparsable, by position.
     pub skipped: Vec<(String, Skip)>,
 }
@@ -670,6 +729,14 @@ impl Catalog {
                     catalog.shells.extend(loaded.shells);
                     catalog.tabs.extend(loaded.tabs);
                     catalog.fonts.extend(loaded.fonts);
+                    catalog.runtimes.extend(loaded.runtimes);
+                    catalog
+                        .models
+                        .extend(manifest.contributes.models.iter().map(|spec| Model {
+                            plugin: manifest.id.clone(),
+                            id: format!("{}/{}", manifest.id, spec.id),
+                            spec: spec.clone(),
+                        }));
                     if let Some(sounds) = manifest.contributes.sounds {
                         catalog.sounds.push((manifest.name.clone(), sounds));
                     }
@@ -712,6 +779,14 @@ impl Catalog {
             .iter()
             .find(|entry| entry.locale.eq_ignore_ascii_case(locale.trim()))
     }
+
+    /// The models that can run here, because their runtime has a package for this platform.
+    pub fn runnable_models(&self) -> impl Iterator<Item = (&Model, &ModelRuntime)> {
+        self.models.iter().filter_map(|model| {
+            let runtime = self.runtimes.iter().find(|r| r.id == model.spec.runtime)?;
+            Some((model, runtime))
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -719,7 +794,44 @@ struct LoadedContributions {
     shells: Vec<Shell>,
     tabs: Vec<PluginTab>,
     fonts: Vec<Font>,
+    runtimes: Vec<ModelRuntime>,
     locale: Option<Locale>,
+}
+
+/// Runtimes with a package for `platform`, installed under their pin like portable shells.
+fn runtimes(manifest: &Manifest, platform: Platform) -> Result<Vec<ModelRuntime>, ManifestError> {
+    let mut runtimes = Vec::new();
+    for spec in &manifest.contributes.runtimes {
+        let Some(package) = spec
+            .packages
+            .iter()
+            .find(|p| p.os == platform.os && Some(p.arch) == platform.arch)
+        else {
+            continue;
+        };
+        let Some(data) = blitz_fetch::Store::data_dir() else {
+            continue;
+        };
+        let fail = || ManifestError::Runtime {
+            id: spec.id.clone(),
+            reason: "the data folder has no absolute path".into(),
+        };
+        let data = std::path::absolute(data).map_err(|_| fail())?;
+        let pin = package.runtime_sha256.as_ref().ok_or_else(fail)?;
+        let program = data
+            .join("downloads")
+            .join(&manifest.id)
+            .join(&spec.id)
+            .join(pin)
+            .join(&package.member);
+        runtimes.push(ModelRuntime {
+            id: format!("{}/{}", manifest.id, spec.id),
+            name: spec.name.clone(),
+            package: package.clone(),
+            program,
+        });
+    }
+    Ok(runtimes)
 }
 
 fn load_disk_tabs(
@@ -914,6 +1026,7 @@ fn contributions(
         shells,
         tabs,
         fonts,
+        runtimes: runtimes(manifest, platform)?,
         locale,
     })
 }
@@ -1130,6 +1243,42 @@ mod tests {
             };
             let loaded = contributions(bundle, &manifest, platform, &installed);
             assert!(loaded.is_ok(), "{}: {loaded:?}", manifest.id);
+        }
+    }
+
+    #[test]
+    fn the_bundled_model_runs_wherever_its_runtime_has_a_package() {
+        for (os, arch, runnable) in [
+            (Os::Windows, Arch::X86_64, true),
+            (Os::Windows, Arch::Aarch64, true),
+            (Os::Linux, Arch::X86_64, true),
+            (Os::Linux, Arch::Aarch64, true),
+            (Os::Macos, Arch::Aarch64, true),
+            // llama.cpp publishes no Intel Mac build.
+            (Os::Macos, Arch::X86_64, false),
+        ] {
+            let platform = Platform {
+                os,
+                arch: Some(arch),
+            };
+            let catalog = Catalog::load(BUNDLED, platform, |_| None);
+            let models: Vec<_> = catalog
+                .runnable_models()
+                .map(|(model, runtime)| (model.id.as_str(), runtime.id.as_str()))
+                .collect();
+            let expected = runnable.then_some((
+                "blitz.nanbeige/nanbeige4.3-3b",
+                "blitz.llama-cpp/llama-server",
+            ));
+            assert_eq!(models.first().copied(), expected, "{os:?} {arch:?}");
+            if let Some((_, runtime)) = catalog.runnable_models().next() {
+                let program = runtime.program();
+                assert!(program.is_absolute());
+                assert!(program.ends_with(match os {
+                    Os::Windows => "llama-server.exe",
+                    _ => "llama-b13435/llama-server",
+                }));
+            }
         }
     }
 

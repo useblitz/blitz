@@ -12,28 +12,40 @@ use sha2::{Digest, Sha256};
 use crate::{Asset, Error, MAX_FILE, Member, download, verify};
 
 /// Ensure a private executable is intact. Verify cached programs without buffering them.
-/// A runtime pin requests a whole directory named after its digest, including all libraries.
+/// A runtime pin requests a whole directory named after its digest, including all libraries;
+/// the program then sits at its archive path inside that directory.
 pub fn install_executable(
     destination: &Path,
     archive: Asset<'_>,
     program: Member<'_>,
     runtime: Option<&str>,
 ) -> Result<(), Error> {
-    let root = destination
-        .parent()
-        .ok_or_else(|| archive_error("missing install directory"))?;
-    let dir = if let Some(pin) = runtime {
+    let (root, dir) = if let Some(pin) = runtime {
+        let member = Path::new(program.path);
+        let depth = member.components().count();
+        let root = destination
+            .ancestors()
+            .nth(depth)
+            .ok_or_else(|| archive_error("missing install directory"))?;
         if pin.len() != 64
             || !pin.bytes().all(|b| b.is_ascii_hexdigit())
             || root.file_name().and_then(|n| n.to_str()) != Some(pin)
-            || destination.file_name() != Some(program.path.as_ref())
+            || !member
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            || root.join(member) != destination
         {
             return Err(archive_error("invalid runtime destination"));
         }
-        root.parent()
-            .ok_or_else(|| archive_error("missing package directory"))?
+        let dir = root
+            .parent()
+            .ok_or_else(|| archive_error("missing package directory"))?;
+        (root, dir)
     } else {
-        root
+        let root = destination
+            .parent()
+            .ok_or_else(|| archive_error("missing install directory"))?;
+        (root, root)
     };
     // Concurrent tabs and windows share one download, without blocking other packages.
     fs::create_dir_all(dir).map_err(Error::Io)?;
@@ -124,7 +136,7 @@ fn read_program(reader: impl Read) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn extract(url: &str, bytes: &[u8], member: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn extract(url: &str, bytes: &[u8], member: &str) -> Result<Vec<u8>, Error> {
     if url.ends_with(".zip") {
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(archive_error)?;
         let file = zip.by_name(member).map_err(archive_error)?;

@@ -20,7 +20,7 @@ use gpui::{
 
 pub(super) const INPUT_HEIGHT: f32 = 28.;
 const FORM_WIDTH: f32 = 720.;
-const CATEGORY_WIDTHS: [f32; GROUPS.len()] = [84., 42., 68., 64.];
+const CATEGORY_WIDTHS: [f32; GROUPS.len()] = [84., 42., 68., 32., 64.];
 const GAP: f32 = 4.;
 
 // The margins stay inside the scrollable surface so the wheel works across the window.
@@ -295,7 +295,7 @@ fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context
                 .items_center()
                 .justify_between()
                 .child(strip)
-                .when(app.settings.writing() && width >= 304., |d| {
+                .when(app.settings.writing() && width >= 400., |d| {
                     d.child(
                         div()
                             .pr(px(8.))
@@ -333,8 +333,29 @@ fn control(app: &Blitz, field: Field, value: &str, cx: &mut Context<Blitz>) -> A
     );
     let dropdown = matches!(
         field,
-        SoundPack | Theme | Language | Font | Cursor | Smoothing | LogLevel | Titles
+        SoundPack
+            | Theme
+            | Language
+            | Font
+            | Cursor
+            | Smoothing
+            | LogLevel
+            | Titles
+            | Smooth
+            | Scrolling
+            | AiSource
+            | AiModel
+            | AiRouterModel
     );
+    let loading = matches!(field, AiModel | AiRouterModel) && app.loading_models();
+    let text = if loading {
+        app.tr(Text::AiLoadingModels).to_string()
+    } else if matches!(field, AiModel | AiRouterModel) {
+        // The list shows the full IDs.
+        crate::ai::model_name(&field.display(value, app)).to_owned()
+    } else {
+        field.display(value, app)
+    };
     if editing {
         input = input.cursor_text().child(
             div()
@@ -353,11 +374,11 @@ fn control(app: &Blitz, field: Field, value: &str, cx: &mut Context<Blitz>) -> A
                 .overflow_hidden()
                 .text_ellipsis()
                 .when(numeric, |d| d.text_center())
-                .when(value.is_empty(), |d| d.text_color(p.muted()))
-                .child(if value.is_empty() {
+                .when(text.is_empty() || loading, |d| d.text_color(p.muted()))
+                .child(if text.is_empty() {
                     app.tr(Text::None)
                 } else {
-                    field.display(value, app).into()
+                    text.into()
                 }),
         );
     }
@@ -417,12 +438,11 @@ fn row(
     let label = app.tr(field.title());
     let description = app.tr(field.about());
     let value = app.settings.value(field, &app.config.settings);
-    let changed = value != field.value(&blitz_settings::Settings::default());
+    let changed = app.setting_changed(field);
     let toggle = matches!(
         field,
         Field::Glass
             | Field::Sounds
-            | Field::Smooth
             | Field::Motion
             | Field::Vertical
             | Field::LastTab
@@ -430,8 +450,10 @@ fn row(
             | Field::Ligatures
             | Field::Compact
             | Field::Topmost
+            | Field::Updates
             | Field::History
             | Field::Open
+            | Field::ProgramBg
     );
     let mut title = div()
         .flex()
@@ -481,7 +503,7 @@ fn row(
         let now = Instant::now();
         let reduced = app.ui.reduced.unwrap_or(false);
         let (progress, running) = switch::progress(
-            &mut app.ui.switches[field as usize],
+            app.ui.switches.entry(field).or_default(),
             value == "true",
             now,
             reduced,
@@ -735,7 +757,7 @@ fn plugin_install(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
         .px(px(8.))
         .flex()
         .items_center()
-        .rounded(px((p.radius - 3.).max(0.)));
+        .rounded(px(p.nested_radius()));
     let action = if installing {
         action
             .text_color(p.muted())
@@ -786,7 +808,13 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
     let searching = !app.settings.query.text.trim().is_empty();
     let scroll = app.settings.scroll.clone();
     let group = app.settings.group;
-    let fields: Vec<Field> = app.settings.fields(&app.language).collect();
+    let fields: Vec<Field> = app
+        .settings
+        .fields(&app.language, &app.config.settings)
+        .collect();
+    if fields.contains(&Field::AiKey) {
+        app.check_ai_key(cx);
+    }
     let problems: Vec<(String, String)> = app
         .problems()
         .iter()
@@ -829,7 +857,9 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                 .find(|(key, _)| key == field.key())
                 .map(|(_, message)| message.clone());
             let group = field.group();
-            let mut item = div().flex_none().mb(px(6.));
+            let nested = field.ai_mode().is_some();
+            // The rail runs on between nested rows, so their gap is inside it.
+            let mut item = div().flex_none().when(!nested, |d| d.mb(px(6.)));
             if searching && last != Some(group) {
                 item = item.child(
                     div()
@@ -840,7 +870,16 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                 );
             }
             let content = row(app, field, stack, problem, window, cx);
-            list = list.child(item.child(content));
+            list = list.child(if nested {
+                item.ml(px(12.))
+                    .pl(px(7.))
+                    .pb(px(6.))
+                    .border_l_1()
+                    .border_color(p.border())
+                    .child(content)
+            } else {
+                item.child(content)
+            });
             last = Some(group);
         }
         if last.is_none() {
@@ -892,6 +931,7 @@ mod tests {
         assert_eq!(category_span(0), (0., 84.));
         assert_eq!(category_span(1), (88., 130.));
         assert_eq!(category_span(2), (134., 202.));
-        assert_eq!(category_span(3), (206., 270.));
+        assert_eq!(category_span(3), (206., 238.));
+        assert_eq!(category_span(4), (242., 306.));
     }
 }

@@ -42,6 +42,46 @@ fn rank(label: &str, query: &str) -> Option<usize> {
     Some(3 + end)
 }
 
+/// How well a name matches all words of a lowercase query, in any order: lower is closer, and
+/// shorter names win ties. Separators may be left out, so "gpt4o" finds "gpt-4o", and so may
+/// letters, as long as the rest stays close together.
+pub(super) fn closeness(name: &str, query: &str) -> Option<(usize, usize)> {
+    let name = name.to_lowercase();
+    let plain =
+        |text: &str| -> Vec<char> { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let letters = plain(&name);
+    let mut total = 0;
+    for word in query.split_whitespace() {
+        total += if name
+            .match_indices(word)
+            .any(|(at, _)| !name[..at].ends_with(char::is_alphanumeric))
+        {
+            0
+        } else if name.contains(word) {
+            1
+        } else {
+            let word = plain(word);
+            let (first, rest) = word.split_first()?;
+            // The tightest run of letters that holds the word in order.
+            let skipped = (0..letters.len())
+                .filter(|&at| letters[at] == *first)
+                .filter_map(|at| {
+                    let mut end = at;
+                    for c in rest {
+                        end += 1 + letters[end + 1..].iter().position(|x| x == c)?;
+                    }
+                    Some(end - at - rest.len())
+                })
+                .min()?;
+            if skipped > word.len() {
+                return None;
+            }
+            2 + skipped
+        };
+    }
+    Some((total, name.chars().count()))
+}
+
 impl Menu {
     pub fn history(&self) -> bool {
         matches!(self.bar, Some(Bar::History { .. }))
@@ -75,6 +115,24 @@ impl Menu {
                 row
             })
             .collect();
+        // Words that name no command may be a question.
+        if self.items.is_empty()
+            && !query.is_empty()
+            && let Some(ask) = self
+                .options
+                .iter()
+                .find(|item| item.command == Command::Ask(false))
+        {
+            let typed = self.query.as_ref().map_or(query, |edit| edit.text.trim());
+            let mut row = ask.clone();
+            row.label = format!("{}: {typed}", ask.label).into();
+            row.shortcut = Default::default();
+            row.command = Command::Ask(true);
+            // The question is read from the open bar.
+            row.keep_open = true;
+            row.separator_before = false;
+            self.items.push(row);
+        }
         self.selected = (!self.items.is_empty()).then_some(0);
     }
 
@@ -130,7 +188,11 @@ impl Blitz {
                 row.enabled
                     && matches!(
                         row.command,
-                        Command::Copy | Command::Paste | Command::Split(_) | Command::Zoom
+                        Command::Copy
+                            | Command::Paste
+                            | Command::Ask(_)
+                            | Command::Split(_)
+                            | Command::Zoom
                     )
             }));
             items.push(settings_item(self.tr(Text::Settings)));
@@ -173,6 +235,7 @@ impl Blitz {
                 Command::Duplicate(_) => icons::DUPLICATE,
                 Command::Rename(_) => icons::RENAME,
                 Command::Paste => icons::PASTE,
+                Command::Ask(_) => icons::FROST,
                 Command::Split(Side::Right) => icons::SPLIT_RIGHT,
                 Command::Split(Side::Down) => icons::SPLIT_DOWN,
                 Command::Zoom if self.panes.zoomed(id) == Some(id) => icons::UNZOOM,
@@ -259,6 +322,49 @@ mod tests {
         assert_eq!(menu.command(0), Some(Command::New));
         menu.filter_bar("missing");
         assert_eq!(menu.selected, None);
+    }
+
+    #[test]
+    fn model_names_are_found_by_loose_words_with_the_closest_first() {
+        let names = [
+            "anthropic/claude-sonnet-5.5",
+            "deepseek/deepseek-chat",
+            "openai/gpt-4o-mini",
+            "openai/gpt-4o",
+            "qwen/qwen3-coder",
+        ];
+        let found = |query: &str| {
+            let mut found: Vec<_> = names
+                .into_iter()
+                .filter_map(|name| closeness(name, query).map(|score| (score, name)))
+                .collect();
+            found.sort();
+            found.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(found("gpt4o"), ["openai/gpt-4o", "openai/gpt-4o-mini"]);
+        assert_eq!(found("mini gpt"), ["openai/gpt-4o-mini"]);
+        assert_eq!(found("sonet"), ["anthropic/claude-sonnet-5.5"]);
+        assert_eq!(found("dpsk chat"), ["deepseek/deepseek-chat"]);
+        assert_eq!(found("qwen-coder"), ["qwen/qwen3-coder"]);
+        assert!(found("llama").is_empty());
+    }
+
+    #[test]
+    fn words_that_name_no_command_become_a_question_only_when_ai_is_on() {
+        let mut menu = Menu::at(Default::default(), Vec::new());
+        menu.bar = Some(Bar::Commands);
+        menu.options = vec![Item::new(Command::New, "New tab", "")];
+        menu.query = Some(TextEdit::new("Find big files".into()));
+        menu.filter();
+        assert!(menu.items.is_empty());
+        menu.options
+            .push(Item::new(Command::Ask(false), "Ask AI", ""));
+        menu.filter();
+        assert_eq!(menu.command(0), Some(Command::Ask(true)));
+        assert_eq!(menu.items[0].label.as_ref(), "Ask AI: Find big files");
+        menu.query = Some(TextEdit::new("new".into()));
+        menu.filter();
+        assert_eq!(menu.command(0), Some(Command::New));
     }
 
     #[test]

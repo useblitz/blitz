@@ -1,13 +1,15 @@
 mod bar;
 use super::{Action, Blitz, Context, Pixels, Point, TabId, Window};
 use crate::i18n::{Language, Text};
-use gpui::{ClipboardItem, Image, SharedString};
+use gpui::{Image, SharedString};
 use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     OpenBar,
     Recall(TabId, usize),
+    /// Opens Ask AI, with the Command Bar's text as the question if set.
+    Ask(bool),
     SearchScope(bool),
     FindOption(usize),
     New,
@@ -22,6 +24,8 @@ pub(super) enum Command {
     Rename(TabId),
     Pin(TabId),
     Restart,
+    /// Installs the downloaded update and restarts.
+    InstallUpdate,
     DetachAll,
     Tint(TabId, bool, Option<u8>),
     ToggleGroup,
@@ -260,13 +264,20 @@ impl Menu {
             self.filter_bar(&needle);
             return;
         }
-        self.items = self
+        if needle.is_empty() {
+            self.items = self.options.clone();
+            self.select_match();
+            return;
+        }
+        let mut matches: Vec<_> = self
             .options
             .iter()
-            .filter(|item| item.label.to_lowercase().contains(&needle))
-            .cloned()
+            .filter_map(|item| bar::closeness(&item.label, &needle).map(|score| (score, item)))
             .collect();
-        self.select_match();
+        // Sections keep their order and headings, with the closest names first in each.
+        matches.sort_by_key(|(score, item)| (item.section, *score));
+        self.selected = (0..matches.len()).min_by_key(|&i| matches[i].0);
+        self.items = matches.into_iter().map(|(_, item)| item.clone()).collect();
     }
 
     fn at(position: Point<Pixels>, items: Vec<Item>) -> Self {
@@ -631,6 +642,51 @@ impl Blitz {
         Menu::select(position, items)
     }
 
+    /// The ready update: which version and what a restart does to running shells, then the
+    /// restart itself. Nothing while no update is ready.
+    pub fn update_menu(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<Menu> {
+        use super::ui::icons;
+        let updater = cx.global::<crate::update::Updater>();
+        let crate::update::Phase::Ready {
+            version,
+            keeps_shells,
+        } = updater.phase()
+        else {
+            return None;
+        };
+        let about = if keeps_shells {
+            Text::UpdateReadyAbout
+        } else {
+            Text::UpdateEndsShells
+        };
+        let mut restart = Item::new(Command::InstallUpdate, self.tr(Text::UpdateReady), "")
+            .icon(Glyph::Mask(icons::UPDATE));
+        restart.danger = !keeps_shells;
+        let mut items = vec![
+            Item::new(
+                Command::InstallUpdate,
+                self.format(about, &[("version", &version)]),
+                "",
+            )
+            .enabled(false),
+        ];
+        if let Some(error) = updater.error() {
+            items.push(
+                Item::new(
+                    Command::InstallUpdate,
+                    self.format(Text::UpdateFailed, &[("error", &error)]),
+                    "",
+                )
+                .icon(Glyph::Mask(icons::ALERT))
+                .enabled(false),
+            );
+        }
+        items.push(restart.group());
+        let mut menu = Menu::at(position, items);
+        menu.wide = true;
+        Some(menu)
+    }
+
     /// Warning details retain a direct route to the file for syntax and unknown key errors.
     pub fn settings_menu(&self, position: Point<Pixels>) -> Menu {
         use super::ui::icons;
@@ -677,9 +733,22 @@ impl Blitz {
             .active()
             .is_some_and(|id| self.panes.zoomed(id) == Some(id));
         let mut items = vec![
-            Item::new(Command::Copy, self.tr(Text::Copy), "Ctrl+Shift+C")
-                .enabled(self.selected_text().is_some()),
+            Item::new(Command::Copy, self.tr(Text::Copy), "Ctrl+Shift+C").enabled(
+                self.selection()
+                    .is_some_and(|s| s.text(&self.frame()).is_some()),
+            ),
             Item::new(Command::Paste, self.tr(Text::Paste), "Ctrl+Shift+V").enabled(paste),
+        ];
+        if self.can_ask() {
+            let selected = self.selection().is_some_and(|s| s.range().is_some());
+            let label = self.tr(if selected {
+                Text::AskAiSelection
+            } else {
+                Text::AskAi
+            });
+            items.push(Item::new(Command::Ask(false), label, crate::ai::SHORTCUT));
+        }
+        items.extend([
             Item::new(
                 Command::Split(Side::Right),
                 self.tr(Text::SplitRight),
@@ -691,7 +760,7 @@ impl Blitz {
                 self.tr(Text::SplitDown),
                 keys("Alt+Shift+B", "Cmd+Shift+D"),
             ),
-        ];
+        ]);
         if let (true, Some(id)) = (split, self.strip.active()) {
             let zoom = if zoomed {
                 self.tr(Text::RestorePanes)
@@ -730,6 +799,13 @@ impl Blitz {
                     self.paste_text(&item.label);
                 }
             }
+            Ask(typed) => {
+                let question = typed
+                    .then(|| self.menu.take().and_then(|menu| menu.query))
+                    .flatten()
+                    .map(|query| query.text.trim().to_owned());
+                self.dispatch(Action::Ask(question), w, cx);
+            }
             SearchScope(output) => self.dispatch(
                 if output {
                     Action::SearchOutput
@@ -750,6 +826,8 @@ impl Blitz {
                 self.persist();
                 cx.restart();
             }
+            // Every window takes part, so this one must not be mid-update.
+            InstallUpdate => cx.defer(crate::update::restart),
             DetachAll => {
                 self.persist();
                 cx.quit();
@@ -856,9 +934,7 @@ impl Blitz {
                 }
             }
             Copy => {
-                if let Some(text) = self.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                self.copy_selection(cx);
             }
             Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {

@@ -15,6 +15,7 @@ regex = "1"
 blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.1.0" }
 unicode-segmentation = "1"
 async-channel = "2"
+blitz-ai = { path = "../blitz-ai", version = "0.1.0" }
 blitz-core = { path = "../blitz-core", version = "0.1.0" }
 blitz-fetch = { path = "../blitz-fetch", version = "0.1.0" }
 blitz-ipc = { path = "../blitz-ipc", version = "0.1.0" }

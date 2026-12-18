@@ -1,12 +1,14 @@
 use crate::output;
-use blitz_core::{ColorSource, Frame, Run};
+use blitz_core::{Cell, ColorSource, Frame, Run, View};
 use ghostty_vt::{
     RenderState, Terminal, TerminalOptions,
     fmt::{Format, Formatter, FormatterOptions},
+    key, mouse,
     render::{CellIterator, RowIterator},
     screen::{CellContentTag, CellWide, Screen as ScreenKind},
+    selection::Selection,
     style::{RgbColor, StyleColor, Underline},
-    terminal::{ClipboardWritePolicy, Mode},
+    terminal::{ClipboardWritePolicy, Mode, Point, PointCoordinate},
 };
 
 fn rgb(color: RgbColor) -> u32 {
@@ -127,6 +129,64 @@ impl Screen {
         self.term.vt_write(data);
     }
 
+    /// The input a wheel movement sends to the running program, positive `lines` being up: mouse
+    /// reports when it tracks the mouse, or arrow keys on the alternate screen, which has no
+    /// history of its own. None leaves the wheel to the scrollback.
+    pub fn wheel(&self, lines: i32, (col, row): (u16, u16)) -> anyhow::Result<Option<Vec<u8>>> {
+        let count = lines.unsigned_abs().min(MAX_WHEEL_LINES);
+        let mut bytes = Vec::new();
+        if self.term.is_mouse_tracking()? {
+            let (cols, rows) = (u32::from(self.term.cols()?), u32::from(self.term.rows()?));
+            let mut encoder = mouse::Encoder::new()?;
+            // One pixel per cell, so positions are cells.
+            encoder
+                .set_options_from_terminal(&self.term)
+                .set_size(mouse::EncoderSize {
+                    screen_width: cols,
+                    screen_height: rows,
+                    cell_width: 1,
+                    cell_height: 1,
+                    padding_top: 0,
+                    padding_bottom: 0,
+                    padding_right: 0,
+                    padding_left: 0,
+                });
+            let mut event = mouse::Event::new()?;
+            event
+                .set_action(mouse::Action::Press)
+                .set_button(Some(if lines > 0 {
+                    mouse::Button::Four
+                } else {
+                    mouse::Button::Five
+                }))
+                .set_position(mouse::Position {
+                    x: f32::from(col) + 0.5,
+                    y: f32::from(row) + 0.5,
+                });
+            for _ in 0..count.div_ceil(LINES_PER_REPORT) {
+                encoder.encode_to_vec(&event, &mut bytes)?;
+            }
+            return Ok(Some(bytes));
+        }
+        if self.term.active_screen()? == ScreenKind::Alternate
+            && self.term.mode(Mode::ALT_SCROLL)?
+        {
+            let mut encoder = key::Encoder::new()?;
+            let mut event = key::Event::new()?;
+            event.set_action(key::Action::Press).set_key(if lines > 0 {
+                key::Key::ArrowUp
+            } else {
+                key::Key::ArrowDown
+            });
+            encoder.set_options_from_terminal(&self.term);
+            for _ in 0..count {
+                encoder.encode_to_vec(&event, &mut bytes)?;
+            }
+            return Ok(Some(bytes));
+        }
+        Ok(None)
+    }
+
     /// The local directory the shell last reported through OSC 7.
     pub fn cwd(&self, host: Option<&str>) -> anyhow::Result<Option<std::path::PathBuf>> {
         let pwd = self.term.pwd()?.to_owned();
@@ -138,6 +198,7 @@ impl Screen {
     pub fn snapshot(&mut self) -> anyhow::Result<Frame> {
         let mut frame = Frame {
             command_running: self.filter.running,
+            full_screen: self.term.active_screen()? == ScreenKind::Alternate,
             bracketed: self.term.mode(Mode::BRACKETED_PASTE)?,
             application: self.term.mode(Mode::DECCKM)?,
             title: self
@@ -150,6 +211,13 @@ impl Screen {
                 .collect(),
             ..Default::default()
         };
+        if !frame.full_screen {
+            let bar = self.term.scrollbar()?;
+            frame.view = Some(View {
+                top: bar.offset as usize,
+                total: bar.total as usize,
+            });
+        }
         // Keep OSC palette overrides and explicit RGB values owned by the application.
         let defaults = self.term.default_color_palette()?;
         let source = |style, resolved| match style {
@@ -285,6 +353,38 @@ impl Screen {
         Ok(frame)
     }
 
+    /// Plain text from `start` through `end`, both inclusive, whose rows count from the oldest
+    /// one in the history. Rows end without trailing spaces, as in [`Frame::text_between`].
+    pub fn text(&self, start: Cell, end: Cell) -> anyhow::Result<String> {
+        let last = Cell::new(
+            usize::from(self.term.cols()?).saturating_sub(1),
+            (self.term.scrollbar()?.total as usize).saturating_sub(1),
+        );
+        let (start, end) = (start.min(end), start.max(end));
+        if start.row > last.row {
+            return Ok(String::new());
+        }
+        let end = if end.row > last.row { last } else { end };
+        let at = |cell: Cell| {
+            self.term.grid_ref(Point::Screen(PointCoordinate {
+                x: cell.col.min(last.col) as u16,
+                y: cell.row as u32,
+            }))
+        };
+        let selection = Selection::new(at(start)?, at(end)?, false);
+        let options = FormatterOptions::new()
+            .with_format(Format::Plain)
+            .with_unwrap(false)
+            .with_trim(true)
+            .with_selection(&selection);
+        let bytes = Formatter::new(&self.term, options)?.format_alloc()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let rows: Vec<_> = text.lines().map(|row| row.trim_end_matches(' ')).collect();
+        let mut text = rows.join("\n");
+        text.truncate(text.trim_end_matches('\n').len());
+        Ok(text)
+    }
+
     /// Serialize the primary screen and its scrollback as VT text for a later restore. A
     /// full-screen program's alternate screen is left first, because it is the program's
     /// state rather than history, so call this only on a session that is about to end.
@@ -322,6 +422,12 @@ impl Screen {
     }
 }
 
+/// Programs move about three lines per wheel report, the usual distance of one notch.
+const LINES_PER_REPORT: u32 = 3;
+
+/// The most lines one wheel event moves a program, so a wild delta cannot flood its input.
+const MAX_WHEEL_LINES: u32 = 60;
+
 /// The muted line between restored history and the new shell.
 pub(crate) const RESTORED: &str = "── Restored session ──";
 
@@ -337,7 +443,6 @@ pub struct Export {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blitz_core::Cell;
 
     #[test]
     fn output_search_navigates_history_and_restores_view() -> anyhow::Result<()> {
@@ -371,6 +476,31 @@ mod tests {
         assert!(invalid.matches.is_none() && invalid.highlights.is_empty());
         s.find("absent".into(), 0)?;
         assert_eq!(s.snapshot()?.matches, Some((0, 0)));
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_goes_to_programs_that_want_it() -> anyhow::Result<()> {
+        let mut s = Screen::new(80, 24)?;
+        assert_eq!(s.wheel(3, (4, 2))?, None);
+
+        // Full-screen programs without mouse support, such as less, scroll by arrow keys.
+        s.term.vt_write(b"\x1b[?1049h");
+        assert!(s.snapshot()?.full_screen);
+        assert_eq!(s.wheel(2, (4, 2))?.as_deref(), Some(&b"\x1b[A\x1b[A"[..]));
+        assert_eq!(s.wheel(-1, (4, 2))?.as_deref(), Some(&b"\x1b[B"[..]));
+        s.term.vt_write(b"\x1b[?1h");
+        assert_eq!(s.wheel(1, (4, 2))?.as_deref(), Some(&b"\x1bOA"[..]));
+
+        // What ConPTY sends once a program reads the mouse: one report per notch.
+        s.term.vt_write(b"\x1b[?1003;1006h");
+        assert_eq!(s.wheel(3, (4, 2))?.as_deref(), Some(&b"\x1b[<64;5;3M"[..]));
+        assert_eq!(
+            s.wheel(-6, (79, 23))?.as_deref(),
+            Some(&b"\x1b[<65;80;24M\x1b[<65;80;24M"[..])
+        );
+        s.term.vt_write(b"\x1b[?1003;1006l\x1b[?1049l");
+        assert_eq!(s.wheel(3, (4, 2))?, None);
         Ok(())
     }
 
@@ -470,6 +600,43 @@ mod tests {
             "ab界e\u{301}xy  end\n(path/to) ok\nl"
         );
         assert_eq!(f.text(), "ab界e\u{301}xy  end\n(path/to) ok\nlast");
+        Ok(())
+    }
+
+    #[test]
+    fn history_text_matches_what_the_view_would_copy() -> anyhow::Result<()> {
+        use ghostty_vt::terminal::ScrollViewport;
+        let mut s = Screen::new(10, 3)?;
+        s.term
+            .vt_write("ab界e\u{301}x\r\n\r\n  two  \r\nwraps over the edge\r\nlast".as_bytes());
+        let frame = s.snapshot()?;
+        assert_eq!(frame.view, Some(View { top: 3, total: 6 }));
+        assert!(frame.at_bottom());
+        let end = Cell::new(usize::MAX - 1, 5);
+        assert_eq!(
+            s.text(Cell::new(2, 0), end)?,
+            "界e\u{301}x\n\n  two\nwraps over\n the edge\nlast"
+        );
+        assert_eq!(
+            s.text(end, Cell::new(2, 2))?,
+            "two\nwraps over\n the edge\nlast"
+        );
+        assert_eq!(
+            s.text(Cell::new(0, 4), Cell::new(3, 99))?,
+            " the edge\nlast"
+        );
+        assert_eq!(s.text(Cell::new(0, 9), Cell::new(3, 99))?, "");
+
+        s.term.scroll_viewport(ScrollViewport::Delta(-2));
+        let frame = s.snapshot()?;
+        assert_eq!(frame.view, Some(View { top: 1, total: 6 }));
+        assert!(!frame.at_bottom());
+        assert_eq!(
+            s.text(Cell::new(1, 1), Cell::new(4, 3))?,
+            frame.text_between(Cell::new(1, 0), Cell::new(4, 2))
+        );
+        s.term.vt_write(b"\x1b[?1049h");
+        assert_eq!(s.snapshot()?.view, None);
         Ok(())
     }
 

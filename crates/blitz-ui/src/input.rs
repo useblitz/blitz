@@ -1,5 +1,8 @@
 use super::{Action, Blitz, Command, Context, Pixels, Point, Window};
-use crate::settings::{Field, SETTINGS, Target};
+use crate::{
+    line::Input,
+    settings::{Field, SETTINGS, Target},
+};
 use blitz_core::{Key, Mods};
 use gpui::{
     App, Bounds, ClipboardItem, ElementInputHandler, Entity, EntityInputHandler, KeyDownEvent,
@@ -319,6 +322,16 @@ fn command_bar_key(key: &str, m: gpui::Modifiers, mac: bool) -> bool {
         }
 }
 
+fn ask_key(key: &str, m: gpui::Modifiers, mac: bool) -> bool {
+    key == "i"
+        && !m.alt
+        && if mac {
+            m.platform && !m.control && !m.shift
+        } else {
+            m.control && m.shift && !m.platform
+        }
+}
+
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text
         .replace("\r\n", "\n")
@@ -353,6 +366,9 @@ impl Blitz {
         if let Some(query) = self.menu.as_ref().and_then(|menu| menu.query.as_ref()) {
             return Some(query);
         }
+        if let Some(ask) = self.ask() {
+            return Some(&ask.query);
+        }
         if let TabSearch::Editing(edit) = &self.tab_search {
             return Some(edit);
         }
@@ -369,8 +385,12 @@ impl Blitz {
     }
     pub fn editor_mut(&mut self) -> Option<&mut TextEdit> {
         let settings = self.editing_settings();
+        let asking = self.ask().is_some();
         if let Some(query) = self.menu.as_mut().and_then(|menu| menu.query.as_mut()) {
             return Some(query);
+        }
+        if asking {
+            return self.ai.ask.as_mut().map(|ask| &mut ask.query);
         }
         if let TabSearch::Editing(edit) = &mut self.tab_search {
             return Some(edit);
@@ -389,9 +409,11 @@ impl Blitz {
     /// Writes to the active shell. Input moves the view to the prompt, so it clears the
     /// selection.
     fn send(&mut self, bytes: Vec<u8>) {
-        if !bytes.is_empty()
-            && let Some(session) = self.session()
-        {
+        if bytes.is_empty() {
+            return;
+        }
+        self.track_line(Input::bytes(&bytes));
+        if let Some(session) = self.session() {
             session.input(bytes);
             self.selection = None;
         }
@@ -422,6 +444,33 @@ impl Blitz {
                 self.menu = None;
             } else {
                 self.dispatch(Action::CommandBar(false), w, cx);
+            }
+            return true;
+        }
+        if ask_key(key, m, cfg!(target_os = "macos"))
+            && self.composition.is_empty()
+            && self.editor().is_none_or(|edit| edit.marked.is_none())
+            && self.can_ask()
+        {
+            if self.ask().is_some() {
+                self.close_ask(w, cx);
+            } else {
+                self.dispatch(Action::Ask(None), w, cx);
+            }
+            return true;
+        }
+        if self.menu.is_none()
+            && let Some(ask) = self.ask()
+        {
+            if ask.query.marked.is_some() {
+                return false;
+            }
+            match key {
+                "escape" => self.close_ask(w, cx),
+                "enter" | "return" => self.accept_ask(cx),
+                "tab" => {}
+                "c" if m.shift && (m.control || cmd) => self.copy_answer(cx),
+                _ => return self.edit_key(e, w, cx),
             }
             return true;
         }
@@ -563,7 +612,10 @@ impl Blitz {
                     self.settings.move_group(key == "left");
                 }
                 "enter" | "down" if focus == Target::Search => {
-                    let first = self.settings.fields(&self.language).next();
+                    let first = self
+                        .settings
+                        .fields(&self.language, &self.config.settings)
+                        .next();
                     if let Some(field) = first {
                         self.settings.focus = Target::Control(field);
                         self.settings.keyboard_navigation = true;
@@ -718,11 +770,10 @@ impl Blitz {
             }
             // Windows Terminal: Ctrl+C copies while text is selected, then interrupts.
             "c" if m.control && !m.shift && !m.alt && !cfg!(target_os = "macos") => {
-                let Some(text) = self.selected_text() else {
+                if !self.copy_selection(cx) {
                     self.send(vec![3]);
                     return true;
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
                 self.selection = None;
             }
             "tab" | "pageup" | "pagedown" if m.control => {
@@ -762,7 +813,7 @@ impl Blitz {
                 if let Some(tab) = self.live.get(&id) {
                     let page = i32::from(tab.grid.1);
                     self.dispatch(
-                        Action::Scroll(id, if key == "pageup" { page } else { -page }),
+                        Action::Scroll(id, if key == "pageup" { page } else { -page }, None),
                         w,
                         cx,
                     );
@@ -799,6 +850,7 @@ impl Blitz {
                     ctrl: m.control,
                     alt: m.alt,
                 };
+                self.track_line(Input::key(special, mods));
                 if let Some(session) = self.session() {
                     session.key(special, mods);
                 }
@@ -989,7 +1041,10 @@ mod tests {
         for mac in [false, true] {
             assert!(!command_bar_key("k", ctrl, mac));
             assert!(!command_bar_key("p", ctrl_shift, mac));
+            // Ctrl+I is Tab to a shell.
+            assert!(!ask_key("i", ctrl, mac));
         }
+        assert!(ask_key("i", cmd, true) && ask_key("i", ctrl_shift, false));
     }
 
     #[test]

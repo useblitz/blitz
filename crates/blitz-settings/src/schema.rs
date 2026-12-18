@@ -28,6 +28,34 @@ pub enum CursorStyle {
     Bar,
 }
 
+/// How much an effect moves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Level {
+    /// Nothing moves.
+    Off,
+    /// Short enough to stay out of the way.
+    Subtle,
+    /// Longer and easy to notice.
+    Strong,
+}
+
+/// Where questions to a language model go.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AiMode {
+    /// Nowhere: the feature is hidden and sends nothing.
+    #[default]
+    Off,
+    /// A model from a plugin that Blitz downloads and runs on this computer.
+    Builtin,
+    /// A server of the user's own, such as Ollama, LM Studio or llama.cpp.
+    Local,
+    /// OpenRouter, with the user's key.
+    OpenRouter,
+}
+
+/// The names of each [`Level`], as settings spell them.
+const LEVELS: &[&str] = &["off", "subtle", "strong"];
+
 /// The effective settings. Every field holds a usable value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -35,6 +63,8 @@ pub struct Settings {
     pub terminal: Terminal,
     /// The window chrome.
     pub ui: Ui,
+    /// Optional command help from a language model.
+    pub ai: Ai,
 }
 
 /// Settings for the terminal grid.
@@ -66,6 +96,8 @@ pub struct Terminal {
     pub anti_aliasing: AntiAliasing,
     /// Provide an `open` command in shells to open files in their default application.
     pub open_command: bool,
+    /// Let full-screen programs replace the theme's background with their own.
+    pub program_background: bool,
     /// Keep each tab's output when the window closes, encrypted, to show it on the next start.
     pub restore_history: bool,
     /// Local diagnostic detail at process startup.
@@ -97,8 +129,10 @@ pub struct Ui {
     pub vertical_tabs: bool,
     /// Open a fresh terminal when the user closes the last tab.
     pub new_tab_on_last_close: bool,
-    /// Animate horizontal cursor movement and typed text.
-    pub smooth_typing: bool,
+    /// Animate cursor movement and typed text.
+    pub smooth_typing: Level,
+    /// Glide through the scrollback instead of jumping by lines.
+    pub smooth_scrolling: Level,
     /// Use a translucent window with the current theme.
     pub glass: bool,
     /// Play a sound when opening or closing terminal tabs.
@@ -107,6 +141,21 @@ pub struct Ui {
     pub sound_pack: String,
     /// Turn animation off.
     pub reduced_motion: bool,
+    /// Download new versions in the background and offer to restart.
+    pub auto_update: bool,
+}
+
+/// Settings for Ask AI. The OpenRouter key is not here: it stays in the credential store.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ai {
+    /// Which of the two sources answers, if any.
+    pub mode: AiMode,
+    /// Address of the local server.
+    pub local_url: String,
+    /// Model on the local server, or `auto` for the first it lists.
+    pub local_model: String,
+    /// Model ID on OpenRouter.
+    pub openrouter_model: String,
 }
 
 impl Default for Settings {
@@ -203,6 +252,13 @@ pub(crate) const SPECS: &[Spec] = &[
         about: "Provide an \"open\" command in shells to open files and folders in their\n\
                 default application. Applies to new tabs.",
         kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "program_background",
+        about: "Let full-screen programs fill the window with their own background. Off shows the\n\
+                theme's background instead, when the two are similar enough to read.",
+        kind: Kind::Bool(false),
     },
     Spec {
         section: "terminal",
@@ -371,8 +427,15 @@ pub(crate) const SPECS: &[Spec] = &[
     Spec {
         section: "ui",
         key: "smooth_typing",
-        about: "Animate horizontal cursor movement and typed text unless motion is reduced.",
-        kind: Kind::Bool(true),
+        about: "Glide the cursor and fade in typed text unless motion is reduced. Strong also\n\
+                glides across rows and long distances.",
+        kind: Kind::Choice(LEVELS, "subtle"),
+    },
+    Spec {
+        section: "ui",
+        key: "smooth_scrolling",
+        about: "Glide through the scrollback unless motion is reduced.",
+        kind: Kind::Choice(LEVELS, "subtle"),
     },
     Spec {
         section: "ui",
@@ -397,6 +460,42 @@ pub(crate) const SPECS: &[Spec] = &[
         key: "reduced_motion",
         about: "Turn animation off. BLITZ_REDUCED_MOTION=1 also does.",
         kind: Kind::Bool(false),
+    },
+    Spec {
+        section: "ui",
+        key: "auto_update",
+        about: "Download new versions of Blitz in the background and offer to restart. Installs\n\
+                that a package manager such as Scoop or Homebrew owns are left to it.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "ai",
+        key: "mode",
+        about: "Ask a language model for commands and explanations. Off hides the feature and\n\
+                sends nothing. Builtin downloads a small model once and runs it on this\n\
+                computer, starting in the background while Blitz is idle. Local uses a server\n\
+                of yours, such as Ollama, LM Studio or llama.cpp. OpenRouter needs an API key,\n\
+                entered in the Settings tab.",
+        kind: Kind::Choice(&["off", "builtin", "local", "openrouter"], "off"),
+    },
+    Spec {
+        section: "ai",
+        key: "local_url",
+        about: "Address of the local server's OpenAI-compatible API. Ollama uses port 11434,\n\
+                LM Studio 1234 and llama.cpp 8080.",
+        kind: Kind::Text("http://localhost:11434/v1"),
+    },
+    Spec {
+        section: "ai",
+        key: "local_model",
+        about: "Model on the local server. \"auto\" takes the first one it lists.",
+        kind: Kind::Text("auto"),
+    },
+    Spec {
+        section: "ai",
+        key: "openrouter_model",
+        about: "Model ID on OpenRouter. \"openrouter/auto\" lets OpenRouter choose.",
+        kind: Kind::Text("openrouter/auto"),
     },
 ];
 
@@ -502,6 +601,10 @@ impl Kind {
                 .ok_or_else(|| InvalidReason::Choice {
                     options: options.iter().map(|option| (*option).to_owned()).collect(),
                 }),
+            // Levels replaced switches, whose "on" looked like "subtle".
+            (Self::Choice(options, _), Raw::Bool(on)) if options == LEVELS => {
+                Ok(Value::Choice(if on { "subtle" } else { "off" }))
+            }
             (Self::Choice(options, _), _) => Err(InvalidReason::Choice {
                 options: options.iter().map(|option| (*option).to_owned()).collect(),
             }),
@@ -563,6 +666,26 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
         Value::Number(n) => n as f32,
         _ => unreachable!("number specs yield numbers"),
     };
+    let level = |value: Value| match value {
+        Value::Choice("off") => Level::Off,
+        Value::Choice("strong") => Level::Strong,
+        _ => Level::Subtle,
+    };
+    let text = |value: Value| match value {
+        Value::Text(text) => text,
+        _ => unreachable!("text specs yield text"),
+    };
+    let ai = Ai {
+        mode: match get("ai", "mode") {
+            Value::Choice("builtin") => AiMode::Builtin,
+            Value::Choice("local") => AiMode::Local,
+            Value::Choice("openrouter") => AiMode::OpenRouter,
+            _ => AiMode::Off,
+        },
+        local_url: text(get("ai", "local_url")),
+        local_model: text(get("ai", "local_model")),
+        openrouter_model: text(get("ai", "openrouter_model")),
+    };
     let font_family = match get("terminal", "font_family") {
         Value::Text(name) => name,
         _ => unreachable!("text specs yield text"),
@@ -602,6 +725,7 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             cursor_style,
             anti_aliasing,
             open_command,
+            program_background: matches!(get("terminal", "program_background"), Value::Bool(true)),
             restore_history,
             log_level: match get("terminal", "log_level") {
                 Value::Choice(v) => v,
@@ -629,7 +753,8 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             },
             vertical_tabs,
             new_tab_on_last_close,
-            smooth_typing: matches!(get("ui", "smooth_typing"), Value::Bool(true)),
+            smooth_typing: level(get("ui", "smooth_typing")),
+            smooth_scrolling: level(get("ui", "smooth_scrolling")),
             glass: matches!(get("ui", "glass"), Value::Bool(true)),
             sounds: matches!(get("ui", "sounds"), Value::Bool(true)),
             sound_pack: match get("ui", "sound_pack") {
@@ -637,7 +762,9 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
                 _ => unreachable!("text spec"),
             },
             reduced_motion,
+            auto_update: matches!(get("ui", "auto_update"), Value::Bool(true)),
         },
+        ai,
     }
 }
 

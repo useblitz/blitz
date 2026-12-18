@@ -39,6 +39,28 @@ Blitz. This leaves ordinary jobs running in the session server, including jobs i
 windows. Elevated shells end with their frontend. The server must stay running and the new
 frontend must support its IPC version. A reboot or replacing a running server ends continuity.
 
+## Updates
+
+Blitz installed from a release archive updates itself. A while after it starts, and every six
+hours after that, it looks for a newer release on GitHub. A new version downloads in the
+background, showing in the tab bar like other downloads, and is checked against the SHA-256 its
+release lists. **Restart to update** then appears in the tab bar; it opens a note that says what
+the restart does, and nothing is replaced until you choose it there.
+
+Running shells usually keep going through the restart. When a release changes how Blitz talks to
+its session server, the note says so: the restart ends the shells like closing the window
+does, and their tabs, folders and output come back.
+
+Blitz never updates copies that a package manager owns, such as Scoop, Chocolatey, WinGet,
+Homebrew, Nix or `cargo install`, nor copies in system folders like `/usr/bin`; update those
+with their package manager. The folder holding Blitz must be writable for an update. To turn
+updates off, switch off **Automatic updates** in Settings or write:
+
+```toml
+[ui]
+auto_update = false
+```
+
 The next start brings back your tabs, their names, pins, order and splits. Each tab's output
 returns above a new shell, which starts in the folder the old one last reported through
 OSC 7 or OSC 9;9 (Nushell, fish and Blitz's bundled PowerShell and Command Prompt profiles
@@ -85,16 +107,22 @@ Output search starts at the newest match. It searches each displayed row separat
 scrollback. An exclamation mark indicates an invalid or overly complex expression.
 The two scopes remember separate queries in memory.
 
-Ctrl-click (Command-click on macOS) an HTTP or HTTPS address to open it. Click a file or
-directory with the same modifier to reveal it in the file manager. Relative paths use the
-shell's reported directory or its launch folder. Compiler locations like `src/main.rs:12:3`
-work too. Detection uses a single visible word on one row.
+Click an HTTP or HTTPS address, a file name or a path to open it in its default application.
+Folders open in the file manager. A link is underlined under the pointer, and files only when
+they exist. Programs and scripts, such as `.exe`, `.bat` and `.py` files, are revealed in the
+file manager and never run. Drag from a link to select its text. Relative paths use the shell's
+reported directory or its launch folder, and `~/` is your home folder. Compiler locations like
+`src/main.rs:12:3` open the file. Detection uses a single visible word on one row.
+
+The wheel scrolls history. A full-screen program that supports the mouse receives the wheel
+instead, and one that does not, such as `less`, receives arrow keys.
 
 ## Keyboard shortcuts
 
 | Input | Action |
 | --- | --- |
 | Ctrl+Shift+K (Cmd+K on macOS) | Open or close the Command Bar. Tab switches between commands and shell history. |
+| Ctrl+Shift+I (Cmd+I on macOS) | Open or close Ask AI, if a source is chosen in Settings |
 | Ctrl+Shift+T, plus button, double-click empty ribbon space | New tab |
 | Ctrl+F (Cmd+F on macOS), magnifier | Find output in the focused terminal. Enter and Shift+Enter cycle through matches. Escape in the field restores the viewport. |
 | Alt+Down in search, scope dropdown | Switch between Terminal and Tabs. For output, toggle case sensitivity, whole words or regular expressions. |
@@ -114,7 +142,8 @@ work too. Detection uses a single visible word on one row.
 | Drag, double-click, triple-click | Select cells, a word, or a line |
 | Ctrl+C with a selection, Ctrl+Shift+C | Copy |
 | Ctrl+Shift+V | Paste |
-| Shift+PageUp, Shift+PageDown, wheel | Scroll history |
+| Click a link | Open the address, file or folder |
+| Shift+PageUp, Shift+PageDown, wheel | Scroll history; full-screen programs receive the wheel |
 
 On macOS, Cmd replaces Ctrl+Shift, and panes use iTerm's keys: Cmd+D and Cmd+Shift+D split,
 Cmd+Option+Arrow focuses, Cmd+Option+Shift+Arrow moves a divider and Cmd+Shift+Enter
@@ -137,6 +166,45 @@ text histories on demand. Other sessions using the same profile may contribute e
 that save on exit may omit recent commands. Custom paths, SQLite history and administrator tabs
 are unsupported. Blitz keeps no history file of its own for this feature. Search covers up to
 500 distinct recent lines from the last 512 KiB, with the newest 40 matches shown.
+
+## Ask AI
+
+Ask AI turns a description into a command, or explains output you select. It is off by default.
+While off, it is hidden and sends nothing. Choose a source under **Settings > AI**:
+
+- **Built-in** runs Nanbeige4.3 3B, a small reasoning model, on this computer. Nothing leaves
+  it. Blitz downloads the model (3.7 GB) and a private llama.cpp server once, in the
+  background, as soon as you stop typing for a few seconds. It uses your graphics card where a
+  driver supports Vulkan, or Metal on a Mac, and the processor otherwise. Intel Macs are not
+  supported. The first answer waits for the download, whose progress shows in the tab bar. The
+  model thinks briefly before answering, which takes a few seconds on a recent graphics card.
+- **Local** uses any server with an OpenAI-compatible API. The address defaults to Ollama's,
+  `http://localhost:11434/v1`. LM Studio uses port 1234 and llama.cpp 8080.
+- **OpenRouter** needs an API key. Blitz keeps it in your system's credential store, never in
+  `settings.toml`.
+
+Choose a model from the list. The search takes parts of a name in any order, such as
+`sonnet claude` or `gpt4o`.
+
+Open the panel in any of these ways:
+
+- Select output and click the mark beside the selection.
+- Right-click the terminal and choose **Ask AI**.
+- Open the Command Bar and choose **Ask AI**, or type a question that matches no command.
+- Press Ctrl+Shift+I, or Cmd+I on macOS.
+
+Press Enter to ask and Enter again to insert the command at the prompt. Blitz never runs it.
+Type over the question to refine the answer. Esc closes the panel, and nothing is kept.
+
+Each question sends its text, your operating system and shell names, the folder the shell
+last reported (see [sessions](#sessions-and-history)), the line already typed at the prompt, and the
+selection if one is attached. The panel shows the typed line and the
+selection first, and you can remove the selection. Check commands before you run them, because
+models make mistakes.
+
+Blitz reads the typed line from the screen, so this works in any shell and over SSH. When it
+cannot tell what is typed, for example after you move the cursor within the line, it offers
+**Copy** instead of **Insert**. Answers with several lines are also copy only.
 
 ## WebAssembly plugins
 
@@ -277,13 +345,22 @@ that adjusts to keep your theme readable. Support depends on the desktop composi
 and system transparency preferences. Remove obsolete `ui.glass_opacity` and
 `ui.glass_blur` entries from existing files to avoid unknown-setting warnings.
 
-**Smooth cursor and typing** is on by default. Set `ui.smooth_typing = false` to disable
-the terminal cursor glide and character fade. **Reduce motion** also disables both effects.
+**Smooth typing** glides the cursor and fades in typed characters. `ui.smooth_typing` is
+`"subtle"` by default. `"strong"` lasts longer and also glides across rows and long distances,
+and `"off"` disables it. **Smooth scrolling** glides through the scrollback with the same three
+levels in `ui.smooth_scrolling`. New output still appears at once, and full-screen programs
+scroll themselves. **Reduce motion** disables both. Older files with `smooth_typing = true` or
+`false` keep working as `"subtle"` or `"off"`.
 
 Geist and Geist Mono are bundled. Blitz uses installed families first and downloads missing
 plugin fonts on demand. The catalog includes JetBrains Mono, Cascadia Mono, Zed Mono,
 Iosevka, IBM Plex Mono, Fira Code and Symbols Nerd Font Mono. The last supplies Nerd Font
 icons. Leave the font settings at their defaults to use Geist Mono without a download.
+
+Full-screen programs that fill the window with their own background show the theme's background
+instead, and keep their other colors. A light program in a dark theme, or the reverse, is left
+alone so its text stays readable. Set `terminal.program_background = true` to always show the
+program's own background.
 
 Terminal text smoothing changes as you save. The default `"subpixel"` uses RGB smoothing on
 supported displays and falls back to grayscale elsewhere. Choose `"grayscale"` for neutral

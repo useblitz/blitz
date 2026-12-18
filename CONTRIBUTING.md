@@ -24,6 +24,7 @@ server locks that file, so close every Blitz window before rebuilding the server
 | `just run` | Build the session server and launch Blitz |
 | `just release` | Build optimized Blitz and session server binaries in `target/release/` |
 | `just dist` | Build maximum-optimization release binaries in `target/dist/` |
+| `just reset` | Start the next run like a fresh install: deletes settings, saved tabs, plugins, downloads, logs and stored keys, after asking. Quit Blitz first. `--keep-downloads` spares fonts, shells and models; `--dry-run` only lists. `BLITZ_CONFIG_DIR` and `BLITZ_DATA_DIR` choose a test profile |
 | `just fmt` | Apply rustfmt |
 | `just test` | Run workspace tests and doctests with Cargo |
 | `just nextest` | Run cargo-nextest and doctests, as in CI |
@@ -158,6 +159,12 @@ Write an imperative, lowercase subject without a trailing period, e.g.
 Explain behavior, validation, and platform coverage in pull requests. Document configuration
 migrations and user-visible changes. Follow Semantic Versioning 2.0.0 from 0.1.0 and Keep a
 Changelog. Keep nightly and stable distribution channels distinct.
+
+Releases are cut by bumping the workspace version on `main`: once CI passes, the
+[release workflow](.github/workflows/release.yml) builds `just dist` binaries per platform and
+publishes them with a `release.json` manifest, which installed copies use to
+[update themselves](docs/architecture.md#updates). [AGENTS.md](AGENTS.md#versions-and-releases)
+says when and how to bump.
 
 Contributions are dual-licensed under MIT OR Apache-2.0 unless explicitly agreed otherwise.
 Review dependency and asset licenses, record required attribution, and update deny.toml when

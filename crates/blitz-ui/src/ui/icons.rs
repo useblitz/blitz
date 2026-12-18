@@ -37,6 +37,7 @@ pub const SEARCH_TABS: &[u8] = include_bytes!("../../assets/icons/search-tabs.sv
 pub const SEARCH_OUTPUT: &[u8] = include_bytes!("../../assets/icons/search-output.svg");
 pub const CODE: &[u8] = include_bytes!("../../assets/icons/code.svg");
 pub const RESET: &[u8] = include_bytes!("../../assets/icons/reset.svg");
+pub const UPDATE: &[u8] = include_bytes!("../../assets/icons/update.svg");
 pub const UNZOOM: &[u8] = include_bytes!("../../assets/icons/exit-full-screen.svg");
 /// Drawn for Blitz in the Radix style: Radix has no terminal glyph.
 pub const TERMINAL: &[u8] = include_bytes!("../../assets/icons/terminal.svg");
@@ -49,6 +50,14 @@ pub const SHIELD: &[u8] = include_bytes!("../../assets/icons/shield.svg");
 /// A cube glyph for plugins, drawn for Blitz in the Radix style.
 pub const PLUGINS: &[u8] = include_bytes!("../../assets/icons/plugins.svg");
 pub const GITHUB: &[u8] = include_bytes!("../../assets/icons/github-logo.svg");
+/// A Return key drawn for Blitz. Radix Enter depicts a doorway.
+pub const RETURN: &[u8] = include_bytes!("../../assets/icons/return.svg");
+/// Ask AI: a star in a hexagon of pinpoints, drawn for Blitz.
+pub const FROST: &[u8] = include_bytes!("../../assets/icons/frost.svg");
+/// Frost in layers, which shimmer separately: two triangles of pinpoints and the star.
+pub const FROST_A: &[u8] = include_bytes!("../../assets/icons/frost-a.svg");
+pub const FROST_B: &[u8] = include_bytes!("../../assets/icons/frost-b.svg");
+pub const FROST_STAR: &[u8] = include_bytes!("../../assets/icons/frost-star.svg");
 /// The Blitz application mark, shown faintly while a new pane is still starting.
 pub const LOGO: &[u8] = include_bytes!("../../assets/blitz.svg");
 

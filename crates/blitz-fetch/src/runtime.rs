@@ -125,23 +125,101 @@ impl Staging<'_> {
             }
         } else {
             let mut archive = tar::Archive::new(GzDecoder::new(bytes));
+            let mut links = Vec::new();
             for entry in archive.entries()? {
                 let file = entry?;
                 let kind = file.header().entry_type();
                 if kind.is_dir() {
                     continue;
                 }
+                let name = String::from_utf8(file.path_bytes().into_owned())
+                    .map_err(|_| invalid("invalid archive name"))?;
+                if kind.is_symlink() {
+                    let target = file
+                        .link_name_bytes()
+                        .and_then(|target| String::from_utf8(target.into_owned()).ok())
+                        .ok_or_else(|| invalid("invalid link"))?;
+                    links.push((name, target));
+                    continue;
+                }
                 if !kind.is_file() {
                     return Err(invalid("links are not supported"));
                 }
-                let name = String::from_utf8(file.path_bytes().into_owned())
-                    .map_err(|_| invalid("invalid archive name"))?;
                 let executable = file.header().mode()? & 0o100 != 0;
                 self.add(&name, file, executable)?;
             }
+            self.copy_links(links)?;
         }
         Ok(())
     }
+
+    /// Replaces each link with a copy of the file it names, so the runtime holds only plain
+    /// files that the digest covers. Shared libraries are usually linked by their versioned
+    /// names. A link must stay inside the archive and end at a file.
+    fn copy_links(&mut self, mut links: Vec<(String, String)>) -> io::Result<()> {
+        while !links.is_empty() {
+            let before = links.len();
+            let mut waiting = Vec::new();
+            for (name, target) in links {
+                let name = name.strip_prefix("./").unwrap_or(&name).to_owned();
+                let resolved = link_target(&name, &target).ok_or_else(|| invalid("unsafe link"))?;
+                let source = self.dir.join(&resolved);
+                match source.symlink_metadata() {
+                    Ok(meta) if meta.is_file() => {
+                        #[cfg(unix)]
+                        let executable = {
+                            use std::os::unix::fs::PermissionsExt;
+                            meta.permissions().mode() & 0o100 != 0
+                        };
+                        #[cfg(not(unix))]
+                        let executable = false;
+                        self.add(&name, fs::File::open(source)?, executable)?;
+                    }
+                    Ok(_) => return Err(invalid("a link names a folder")),
+                    // The target may be another link, copied in a later pass.
+                    Err(_) => waiting.push((name, target)),
+                }
+            }
+            if waiting.len() == before {
+                return Err(invalid("a link names a missing file"));
+            }
+            links = waiting;
+        }
+        Ok(())
+    }
+}
+
+/// The archive path a relative link at `name` points to, if it stays inside the archive.
+fn link_target(name: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.starts_with('/') || target.contains(['\\', ':']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = name.split('/').collect();
+    parts.pop();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The digest of the runtime an archive unpacks to, for a manifest's `runtime_sha256`. Only
+/// for maintainers: it unpacks the archive the same way an installation does.
+pub fn runtime_pin(url: &str, bytes: &[u8]) -> Result<String, Error> {
+    let staging = tempfile::tempdir().map_err(Error::Io)?;
+    Staging {
+        dir: staging.path(),
+        remaining: MAX_TOTAL,
+        count: 0,
+    }
+    .extract(url, bytes)
+    .map_err(|e| Error::Archive(e.to_string()))?;
+    runtime_sha256(staging.path()).map_err(Error::Io)
 }
 
 pub(super) fn publish(
@@ -238,6 +316,46 @@ mod tests {
         stage.add("shell", io::empty(), true)?;
         assert!(stage.add("shell", io::empty(), true).is_err());
         assert!(stage.add("big", io::repeat(0), false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn library_links_become_copies_and_cannot_escape() -> io::Result<()> {
+        let archive = |links: &[(&str, &str)]| -> io::Result<Vec<u8>> {
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                Vec::new(),
+                flate2::Compression::fast(),
+            ));
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(3);
+            tar.append_data(&mut header, "rt/lib.so.1.2", &b"lib"[..])?;
+            for (name, target) in links {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                tar.append_link(&mut header, name, target)?;
+            }
+            tar.into_inner()?.finish()
+        };
+        let stage = |bytes: &[u8]| -> io::Result<tempfile::TempDir> {
+            let dir = tempfile::tempdir()?;
+            Staging {
+                dir: dir.path(),
+                remaining: 100,
+                count: 0,
+            }
+            .extract("rt.tar.gz", bytes)?;
+            Ok(dir)
+        };
+        // A chain listed before the file it ends at still resolves.
+        let chained = archive(&[("rt/lib.so", "lib.so.1"), ("rt/lib.so.1", "./lib.so.1.2")])?;
+        let dir = stage(&chained)?;
+        assert_eq!(fs::read(dir.path().join("rt/lib.so"))?, b"lib");
+        assert!(dir.path().join("rt/lib.so.1").symlink_metadata()?.is_file());
+        for target in ["../../etc/passwd", "/etc/passwd", "missing", "..\\x"] {
+            assert!(stage(&archive(&[("rt/bad", target)])?).is_err(), "{target}");
+        }
         Ok(())
     }
 

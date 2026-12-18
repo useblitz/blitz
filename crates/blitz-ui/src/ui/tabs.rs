@@ -537,7 +537,10 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
         .line_height(px(16.))
         .children(tabs)
         .child(space)
-        .when(!compact, |bar| bar.children(downloads(app)))
+        .when(!compact, |bar| {
+            bar.children(super::download::view(app, window, cx))
+        })
+        .children(update_ready(app, compact, cx))
         .children(settings_warning(app, compact, cx))
         .when(cfg!(target_os = "windows"), |d| {
             d.child(window_controls(app.palette(), maximized))
@@ -655,7 +658,7 @@ pub(super) fn search_close(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px((p.radius - 3.).max(0.)))
+                .rounded(px(p.nested_radius()))
                 .group_hover(id, move |s| s.bg(p.active_bg()))
                 .child(icons::hoverable(
                     icons::CLOSE,
@@ -831,6 +834,7 @@ fn tab_search(
         )));
         let mut field = div()
             .relative()
+            .ml(px(8.))
             .flex_1()
             .min_w_0()
             .h(px(16.))
@@ -1408,34 +1412,6 @@ fn group_spans(
     spans
 }
 
-/// Fonts on their way, in the settings warning's place and type but muted and inert, since
-/// nothing needs doing. Element has no download status; the terminal shows Geist Mono meanwhile.
-fn downloads(app: &Blitz) -> Option<AnyElement> {
-    let palette = app.palette();
-    let names = app.fonts.downloading();
-    if names.is_empty() {
-        return None;
-    }
-    let names = names.join(", ");
-    let label = app.format(Text::Downloading, &[("names", &names)]);
-    Some(
-        div()
-            .id("font-downloads")
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .h(px(BUTTON))
-            .mr(px(4.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .text_size(px(11.))
-            .text_color(palette.muted())
-            .child(SharedString::from(label))
-            .into_any_element(),
-    )
-}
-
 /// Element's `SettingsWarning`: between the draggable space and the window controls, a quiet
 /// warning-colored button counting the settings that fell back to defaults, or saying the file
 /// was not applied. It opens a menu of the problems instead of Element's settings tab.
@@ -1489,6 +1465,58 @@ fn settings_warning(app: &Blitz, compact: bool, cx: &mut Context<Blitz>) -> Opti
                     let at = center.get();
 
                     app.dispatch(Action::SettingsMenu(at), window, cx);
+                }),
+            )
+            .into_any_element(),
+    )
+}
+
+/// A downloaded update, waiting for a restart. It takes the form of the settings warning in the
+/// accent color, since it offers something instead of reporting a problem, and opens a menu
+/// that says what the restart does before doing it.
+fn update_ready(app: &Blitz, compact: bool, cx: &mut Context<Blitz>) -> Option<AnyElement> {
+    if !matches!(
+        cx.global::<crate::update::Updater>().phase(),
+        crate::update::Phase::Ready { .. }
+    ) {
+        return None;
+    }
+    let palette = app.palette();
+    let center = Rc::new(Cell::default());
+    let anchor = center.clone();
+    Some(
+        div()
+            .id("update-ready")
+            .relative()
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, (), _, _| anchor.set(point(bounds.center().x, bounds.bottom())),
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .flex_none()
+            .h(px(BUTTON))
+            .mr(px(4.))
+            .px(px(if compact { 2. } else { 10. }))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(palette.radius))
+            .text_size(px(11.))
+            .text_color(palette.accent())
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.active_bg()))
+            .child(icon(icons::UPDATE, icons::SIZE, palette.accent()))
+            .when(!compact, |button| {
+                button.child(SharedString::from(app.tr(Text::UpdateReady).to_string()))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    app.dispatch(Action::UpdateMenu(center.get()), window, cx);
                 }),
             )
             .into_any_element(),
@@ -1775,7 +1803,7 @@ fn tab_element(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px((palette.radius - 3.).max(0.)))
+                        .rounded(px(palette.nested_radius()))
                         .group_hover(group, move |s| s.bg(palette.hover()))
                         .when(!hovered, |d| d.opacity(0.7))
                         .child(icon(icons::CLOSE, icons::SIZE, text)),
@@ -1785,12 +1813,33 @@ fn tab_element(
     element.child(trailing).into_any_element()
 }
 
+/// The Ask AI panel's question.
+pub(super) fn ask_field(app: &Blitz, cx: &mut Context<Blitz>) -> Option<AnyElement> {
+    let edit = &app.ask()?.query;
+    Some(text_field(
+        app.palette(),
+        None,
+        edit.text.clone(),
+        (edit.selection.clone(), edit.cursor),
+        app.ui.tabs.field.clone(),
+        app.ui.caret.clone(),
+        cx,
+    ))
+}
+
 pub(super) fn settings_field(app: &Blitz, cx: &mut Context<Blitz>) -> Option<AnyElement> {
     let edit = app.editor()?;
+    let secret = matches!(app.settings.draft, Some((crate::settings::Field::AiKey, _)))
+        && app.menu.is_none();
     Some(text_field(
         app.palette(),
         Some(crate::SETTINGS),
-        edit.text.clone(),
+        // One byte per byte, so the caret and selection stay in place.
+        if secret {
+            "*".repeat(edit.text.len())
+        } else {
+            edit.text.clone()
+        },
         (edit.selection.clone(), edit.cursor),
         app.ui.tabs.field.clone(),
         app.ui.caret.clone(),

@@ -4,7 +4,7 @@ use crate::{
     Blitz, TabId, TextEdit,
     i18n::{Language, Text},
 };
-use blitz_settings::{AntiAliasing, CursorStyle, Settings};
+use blitz_settings::{AiMode, AntiAliasing, CursorStyle, Level, Settings};
 use gpui::{Context, Pixels, Point, ScrollHandle};
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
@@ -21,6 +21,7 @@ pub enum Field {
     LastTab,
     Radius,
     Smooth,
+    Scrolling,
     Motion,
     Font,
     Size,
@@ -31,6 +32,7 @@ pub enum Field {
     LogLevel,
     History,
     Open,
+    ProgramBg,
     Confirm,
     Titles,
     UiSize,
@@ -43,31 +45,85 @@ pub enum Field {
     TabHeight,
     Compact,
     Topmost,
+    Updates,
+    AiSource,
+    AiUrl,
+    AiModel,
+    AiKey,
+    AiRouterModel,
 }
 use Field::*;
 
-pub const PLUGINS_GROUP: usize = 3;
+pub const AI_GROUP: usize = 3;
+pub const PLUGINS_GROUP: usize = 4;
 
-pub const GROUPS: [Text; 4] = [
+pub const GROUPS: [Text; 5] = [
     Text::GroupAppearance,
     Text::GroupTypography,
     Text::GroupTerminal,
+    Text::GroupAi,
     Text::GroupPlugins,
 ];
-pub const FIELDS: [Field; 31] = [
-    Theme, Glass, Sounds, SoundPack, Language, Vertical, LastTab, PadX, PadY, TabWidth, TabHeight,
-    Compact, Topmost, Titles, Radius, Smooth, Motion, Font, Size, UiSize, Weight, Tracking,
-    Ligatures, Height, Fallbacks, Smoothing, Cursor, Confirm, LogLevel, History, Open,
+pub const FIELDS: [Field; 39] = [
+    Theme,
+    Glass,
+    Sounds,
+    SoundPack,
+    Language,
+    Vertical,
+    LastTab,
+    PadX,
+    PadY,
+    TabWidth,
+    TabHeight,
+    Compact,
+    Topmost,
+    Updates,
+    Titles,
+    Radius,
+    Smooth,
+    Scrolling,
+    Motion,
+    Font,
+    Size,
+    UiSize,
+    Weight,
+    Tracking,
+    Ligatures,
+    Height,
+    Fallbacks,
+    Smoothing,
+    Cursor,
+    ProgramBg,
+    Confirm,
+    LogLevel,
+    History,
+    Open,
+    AiSource,
+    AiUrl,
+    AiModel,
+    AiKey,
+    AiRouterModel,
 ];
 
 impl Field {
     pub fn group(self) -> usize {
         match self {
             Theme | Glass | Sounds | SoundPack | Language | Vertical | LastTab | PadX | PadY
-            | TabWidth | TabHeight | Compact | Topmost | Titles | Radius | Smooth | Motion => 0,
+            | TabWidth | TabHeight | Compact | Topmost | Updates | Titles | Radius | Smooth
+            | Scrolling | Motion => 0,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
             | Smoothing => 1,
-            Cursor | Confirm | LogLevel | History | Open => 2,
+            Cursor | ProgramBg | Confirm | LogLevel | History | Open => 2,
+            AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
+        }
+    }
+    /// The mode a row belongs to, nested below the choice of mode.
+    pub fn ai_mode(self) -> Option<AiMode> {
+        match self {
+            AiUrl | AiModel => Some(AiMode::Local),
+            AiKey | AiRouterModel => Some(AiMode::OpenRouter),
+            _ => None,
         }
     }
     pub fn key(self) -> &'static str {
@@ -81,6 +137,7 @@ impl Field {
             LastTab => "ui.new_tab_on_last_close",
             Radius => "ui.border_radius",
             Smooth => "ui.smooth_typing",
+            Scrolling => "ui.smooth_scrolling",
             Motion => "ui.reduced_motion",
             Font => "terminal.font_family",
             Size => "terminal.font_size",
@@ -100,9 +157,17 @@ impl Field {
             TabHeight => "ui.tab_height",
             Compact => "ui.compact",
             Topmost => "ui.always_on_top",
+            Updates => "ui.auto_update",
             LogLevel => "terminal.log_level",
             History => "terminal.restore_history",
             Open => "terminal.open_command",
+            ProgramBg => "terminal.program_background",
+            AiSource => "ai.mode",
+            AiUrl => "ai.local_url",
+            AiModel => "ai.local_model",
+            // Not a setting in the file: the key stays in the credential store.
+            AiKey => "ai.openrouter_key",
+            AiRouterModel => "ai.openrouter_model",
         }
     }
     pub fn title(self) -> Text {
@@ -116,6 +181,7 @@ impl Field {
             LastTab => Text::LastTabTitle,
             Radius => Text::RadiusTitle,
             Smooth => Text::SmoothTitle,
+            Scrolling => Text::ScrollingTitle,
             Motion => Text::MotionTitle,
             Font => Text::FontTitle,
             Size => Text::SizeTitle,
@@ -135,9 +201,15 @@ impl Field {
             TabHeight => Text::TabHeightTitle,
             Compact => Text::CompactTitle,
             Topmost => Text::TopmostTitle,
+            Updates => Text::UpdatesTitle,
             LogLevel => Text::LogTitle,
             History => Text::HistoryTitle,
             Open => Text::OpenTitle,
+            ProgramBg => Text::ProgramBgTitle,
+            AiSource => Text::AiModeTitle,
+            AiUrl => Text::AiUrlTitle,
+            AiModel | AiRouterModel => Text::AiModelTitle,
+            AiKey => Text::AiKeyTitle,
         }
     }
     pub fn about(self) -> Text {
@@ -151,6 +223,7 @@ impl Field {
             LastTab => Text::LastTabAbout,
             Radius => Text::RadiusAbout,
             Smooth => Text::SmoothAbout,
+            Scrolling => Text::ScrollingAbout,
             Motion => Text::MotionAbout,
             Font => Text::FontAbout,
             Size => Text::SizeAbout,
@@ -170,9 +243,16 @@ impl Field {
             TabHeight => Text::TabHeightAbout,
             Compact => Text::CompactAbout,
             Topmost => Text::TopmostAbout,
+            Updates => Text::UpdatesAbout,
             LogLevel => Text::LogAbout,
             History => Text::HistoryAbout,
             Open => Text::OpenAbout,
+            ProgramBg => Text::ProgramBgAbout,
+            AiSource => Text::AiModeAbout,
+            AiUrl => Text::AiUrlAbout,
+            AiModel => Text::AiModelAbout,
+            AiRouterModel => Text::AiRouterModelAbout,
+            AiKey => Text::AiKeyAbout,
         }
     }
     pub fn value(self, s: &Settings) -> String {
@@ -186,7 +266,8 @@ impl Field {
             Vertical => s.ui.vertical_tabs.to_string(),
             LastTab => s.ui.new_tab_on_last_close.to_string(),
             Radius => s.ui.border_radius.to_string(),
-            Smooth => s.ui.smooth_typing.to_string(),
+            Smooth => level(s.ui.smooth_typing),
+            Scrolling => level(s.ui.smooth_scrolling),
             Motion => s.ui.reduced_motion.to_string(),
             Font => t.font_family.clone(),
             Size => t.font_size.to_string(),
@@ -215,9 +296,22 @@ impl Field {
             TabHeight => s.ui.tab_height.to_string(),
             Compact => s.ui.compact.to_string(),
             Topmost => s.ui.always_on_top.to_string(),
+            Updates => s.ui.auto_update.to_string(),
             LogLevel => t.log_level.into(),
             History => t.restore_history.to_string(),
             Open => t.open_command.to_string(),
+            ProgramBg => t.program_background.to_string(),
+            AiSource => match s.ai.mode {
+                AiMode::Off => "off",
+                AiMode::Builtin => "builtin",
+                AiMode::Local => "local",
+                AiMode::OpenRouter => "openrouter",
+            }
+            .into(),
+            AiUrl => s.ai.local_url.clone(),
+            AiModel => s.ai.local_model.clone(),
+            AiRouterModel => s.ai.openrouter_model.clone(),
+            AiKey => String::new(),
         }
     }
     pub fn display(self, value: &str, app: &Blitz) -> String {
@@ -237,10 +331,31 @@ impl Field {
                 "underline" => app.tr(Text::CursorUnderline).to_string(),
                 other => other.to_owned(),
             },
+            Smooth | Scrolling => match value {
+                "off" => app.tr(Text::LevelOff).to_string(),
+                "subtle" => app.tr(Text::LevelSubtle).to_string(),
+                "strong" => app.tr(Text::LevelStrong).to_string(),
+                other => other.to_owned(),
+            },
             Smoothing => match value {
                 "subpixel" => app.tr(Text::SmoothingSubpixel).to_string(),
                 "grayscale" => app.tr(Text::SmoothingGrayscale).to_string(),
                 other => other.to_owned(),
+            },
+            AiSource => match value {
+                "off" => app.tr(Text::LevelOff).to_string(),
+                "builtin" => match app.builtin_name() {
+                    Some(model) => format!("{} · {model}", app.tr(Text::AiBuiltin)),
+                    None => app.tr(Text::AiBuiltin).to_string(),
+                },
+                "local" => app.tr(Text::AiLocal).to_string(),
+                "openrouter" => "OpenRouter".into(),
+                other => other.to_owned(),
+            },
+            AiModel if value == blitz_ai::FIRST_MODEL => app.tr(Text::AiFirstModel).to_string(),
+            AiKey => match app.ai.key {
+                crate::ai::KeyState::Saved => app.tr(Text::AiKeySaved).to_string(),
+                _ => String::new(),
             },
             _ => value.to_owned(),
         }
@@ -285,6 +400,13 @@ impl Field {
                 .to_vec(),
             Cursor => vec!["block".into(), "bar".into(), "underline".into()],
             Smoothing => vec!["subpixel".into(), "grayscale".into()],
+            Smooth | Scrolling => ["off", "subtle", "strong"].map(String::from).to_vec(),
+            AiSource => ["off", "builtin", "local", "openrouter"]
+                .into_iter()
+                .filter(|mode| *mode != "builtin" || app.builtin_name().is_some())
+                .map(String::from)
+                .collect(),
+            AiModel | AiRouterModel => app.ai_models(),
             _ => vec![],
         }
     }
@@ -326,6 +448,15 @@ impl Field {
             .split_whitespace()
             .all(|word| text.contains(&word.to_lowercase()))
     }
+}
+
+fn level(level: Level) -> String {
+    match level {
+        Level::Off => "off",
+        Level::Subtle => "subtle",
+        Level::Strong => "strong",
+    }
+    .into()
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -377,7 +508,7 @@ impl Default for Page {
             plugin_status: None,
             open_plugins: Default::default(),
             scroll: ScrollHandle::new(),
-            anchors: Default::default(),
+            anchors: std::array::from_fn(|_| Default::default()),
             category_anchor: Default::default(),
             error: None,
             pending: VecDeque::new(),
@@ -399,14 +530,29 @@ impl Page {
         self.keyboard_navigation = true;
     }
 
-    pub fn fields<'a>(&'a self, language: &'a Language) -> impl Iterator<Item = Field> + 'a {
+    /// The rows to show. A match that the current mode hides shows the choice of mode instead.
+    pub fn fields<'a>(
+        &'a self,
+        language: &'a Language,
+        settings: &Settings,
+    ) -> impl Iterator<Item = Field> + 'a {
         let query = self.query.text.trim();
+        let mode = self.value(AiSource, settings);
+        let shown = move |f: Field| match f.ai_mode() {
+            Some(AiMode::Local) => mode == "local",
+            Some(_) => mode == "openrouter",
+            None => true,
+        };
         let exact = FIELDS
             .into_iter()
             .find(|f| f.key().eq_ignore_ascii_case(query));
-        FIELDS.into_iter().filter(move |f| match exact {
-            Some(field) => *f == field,
+        let matches = move |f: Field| match exact {
+            Some(field) => f == field,
             None => f.matches(query, self.group, language),
+        };
+        FIELDS.into_iter().filter(move |&f| {
+            let hidden_match = || FIELDS.into_iter().any(|c| !shown(c) && matches(c));
+            shown(f) && (matches(f) || (f == AiSource && hidden_match()))
         })
     }
     pub fn focus_search(&mut self) {
@@ -469,7 +615,14 @@ impl Blitz {
             self.save_setting(field, Some(value.clone()), cx);
         }
     }
-    fn edit_setting(&mut self, field: Field) {
+    /// Whether a row offers Reset.
+    pub fn setting_changed(&self, field: Field) -> bool {
+        if field == AiKey {
+            return self.ai.key == crate::ai::KeyState::Saved;
+        }
+        self.settings.value(field, &self.config.settings) != field.value(&Settings::default())
+    }
+    pub fn edit_setting(&mut self, field: Field) {
         let value = self.settings.value(field, &self.config.settings);
         self.settings.draft = Some((field, TextEdit::new(value)));
     }
@@ -524,13 +677,14 @@ impl Blitz {
                 self.save_setting(field, None, cx);
             }
             Target::Control(field) => match field {
-                Glass | Sounds | Smooth | Motion | Vertical | LastTab | Confirm | Ligatures
-                | Compact | Topmost | History | Open => {
+                Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
+                | Topmost | Updates | History | Open | ProgramBg => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
                 Radius | Size | Height | UiSize | Weight | Tracking | PadX | PadY | TabWidth
-                | TabHeight | Fallbacks => self.edit_setting(field),
+                | TabHeight | Fallbacks | AiUrl | AiKey => self.edit_setting(field),
+                AiModel | AiRouterModel => self.choose_model(field, cx),
                 _ => {
                     self.menu =
                         Some(self.choices(field, self.settings.anchors[field as usize].get()))
@@ -569,13 +723,10 @@ impl Blitz {
             Target::File,
             Target::Group(self.settings.group),
         ];
-        let defaults = Settings::default();
         let problems = self.problems();
-        for f in self.settings.fields(&self.language) {
+        for f in self.settings.fields(&self.language, &self.config.settings) {
             order.push(Target::Control(f));
-            if self.settings.value(f, &self.config.settings) != f.value(&defaults)
-                || problems.iter().any(|problem| problem.key == f.key())
-            {
+            if self.setting_changed(f) || problems.iter().any(|problem| problem.key == f.key()) {
                 order.push(Target::Reset(f));
             }
         }
@@ -604,7 +755,7 @@ impl Blitz {
         if let Target::Control(f) | Target::Reset(f) = next
             && let Some(i) = self
                 .settings
-                .fields(&self.language)
+                .fields(&self.language, &self.config.settings)
                 .position(|field| field == f)
         {
             self.settings.scroll.scroll_to_item(i + 1);
@@ -630,6 +781,9 @@ impl Blitz {
     }
     // Serialize read-modify-write operations, including rapid repeats on the steppers.
     fn save_setting(&mut self, field: Field, value: Option<String>, cx: &mut Context<Self>) {
+        if field == AiKey {
+            return self.save_ai_key(value, cx);
+        }
         let Some(path) = self.config.settings_path.clone() else {
             self.settings.error = Some(self.tr(Text::NoConfigDir).to_string());
             return;
@@ -830,28 +984,56 @@ mod tests {
         let language = Language::english();
         for f in FIELDS {
             let key = f.key();
+            let mut settings = Settings::default();
+            settings.ai.mode = f.ai_mode().unwrap_or_default();
             let mut page = Page::default();
             page.query.text = key.into();
-            assert_eq!(page.fields(&language).collect::<Vec<_>>(), [f]);
+            assert_eq!(page.fields(&language, &settings).collect::<Vec<_>>(), [f]);
         }
     }
 
     #[test]
     fn search_crosses_groups_and_clearing_it_restores_the_category() {
         let language = Language::english();
+        let settings = Settings::default();
         let mut page = Page::default();
         page.query.text = "glass".into();
-        assert_eq!(page.fields(&language).collect::<Vec<_>>(), [Glass]);
+        assert_eq!(
+            page.fields(&language, &settings).collect::<Vec<_>>(),
+            [Glass]
+        );
         page.query.text = "TERMINAL font_size".into();
-        assert_eq!(page.fields(&language).collect::<Vec<_>>(), [Size]);
+        assert_eq!(
+            page.fields(&language, &settings).collect::<Vec<_>>(),
+            [Size]
+        );
         page.clear_search();
         assert_eq!(
-            page.fields(&language).collect::<Vec<_>>(),
+            page.fields(&language, &settings).collect::<Vec<_>>(),
             [
                 Theme, Glass, Sounds, SoundPack, Language, Vertical, LastTab, PadX, PadY, TabWidth,
-                TabHeight, Compact, Topmost, Titles, Radius, Smooth, Motion
+                TabHeight, Compact, Topmost, Updates, Titles, Radius, Smooth, Scrolling, Motion
             ]
         );
+    }
+    #[test]
+    fn ai_rows_follow_the_mode_and_hidden_ones_lead_to_it() {
+        let language = Language::english();
+        let mut settings = Settings::default();
+        let mut page = Page {
+            group: AI_GROUP,
+            ..Page::default()
+        };
+        let fields = |page: &Page, settings: &Settings| -> Vec<Field> {
+            page.fields(&language, settings).collect()
+        };
+        assert_eq!(fields(&page, &settings), [AiSource]);
+        settings.ai.mode = AiMode::Local;
+        assert_eq!(fields(&page, &settings), [AiSource, AiUrl, AiModel]);
+        settings.ai.mode = AiMode::OpenRouter;
+        assert_eq!(fields(&page, &settings), [AiSource, AiKey, AiRouterModel]);
+        page.query.text = "ai.local_url".into();
+        assert_eq!(fields(&page, &settings), [AiSource]);
     }
     #[test]
     fn step_values_stay_within_limits_and_avoid_float_noise() {

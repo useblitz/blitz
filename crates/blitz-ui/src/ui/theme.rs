@@ -40,6 +40,23 @@ impl crate::Blitz {
 }
 
 impl Palette {
+    /// The corners of menus and other floating panels, a little rounder than the controls in
+    /// them. Square controls keep square panels.
+    pub fn panel_radius(&self) -> f32 {
+        if self.radius == 0. {
+            0.
+        } else {
+            self.radius + 2.
+        }
+    }
+
+    /// The corners of a control inside another rounded surface.
+    pub fn nested_radius(&self) -> f32 {
+        // Nesting correction, off because equal corners look better:
+        // (self.radius - 1.).max(0.)
+        self.radius
+    }
+
     pub fn background(&self) -> Hsla {
         color(self.theme.ui.background.0)
     }
@@ -190,6 +207,38 @@ pub fn menu_shadow() -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+/// A soft lift under floating panels, Tailwind's `shadow-lg` at half strength, so a panel over
+/// busy terminal output reads as a layer above it.
+pub fn panel_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0., 0., 0., 0.08),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(15.),
+            spread_radius: px(-3.),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0., 0., 0., 0.06),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(6.),
+            spread_radius: px(-4.),
+            inset: false,
+        },
+    ]
+}
+
+/// One soft pixel under small floating controls, such as the Ask AI mark.
+pub fn subtle_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., 0.12),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(3.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 /// Motion durations in milliseconds (Element's base and slow).

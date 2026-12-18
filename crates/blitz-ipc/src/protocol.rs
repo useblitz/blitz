@@ -4,7 +4,7 @@
 //! request on a connection is always [`Request::Hello`], whose shape never changes, so any
 //! two versions can at least tell each other that they disagree.
 
-use blitz_core::{Frame, Key, Launch, Mods, Run, SessionId};
+use blitz_core::{Cell, Frame, Key, Launch, Mods, Run, SessionId, View};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io;
 use std::path::PathBuf;
@@ -92,12 +92,26 @@ pub enum Request {
         /// Navigation direction.
         step: i8,
     },
-    /// Scrolls the visible history, positive toward older output.
+    /// Scrolls, positive toward older output. Servers that predate `at` move the history.
     Scroll {
         /// The session to scroll.
         id: SessionId,
         /// Lines to move.
         lines: i32,
+        /// The column and row under the pointer when the wheel moved. The running program gets
+        /// the wheel if it wants it. None always moves the history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<(u16, u16)>,
+    },
+    /// Asks for [`Reply::Text`]: plain text from the history, both ends inclusive. Only servers
+    /// that report a [`Frame::view`] know this request.
+    Text {
+        /// The session to read.
+        id: SessionId,
+        /// The first cell, by history row.
+        start: Cell,
+        /// The last cell, by history row.
+        end: Cell,
     },
     /// Ends the shell and forgets the session.
     Close {
@@ -136,6 +150,13 @@ pub enum Reply {
         history: String,
         /// The local directory the shell last reported.
         cwd: Option<PathBuf>,
+    },
+    /// The answer to [`Request::Text`].
+    Text {
+        /// The session read.
+        id: SessionId,
+        /// Its text, empty when it could not be read.
+        text: String,
     },
     /// The session does not exist (any more).
     Gone {
@@ -196,6 +217,12 @@ pub struct Update {
     /// Current shell integration execution state.
     #[serde(default)]
     pub command_running: bool,
+    /// See [`Frame::full_screen`].
+    #[serde(default)]
+    pub full_screen: bool,
+    /// See [`Frame::view`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
 }
 
 impl Update {
@@ -224,6 +251,8 @@ impl Update {
             cwd: next.cwd.clone(),
             shell_pid: next.shell_pid,
             command_running: next.command_running,
+            full_screen: next.full_screen,
+            view: next.view,
         }
     }
 
@@ -253,6 +282,8 @@ impl Update {
             cwd: self.cwd,
             shell_pid: self.shell_pid,
             command_running: self.command_running,
+            full_screen: self.full_screen,
+            view: self.view,
         }
     }
 }
@@ -335,6 +366,8 @@ mod tests {
         next.matches = Some((1, 1));
         next.highlights.push((0, 0, 1, true));
         next.ended = true;
+        next.full_screen = true;
+        next.view = Some(View { top: 7, total: 11 });
         next.exit_code = Some(2);
         next.cwd = Some("C:\\work".into());
         let diff = Update::between(Some(&first), &next);

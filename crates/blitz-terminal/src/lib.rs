@@ -4,7 +4,7 @@ mod output;
 mod screen;
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
-pub use blitz_core::{Cell, Frame, Key, Launch, Mods, Run};
+pub use blitz_core::{Cell, Frame, Key, Launch, Mods, Run, View};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use ghostty_vt::key::{self as vt, Action, Encoder, Event as KeyEvent};
 use ghostty_vt::terminal::{Event, ScrollViewport};
@@ -23,9 +23,10 @@ enum Message {
     Input(Vec<u8>),
     Key(Key, Mods),
     Find(String, i8),
-    Scroll(i32),
+    Scroll(i32, Option<(u16, u16)>),
     Resize(u16, u16),
     Export(Sender<Export>),
+    Text(Cell, Cell, Sender<String>),
     Stop,
     #[cfg(windows)]
     Exited(Option<u32>),
@@ -109,9 +110,10 @@ impl Session {
     pub fn find(&self, pattern: String, step: i8) {
         let _ = self.tx.try_send(Message::Find(pattern, step));
     }
-    /// Scroll the visible history by a signed number of lines, positive toward older output.
-    pub fn scroll(&self, lines: i32) {
-        let _ = self.tx.try_send(Message::Scroll(lines));
+    /// Scroll by a signed number of lines, positive toward older output. With the pointer's
+    /// column and row, a program that handles the wheel gets it instead of the history.
+    pub fn scroll(&self, lines: i32, at: Option<(u16, u16)>) {
+        let _ = self.tx.try_send(Message::Scroll(lines, at));
     }
 
     /// Capture history for a restore. A full-screen program is switched back to the normal
@@ -120,6 +122,14 @@ impl Session {
     pub fn export(&self) -> Receiver<Export> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.tx.try_send(Message::Export(tx));
+        rx
+    }
+
+    /// Read plain text from `start` through `end`, whose rows count from the oldest one in the
+    /// history. The receiver closes without a value if the session has ended.
+    pub fn text(&self, start: Cell, end: Cell) -> Receiver<String> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.tx.try_send(Message::Text(start, end, tx));
         rx
     }
 }
@@ -367,10 +377,23 @@ fn run(
                             cwd,
                         });
                     }
+                    Message::Text(start, end, reply) => {
+                        let _ = reply.try_send(screen.text(start, end).unwrap_or_default());
+                    }
                     Message::Find(pattern, step) => screen.find(pattern, step)?,
-                    Message::Scroll(lines) => screen
-                        .term
-                        .scroll_viewport(ScrollViewport::Delta(-(lines as isize))),
+                    Message::Scroll(lines, at) => {
+                        let bytes = match at {
+                            Some(at) => screen.wheel(lines, at)?,
+                            None => None,
+                        };
+                        match bytes {
+                            // A program too busy to read can miss a wheel step.
+                            Some(bytes) => drop(writer.try_send(bytes)),
+                            None => screen
+                                .term
+                                .scroll_viewport(ScrollViewport::Delta(-(lines as isize))),
+                        }
+                    }
                     Message::Resize(cols, rows) => {
                         let next = dimensions(cols, rows);
                         if (next.cols, next.rows) != (size.cols, size.rows) {

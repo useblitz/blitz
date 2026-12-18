@@ -14,6 +14,12 @@ release:
 dist:
     cargo build --locked --profile dist --bin blitz --bin blitz-server
 
+# Start like a fresh install: deletes settings, saved tabs, plugins, downloads, logs and stored
+# keys. Quit Blitz first. Options: --keep-downloads, --dry-run.
+[confirm("Reset Blitz to a fresh install? Settings, saved tabs, plugins, downloads, logs and stored keys are deleted.")]
+reset *args:
+    cargo run --locked -q -p blitz-ui --example reset -- {{args}}
+
 fmt:
     cargo fmt --all
 

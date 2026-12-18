@@ -16,30 +16,49 @@ use std::{
 
 use blitz_core::TabId;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, FontStyle, FontWeight, Hsla,
+    AnyElement, Bounds, ContentMask, Context, Entity, FontStyle, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Pixels, Point, ScrollEvent, SharedString, Styled, TextAlign, TextRun, UnderlineStyle, Window,
-    canvas, div, fill, font, outline, point, px, rgb, size,
+    Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, TextAlign,
+    TextRun, UnderlineStyle, Window, canvas, div, fill, font, outline, point,
+    prelude::FluentBuilder, px, rgb, size,
 };
 
 use super::{
     icons::{self, icon},
-    theme,
+    links, theme,
 };
 use crate::{
     Action, Blitz,
     selection::{Unit, row_span},
 };
-use blitz_settings::{AntiAliasing, CursorStyle};
+use blitz_settings::{AntiAliasing, CursorStyle, Level};
 use gpui::TextRenderingMode;
 
 /// Only the focused pane animates. Never retain typed text or a screen snapshot.
 #[derive(Default)]
 pub struct Typing {
-    last: Option<(TabId, usize, usize)>,
-    x: Option<theme::Tween>,
+    last: Option<Cursor>,
+    glide: Option<(theme::Tween, theme::Tween)>,
     input: Option<Instant>,
-    fade: Option<(usize, usize, Instant)>,
+    fades: Vec<(usize, usize, Instant)>,
+}
+
+/// Where a pane's cursor is in the viewport.
+#[derive(Clone, Copy)]
+struct Cursor {
+    id: TabId,
+    col: usize,
+    row: usize,
+    /// The newest rows show, so a move is the cursor's own rather than the view's.
+    at_bottom: bool,
+}
+
+/// How far the cursor is drawn from its cell, and the columns in its row still fading in with
+/// how much of each is covered.
+#[derive(Debug, Default, PartialEq)]
+struct Motion {
+    shift: (f32, f32),
+    fades: Vec<(usize, usize, f32)>,
 }
 
 impl Typing {
@@ -47,36 +66,55 @@ impl Typing {
         self.input = Some(Instant::now());
     }
 
-    fn advance(
-        &mut self,
-        id: TabId,
-        col: usize,
-        row: usize,
-        now: Instant,
-    ) -> (f32, Option<(usize, usize, f32)>) {
-        let old = self.last.replace((id, col, row));
-        let Some((_, prev, _)) =
-            old.filter(|&(tab, x, y)| tab == id && y == row && col.abs_diff(x) <= 6)
-        else {
-            self.x = Some(theme::Tween::at(col as f32));
-            self.fade = None;
-            self.input = None;
-            return (0., None);
+    fn advance(&mut self, cursor: Cursor, level: Level, now: Instant) -> Motion {
+        let Cursor { id, col, row, .. } = cursor;
+        let strong = level == Level::Strong;
+        let (glide, curve) = if strong {
+            (180, theme::EASE)
+        } else {
+            (72, theme::EASE_OUT)
         };
-        let x = self.x.get_or_insert_with(|| theme::Tween::at(col as f32));
-        if prev != col {
-            x.retarget(col as f32, 72, theme::EASE_OUT, now, false);
-            self.fade = self
+        let (fade, cover) = if strong { (240, 0.72) } else { (110, 0.36) };
+        let old = self.last.replace(cursor).filter(|old| {
+            let near = strong || (old.row == row && col.abs_diff(old.col) <= 6);
+            old.id == id && old.at_bottom && cursor.at_bottom && near
+        });
+        let at = || (theme::Tween::at(col as f32), theme::Tween::at(row as f32));
+        let Some(old) = old else {
+            self.glide = Some(at());
+            self.fades.clear();
+            self.input = None;
+            return Motion::default();
+        };
+        let (x, y) = self.glide.get_or_insert_with(at);
+        if (old.col, old.row) != (col, row) {
+            x.retarget(col as f32, glide, curve, now, false);
+            y.retarget(row as f32, glide, curve, now, false);
+            let forward = old.row == row && col > old.col;
+            if !(strong && forward) {
+                self.fades.clear();
+            }
+            let typed = self
                 .input
                 .take()
-                .filter(|&t| col > prev && theme::progress(t, 250, now, false) < 1.)
-                .map(|_| (prev, col, now));
+                .is_some_and(|t| theme::progress(t, 250, now, false) < 1.);
+            if typed && forward {
+                self.fades.push((old.col, col, now));
+            }
         }
-        let fade = self.fade.and_then(|(start, end, t)| {
-            let remaining = 1. - theme::progress(t, 110, now, false);
-            (remaining > 0.).then_some((start, end, remaining * remaining))
-        });
-        (x.value(now) - col as f32, fade)
+        self.fades
+            .retain(|&(_, _, t)| theme::progress(t, fade, now, false) < 1.);
+        Motion {
+            shift: (x.value(now) - col as f32, y.value(now) - row as f32),
+            fades: self
+                .fades
+                .iter()
+                .map(|&(start, end, t)| {
+                    let remaining = 1. - theme::progress(t, fade, now, false);
+                    (start, end, cover * remaining * remaining)
+                })
+                .collect(),
+        }
     }
 }
 
@@ -85,24 +123,33 @@ mod motion_tests {
     use super::*;
     use std::time::Duration;
 
+    fn at(col: usize, row: usize) -> Cursor {
+        Cursor {
+            id: TabId(1),
+            col,
+            row,
+            at_bottom: true,
+        }
+    }
+
     #[test]
     fn cursor_glides_but_only_recent_typing_fades() {
         let mut motion = Typing::default();
         let now = Instant::now();
-        let id = TabId(1);
-        assert_eq!(motion.advance(id, 2, 0, now), (0., None));
-        let (shift, fade) = motion.advance(id, 3, 0, now);
-        assert!(shift < 0. && fade.is_none());
+        let level = Level::Subtle;
+        assert_eq!(motion.advance(at(2, 0), level, now), Motion::default());
+        let moved = motion.advance(at(3, 0), level, now);
+        assert!(moved.shift.0 < 0. && moved.fades.is_empty());
         motion.typed();
         let start = Instant::now() + Duration::from_millis(100);
-        let (shift, fade) = motion.advance(id, 4, 0, start);
-        assert!(shift < 0.);
-        assert_eq!(fade, Some((3, 4, 1.)));
-        let (x, _) = motion.advance(id, 4, 0, start + Duration::from_millis(25));
-        assert!(x > shift && x < 0.);
+        let typed = motion.advance(at(4, 0), level, start);
+        assert!(typed.shift.0 < 0. && typed.shift.1 == 0.);
+        assert_eq!(typed.fades, [(3, 4, 0.36)]);
+        let later = motion.advance(at(4, 0), level, start + Duration::from_millis(25));
+        assert!(later.shift.0 > typed.shift.0 && later.shift.0 < 0.);
         assert_eq!(
-            motion.advance(id, 4, 0, start + Duration::from_millis(120)),
-            (0., None)
+            motion.advance(at(4, 0), level, start + Duration::from_millis(120)),
+            Motion::default()
         );
     }
 
@@ -111,10 +158,43 @@ mod motion_tests {
         let mut motion = Typing::default();
         let now = Instant::now();
         for (tab, col, row) in [(1, 0, 0), (1, 30, 0), (1, 29, 1), (2, 28, 1)] {
-            assert_eq!(motion.advance(TabId(tab), col, row, now), (0., None));
+            let cursor = Cursor {
+                id: TabId(tab),
+                ..at(col, row)
+            };
+            assert_eq!(
+                motion.advance(cursor, Level::Subtle, now),
+                Motion::default()
+            );
         }
     }
 
+    #[test]
+    fn strong_motion_crosses_rows_and_keeps_every_typed_cell_fading() {
+        let mut motion = Typing::default();
+        let now = Instant::now();
+        let level = Level::Strong;
+        motion.advance(at(40, 2), level, now);
+        assert_eq!(motion.advance(at(2, 3), level, now).shift, (38., -1.));
+
+        motion.typed();
+        let start = Instant::now() + Duration::from_millis(100);
+        motion.advance(at(3, 3), level, start);
+        motion.typed();
+        let next = motion.advance(at(4, 3), level, start + Duration::from_millis(80));
+        let spans: Vec<_> = next.fades.iter().map(|f| (f.0, f.1)).collect();
+        assert_eq!(spans, [(2, 3), (3, 4)]);
+        assert!(next.fades[0].2 < next.fades[1].2);
+
+        // Scrolling the history moves the view, not the cursor.
+        let scrolled = Cursor {
+            at_bottom: false,
+            ..at(4, 8)
+        };
+        let end = start + Duration::from_millis(90);
+        assert_eq!(motion.advance(scrolled, level, end), Motion::default());
+        assert_eq!(motion.advance(at(4, 3), level, end), Motion::default());
+    }
     #[test]
     fn loading_logo_waits_out_short_startups() {
         assert!(!loading_logo(false, LOADING_LOGO_DELAY));
@@ -140,6 +220,11 @@ impl Painted {
             f32::from(self.bounds.size.width),
             f32::from(self.bounds.size.height),
         )
+    }
+    /// A grid cell in window coordinates.
+    pub fn cell_bounds(&self, col: usize, row: usize) -> Bounds<Pixels> {
+        let at = point(px(self.cell * col as f32), px(self.line * row as f32));
+        Bounds::new(self.origin + at, size(px(self.cell), px(self.line)))
     }
     pub fn cell(&self) -> f32 {
         self.cell
@@ -245,40 +330,6 @@ fn segments(
     out
 }
 
-fn local_link(token: &str, cwd: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    let mut name = token;
-    for _ in 0..2 {
-        if let Some((file, number)) = name.rsplit_once(':')
-            && number.parse::<u32>().is_ok()
-        {
-            name = file;
-        }
-    }
-    if name.is_empty() || name.contains("://") || name.replace('\\', "/").starts_with("//") {
-        return None;
-    }
-    let path = std::path::Path::new(name);
-    if path.is_absolute() {
-        return Some(path.to_owned());
-    }
-    if path.has_root() || name.contains(':') {
-        return None;
-    }
-    Some(cwd?.join(path))
-}
-
-#[test]
-fn links_resolve_compiler_locations_only_with_a_known_directory() {
-    let cwd = std::path::Path::new("project");
-    assert_eq!(
-        local_link("src/main.rs:13:7", Some(cwd)),
-        Some(cwd.join("src/main.rs"))
-    );
-    assert_eq!(local_link("file.rs", None), None);
-    assert_eq!(local_link("ssh://host", Some(cwd)), None);
-    assert_eq!(local_link(r"\\host\share", Some(cwd)), None);
-}
-
 /// Clamp drags past the edge to the nearest grid cell.
 fn cell_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<blitz_core::Cell> {
     let Painted {
@@ -295,7 +346,64 @@ fn cell_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<blitz_core
     Some(blitz_core::Cell::new(col, row))
 }
 
-/// Extends a text selection while the left button is held, anywhere in the window.
+/// The link under the pointer, which may name a path that does not exist.
+fn link_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<links::Link> {
+    let painted = app.ui.cells.borrow().get(&id).copied()?;
+    let (columns, rows) = painted.grid;
+    let grid = size(
+        px(painted.cell * f32::from(columns)),
+        px(painted.line * f32::from(rows)),
+    );
+    if !Bounds::new(painted.origin, grid).contains(&position) {
+        return None;
+    }
+    let tab = app.live.get(&id)?;
+    let cwd = tab.frame.cwd.as_deref().or(tab.launch.cwd.as_deref());
+    links::find(&tab.frame, cell_at(app, id, position)?, cwd)
+}
+
+/// A pointer held past the rows of the pane whose text it selects.
+#[derive(Clone, Copy)]
+pub struct Drag {
+    position: Point<Pixels>,
+    /// The part of a row scrolled so far, between whole ones.
+    carry: f32,
+}
+
+/// How often a drag past the pane scrolls it.
+const DRAG_TICK: Duration = Duration::from_millis(50);
+
+/// Rows per second a pointer `distance` rows past the pane scrolls: slow enough beside the edge
+/// to stop on a line, and faster farther out.
+fn drag_speed(distance: f32) -> f32 {
+    distance.signum() * (10. + 14. * distance.abs()).min(240.)
+}
+
+#[test]
+fn dragging_farther_out_scrolls_faster() {
+    assert!(drag_speed(0.1) > 10. && drag_speed(0.1) < 15.);
+    assert!(drag_speed(-4.) < drag_speed(-1.));
+    assert_eq!(drag_speed(-100.), -240.);
+}
+
+/// Rows from the pane's nearest edge to a pointer past it, negative above it. The outermost
+/// pixels always count, for a pane without padding at the edge of the screen.
+fn past_edge(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<f32> {
+    let pane = app.ui.cells.borrow().get(&id).copied()?;
+    let top = pane.origin.y.max(pane.bounds.top() + px(2.));
+    let bottom =
+        (pane.origin.y + px(pane.line * f32::from(pane.grid.1))).min(pane.bounds.bottom() - px(2.));
+    let distance = if position.y < top {
+        position.y - top
+    } else if position.y >= bottom {
+        (position.y - bottom).max(px(1.))
+    } else {
+        return None;
+    };
+    Some(f32::from(distance) / pane.line)
+}
+
+/// Extends a text selection while the left button is held, anywhere on the screen.
 pub fn pointer_move(
     app: &mut Blitz,
     event: &MouseMoveEvent,
@@ -306,6 +414,7 @@ pub fn pointer_move(
         return;
     }
     if event.pressed_button != Some(MouseButton::Left) {
+        app.ui.pressed_link = None;
         pointer_up(app, window, cx);
         return;
     }
@@ -315,17 +424,89 @@ pub fn pointer_move(
     if let Some(cell) = cell_at(app, id, event.position) {
         app.dispatch(Action::ExtendText(cell), window, cx);
     }
-}
-
-pub fn pointer_up(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) {
-    if std::mem::take(&mut app.ui.selecting) {
-        app.dispatch(Action::FinishText, window, cx);
+    if past_edge(app, id, event.position).is_none() {
+        app.ui.drag = None;
+        return;
+    }
+    app.ui.drag = Some(Drag {
+        position: event.position,
+        carry: app.ui.drag.map_or(0., |drag| drag.carry),
+    });
+    if !std::mem::replace(&mut app.ui.dragging, true) {
+        cx.spawn(async move |view, cx| {
+            while view.update(cx, scroll_drag).unwrap_or(false) {
+                cx.background_executor().timer(DRAG_TICK).await;
+            }
+        })
+        .detach();
     }
 }
 
+/// Scrolls toward a pointer held past the pane. False once it is released or back inside.
+fn scroll_drag(app: &mut Blitz, _: &mut Context<Blitz>) -> bool {
+    app.ui.dragging = scroll_drag_step(app).is_some();
+    app.ui.dragging
+}
+
+fn scroll_drag_step(app: &mut Blitz) -> Option<()> {
+    let mut drag = app.ui.drag?;
+    let id = app.selection.as_ref().map(|(id, _)| *id)?;
+    let distance = past_edge(app, id, drag.position)?;
+    let tab = app.live.get(&id)?;
+    // A full-screen program has no history to scroll.
+    let view = tab.frame.view?;
+    drag.carry += drag_speed(distance) * DRAG_TICK.as_secs_f32();
+    let below = view.total.saturating_sub(view.top + tab.frame.rows.len());
+    let rows = (drag.carry.trunc() as i32).clamp(-(view.top as i32), below as i32);
+    drag.carry = drag.carry.fract();
+    if rows != 0 {
+        tab.session.as_ref()?.scroll(-rows, None);
+    }
+    app.ui.drag = Some(drag);
+    Some(())
+}
+
+/// Extends a selection that scrolls its pane to the row now under the pointer.
+pub fn follow_drag(app: &mut Blitz, id: TabId) {
+    if let Some(drag) = app.ui.drag
+        && let Some(cell) = cell_at(app, id, drag.position)
+        && let Some(tab) = app.live.get(&id)
+        && let Some((_, selection)) = app.selection.as_mut().filter(|(tab, _)| *tab == id)
+    {
+        selection.extend(&tab.frame, cell);
+    }
+}
+
+pub fn pointer_up(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) {
+    let link = app.ui.pressed_link.take();
+    app.ui.drag = None;
+    if std::mem::take(&mut app.ui.selecting) {
+        let clicked = app
+            .selection()
+            .is_some_and(|selection| selection.range().is_none());
+        app.dispatch(Action::FinishText, window, cx);
+        if clicked && let Some(link) = link {
+            links::open(link, cx);
+        }
+    }
+}
 /// How much panes beside the focused one fade, as in WezTerm and Windows Terminal's
 /// unfocused appearance: enough to tell at a glance, not enough to stop reading them.
 const DIM: f32 = 0.6;
+
+/// Whether text chosen for a program's `canvas` stays readable on the theme's background.
+fn blends(canvas: Hsla, background: Hsla) -> bool {
+    (canvas.l - background.l).abs() <= 0.25
+}
+
+#[test]
+fn only_a_similar_canvas_blends_into_the_theme() {
+    let at = |value: u32| Hsla::from(rgb(value));
+    assert!(blends(at(0x282a36), at(0x000000)));
+    assert!(blends(at(0xfdf6e3), at(0xffffff)));
+    assert!(!blends(at(0xfdf6e3), at(0x1a1b26)));
+    assert!(!blends(at(0x282a36), at(0xffffff)));
+}
 
 /// How long an empty pane waits before showing its loading mark, so a fast shell never flickers
 /// it.
@@ -376,27 +557,67 @@ pub fn pane(
     let Some(tab) = app.live.get(&id) else {
         return div().into_any_element();
     };
+    let canvas_bg = if app.config.settings.terminal.program_background {
+        app.ui.canvases.remove(&id);
+        None
+    } else {
+        let found = tab
+            .frame
+            .canvas(usize::from(tab.grid.0), app.ui.canvases.get(&id).copied());
+        match found {
+            Some(found) => app.ui.canvases.insert(id, found),
+            None => app.ui.canvases.remove(&id),
+        };
+        found.filter(|&(source, value)| {
+            let canvas = color(source, Some(value), palette.background());
+            blends(canvas, palette.background())
+        })
+    };
+    // A program's canvas becomes the theme's, also where it is drawn as text, such as in the
+    // rounded ends of a label.
+    let color = move |source, value: Option<u32>, default: Hsla| {
+        if canvas_bg.is_some_and(|(s, v)| (s, Some(v)) == (source, value)) {
+            palette.background()
+        } else {
+            color(source, value, default)
+        }
+    };
     let session_id = tab.session.as_ref().map(blitz_ipc::Session::id);
     let (frame, loading, known, opened) = (tab.frame.clone(), tab.loading, tab.grid, tab.opened);
     let resizing = super::panes::resize_cursor(&app.ui.panes).is_some();
     let active = focused;
     let focused = focused && app.focus.is_focused(window);
-    let (shift, fade) = if focused
+    let still = resizing || app.ui.reduced.unwrap_or(false);
+    let now = Instant::now();
+    let level = match app.config.settings.ui.smooth_scrolling {
+        _ if still => Level::Off,
+        level => level,
+    };
+    let glide = app.ui.glides.entry(id).or_default();
+    let lag = glide.advance(&frame, level, now);
+    let beyond = glide.beyond(&frame, lag);
+    let level = app.config.settings.ui.smooth_typing;
+    let motion = if focused
         && !loading
-        && app.config.settings.ui.smooth_typing
-        && !app.ui.reduced.unwrap_or(false)
-        && !resizing
+        && level != Level::Off
+        && !still
         && app.selection.is_none()
         && let Some((col, row)) = frame.cursor
     {
-        app.ui.typing.advance(id, col, row, Instant::now())
+        let cursor = Cursor {
+            id,
+            col,
+            row,
+            at_bottom: frame.at_bottom(),
+        };
+        app.ui.typing.advance(cursor, level, now)
     } else {
         if active {
             app.ui.typing = Typing::default();
         }
-        (0., None)
+        Motion::default()
     };
-    if shift != 0. || fade.is_some() {
+    if lag != 0. || motion != Motion::default() {
         window.request_animation_frame();
     }
     let view: Entity<Blitz> = cx.entity();
@@ -435,7 +656,12 @@ pub fn pane(
         .selection
         .as_ref()
         .filter(|(tab, _)| *tab == id)
-        .and_then(|(_, s)| s.range(&frame));
+        .and_then(|(_, s)| s.range());
+    let hovered = app
+        .ui
+        .link
+        .as_ref()
+        .and_then(|hover| hover.cells(id, &frame));
     let metrics = Metrics::of(app);
     let t = &app.config.settings.terminal;
     let (pad_x, pad_y) = if app.config.settings.ui.compact {
@@ -490,9 +716,20 @@ pub fn pane(
             let origin = bounds.origin + point(px(pad_x), px(pad_y));
             let cell_px = px(cell);
             let line = px(metrics.line);
-            let at = |column: usize, row: usize| {
-                origin + point(cell_px * column as f32, line * row as f32)
+            // Whole device pixels keep glyphs sharp while the grid glides.
+            let scale = window.scale_factor();
+            let glide = px((lag * metrics.line * scale).round() / scale);
+            let at = |column: usize, row: isize| {
+                origin + point(cell_px * column as f32, line * row as f32 - glide)
             };
+            let lines: Vec<(isize, &blitz_core::Frame, usize)> = (0..frame.rows.len())
+                .map(|row| (row as isize, &*frame, row))
+                .chain(
+                    beyond
+                        .iter()
+                        .map(|(row, from, index)| (*row, &**from, *index)),
+                )
+                .collect();
 
             cells.borrow_mut().insert(
                 id,
@@ -505,168 +742,197 @@ pub fn pane(
                 },
             );
 
-            for (r, runs) in frame.rows.iter().enumerate() {
-                for run in runs.iter().filter(|run| run.bg.is_some()) {
-                    window.paint_quad(fill(
-                        Bounds::new(at(run.col, r), size(cell_px * run.width as f32, line)),
-                        color(run.bg_source, run.bg, gpui::transparent_black()),
-                    ));
-                }
-            }
-
-            for &(row, col, width, current) in &frame.highlights {
-                window.paint_quad(fill(
-                    Bounds::new(at(col, row), size(cell_px * width as f32, line)),
-                    palette.accent().opacity(if current { 0.58 } else { 0.24 }),
-                ));
-            }
-            // The selection sits under the text, in the rename field's selection color.
-            let columns = (f32::from(bounds.size.width) - 2. * pad_x) / cell;
-            let columns = columns.floor().max(1.) as usize;
-            for r in 0..frame.rows.len() {
-                if let Some((first, last)) = selected.and_then(|s| row_span(s, r, columns)) {
-                    let width = cell_px * (last + 1 - first) as f32;
-                    window.paint_quad(fill(
-                        Bounds::new(at(first, r), size(width, line)),
-                        palette.selection(),
-                    ));
-                }
-            }
-
-            let mut coverage = coverage.borrow_mut();
-            let previous = cx.text_rendering_mode();
-            // GPUI shares this setting across windows. Restore it after painting the grid.
-            cx.set_text_rendering_mode(match smoothing {
-                AntiAliasing::Subpixel => TextRenderingMode::Subpixel,
-                AntiAliasing::Grayscale => TextRenderingMode::Grayscale,
+            // Rows on their way in or out stop at the edge of the grid.
+            let mask = (lag != 0.).then(|| ContentMask {
+                bounds: Bounds::new(
+                    point(bounds.left(), origin.y),
+                    size(bounds.size.width, line * f32::from(grid.1)),
+                ),
             });
-            let mut paint =
-                |window: &mut Window, pos, text: &str, width: usize, face: Face, fg: Hsla| {
-                    let size = px(metrics.font);
-                    let styles: Vec<_> = segments(text, &mut coverage, window, size)
-                        .into_iter()
-                        .map(|(len, index)| {
-                            let mut mono = font(coverage.families[index].clone());
-                            mono.features = features.clone();
-                            mono.weight = weight;
-                            if face.bold {
-                                mono.weight = FontWeight::BOLD;
-                            }
-                            if face.italic {
-                                mono.style = FontStyle::Italic;
-                            }
-                            TextRun {
-                                len,
-                                font: mono,
-                                color: fg,
-                                background_color: None,
-                                underline: face.underline.then_some(UnderlineStyle {
-                                    thickness: px(1.),
-                                    color: Some(fg),
-                                    wavy: false,
-                                }),
-                                strikethrough: None,
-                            }
-                        })
-                        .collect();
-                    let uniform = text.chars().count() == width;
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(text.to_owned()),
-                        size,
-                        &styles,
-                        uniform.then_some(cell_px),
-                    );
-                    shaped
-                        .paint(pos, line, TextAlign::Left, None, window, cx)
-                        .ok();
-                };
-
-            for (r, runs) in frame.rows.iter().enumerate() {
-                for run in runs {
-                    if run.text.trim_end().is_empty() {
-                        continue;
-                    }
-                    let face = Face::of(run.bold, run.italic, run.underline);
-                    let fg = color(run.fg_source, run.fg, palette.term_fg());
-                    paint(window, at(run.col, r), &run.text, run.width, face, fg);
-                }
-            }
-
-            let mut caret_bounds = Bounds::new(origin, size(px(1.), line));
-            if !loading && let Some((column, row)) = frame.cursor {
-                caret_bounds = Bounds::new(at(column, row), size(cell_px, line));
-                let mut block = caret_bounds;
-                block.origin.x += cell_px * shift;
-                if let Some((start, end, amount)) = fade {
-                    for col in start..end {
-                        let bg = frame
-                            .rows
-                            .get(row)
-                            .and_then(|runs| {
-                                runs.iter().find(|r| r.col <= col && col < r.col + r.width)
-                            })
-                            .map_or(palette.background(), |r| {
-                                color(r.bg_source, r.bg, palette.background())
-                            });
+            let caret_bounds = window.with_content_mask(mask, |window| {
+                for &(r, from, index) in &lines {
+                    let runs = &from.rows[index];
+                    let painted = |run: &&blitz_core::Run| {
+                        // Unpainted cells show the window, which may be glass.
+                        run.bg
+                            .is_some_and(|bg| canvas_bg != Some((run.bg_source, bg)))
+                    };
+                    for run in runs.iter().filter(painted) {
                         window.paint_quad(fill(
-                            Bounds::new(at(col, row), size(cell_px, line)),
-                            Hsla {
-                                a: 0.36 * amount,
-                                ..bg
-                            },
+                            Bounds::new(at(run.col, r), size(cell_px * run.width as f32, line)),
+                            color(run.bg_source, run.bg, gpui::transparent_black()),
                         ));
                     }
                 }
-                // A bar or underline leaves the glyph uncovered; unfocused, every style shows
-                // as a hollow block, as in Windows Terminal.
-                let thin = match cursor_style {
-                    CursorStyle::Block => None,
-                    CursorStyle::Bar => Some(Bounds::new(block.origin, size(px(2.), line))),
-                    CursorStyle::Underline => Some(Bounds::new(
-                        block.origin + point(px(0.), line - px(2.)),
-                        size(cell_px, px(2.)),
-                    )),
-                };
-                if focused && let Some(thin) = thin {
-                    window.paint_quad(fill(thin, palette.cursor()));
-                } else if focused && shift != 0. {
-                    // Keep the glyphs fixed to the grid while the block crosses them.
-                    window.paint_quad(fill(
-                        block,
-                        Hsla {
-                            a: 1. - 0.45 * shift.abs().min(1.),
-                            ..palette.cursor()
-                        },
-                    ));
-                } else if focused {
-                    window.paint_quad(fill(block, palette.cursor()));
-                    // Redraw the covered glyph in the background color.
-                    let covered = frame.rows.get(row).and_then(|runs| {
-                        runs.iter().find(|run| {
-                            run.col <= column
-                                && column < run.col + run.width
-                                && run.text.chars().count() == run.width
-                        })
-                    });
-                    if let Some(run) = covered
-                        && let Some(ch) = run.text.chars().nth(column - run.col)
-                        && !ch.is_whitespace()
-                    {
-                        let glyph = ch.to_string();
-                        paint(
-                            window,
-                            block.origin,
-                            &glyph,
-                            1,
-                            Face::of(run.bold, run.italic, false),
-                            palette.background(),
-                        );
+
+                for &(r, from, index) in &lines {
+                    let start = from.highlights.partition_point(|h| h.0 < index);
+                    let row = from.highlights[start..].iter().take_while(|h| h.0 == index);
+                    for &(_, col, width, current) in row {
+                        window.paint_quad(fill(
+                            Bounds::new(at(col, r), size(cell_px * width as f32, line)),
+                            palette.accent().opacity(if current { 0.58 } else { 0.24 }),
+                        ));
                     }
-                } else {
-                    window.paint_quad(outline(block, palette.cursor(), gpui::BorderStyle::Solid));
                 }
-            }
-            cx.set_text_rendering_mode(previous);
+                // The selection sits under the text, in the rename field's selection color.
+                let columns = (f32::from(bounds.size.width) - 2. * pad_x) / cell;
+                let columns = columns.floor().max(1.) as usize;
+                for &(r, ..) in &lines {
+                    let row = frame.top().saturating_add_signed(r);
+                    if let Some((first, last)) = selected.and_then(|s| row_span(s, row, columns)) {
+                        let width = cell_px * (last + 1 - first) as f32;
+                        window.paint_quad(fill(
+                            Bounds::new(at(first, r), size(width, line)),
+                            palette.selection(),
+                        ));
+                    }
+                }
+
+                let mut coverage = coverage.borrow_mut();
+                let previous = cx.text_rendering_mode();
+                // GPUI shares this setting across windows. Restore it after painting the grid.
+                cx.set_text_rendering_mode(match smoothing {
+                    AntiAliasing::Subpixel => TextRenderingMode::Subpixel,
+                    AntiAliasing::Grayscale => TextRenderingMode::Grayscale,
+                });
+                let mut paint =
+                    |window: &mut Window, pos, text: &str, width: usize, face: Face, fg: Hsla| {
+                        let size = px(metrics.font);
+                        let styles: Vec<_> = segments(text, &mut coverage, window, size)
+                            .into_iter()
+                            .map(|(len, index)| {
+                                let mut mono = font(coverage.families[index].clone());
+                                mono.features = features.clone();
+                                mono.weight = weight;
+                                if face.bold {
+                                    mono.weight = FontWeight::BOLD;
+                                }
+                                if face.italic {
+                                    mono.style = FontStyle::Italic;
+                                }
+                                TextRun {
+                                    len,
+                                    font: mono,
+                                    color: fg,
+                                    background_color: None,
+                                    underline: face.underline.then_some(UnderlineStyle {
+                                        thickness: px(1.),
+                                        color: Some(fg),
+                                        wavy: false,
+                                    }),
+                                    strikethrough: None,
+                                }
+                            })
+                            .collect();
+                        let uniform = text.chars().count() == width;
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(text.to_owned()),
+                            size,
+                            &styles,
+                            uniform.then_some(cell_px),
+                        );
+                        shaped
+                            .paint(pos, line, TextAlign::Left, None, window, cx)
+                            .ok();
+                    };
+
+                for &(r, from, index) in &lines {
+                    for run in &from.rows[index] {
+                        if run.text.trim_end().is_empty() {
+                            continue;
+                        }
+                        let face = Face::of(run.bold, run.italic, run.underline);
+                        let fg = color(run.fg_source, run.fg, palette.term_fg());
+                        paint(window, at(run.col, r), &run.text, run.width, face, fg);
+                    }
+                }
+
+                if let Some((start, end)) = hovered {
+                    let width = cell_px * (end.col + 1 - start.col) as f32;
+                    let top = at(start.col, start.row as isize) + point(px(0.), line - px(1.));
+                    window.paint_quad(fill(Bounds::new(top, size(width, px(1.))), palette.fg()));
+                }
+
+                let mut caret_bounds = Bounds::new(origin, size(px(1.), line));
+                if !loading && let Some((column, row)) = frame.cursor {
+                    caret_bounds = Bounds::new(at(column, row as isize), size(cell_px, line));
+                    let mut block = caret_bounds;
+                    let (x, y) = motion.shift;
+                    block.origin += point(cell_px * x, line * y);
+                    for &(start, end, cover) in &motion.fades {
+                        for col in start..end {
+                            let bg = frame
+                                .rows
+                                .get(row)
+                                .and_then(|runs| {
+                                    runs.iter().find(|r| r.col <= col && col < r.col + r.width)
+                                })
+                                .map_or(palette.background(), |r| {
+                                    color(r.bg_source, r.bg, palette.background())
+                                });
+                            window.paint_quad(fill(
+                                Bounds::new(at(col, row as isize), size(cell_px, line)),
+                                Hsla { a: cover, ..bg },
+                            ));
+                        }
+                    }
+                    // A bar or underline leaves the glyph uncovered; unfocused, every style shows
+                    // as a hollow block, as in Windows Terminal.
+                    let thin = match cursor_style {
+                        CursorStyle::Block => None,
+                        CursorStyle::Bar => Some(Bounds::new(block.origin, size(px(2.), line))),
+                        CursorStyle::Underline => Some(Bounds::new(
+                            block.origin + point(px(0.), line - px(2.)),
+                            size(cell_px, px(2.)),
+                        )),
+                    };
+                    if focused && let Some(thin) = thin {
+                        window.paint_quad(fill(thin, palette.cursor()));
+                    } else if focused && motion.shift != (0., 0.) {
+                        // Keep the glyphs fixed to the grid while the block crosses them.
+                        window.paint_quad(fill(
+                            block,
+                            Hsla {
+                                a: 1. - 0.45 * x.abs().max(y.abs()).min(1.),
+                                ..palette.cursor()
+                            },
+                        ));
+                    } else if focused {
+                        window.paint_quad(fill(block, palette.cursor()));
+                        // Redraw the covered glyph in the background color.
+                        let covered = frame.rows.get(row).and_then(|runs| {
+                            runs.iter().find(|run| {
+                                run.col <= column
+                                    && column < run.col + run.width
+                                    && run.text.chars().count() == run.width
+                            })
+                        });
+                        if let Some(run) = covered
+                            && let Some(ch) = run.text.chars().nth(column - run.col)
+                            && !ch.is_whitespace()
+                        {
+                            let glyph = ch.to_string();
+                            paint(
+                                window,
+                                block.origin,
+                                &glyph,
+                                1,
+                                Face::of(run.bold, run.italic, false),
+                                palette.background(),
+                            );
+                        }
+                    } else {
+                        window.paint_quad(outline(
+                            block,
+                            palette.cursor(),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    }
+                }
+                cx.set_text_rendering_mode(previous);
+                caret_bounds
+            });
             if let Some(id) = session_id {
                 blitz_diagnostics::stage(id, blitz_diagnostics::Stage::Painted);
             }
@@ -684,9 +950,28 @@ pub fn pane(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .cursor_text()
+        .map(|d| match hovered {
+            Some(_) => d.cursor_pointer(),
+            None => d.cursor_text(),
+        })
         .opacity(opacity)
         .font_family(families[0].clone())
+        .capture_any_mouse_down(cx.listener(|app, _: &MouseDownEvent, _, _| {
+            app.ui.pressed_link = None;
+            // The menu closes itself before this press arrives.
+            app.ui.menu_was_open = app.menu.is_some();
+        }))
+        .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+            let idle = event.pressed_button.is_none() && app.menu.is_none();
+            let link = idle.then(|| link_at(app, id, event.position)).flatten();
+            links::hover(app, id, link, cx);
+        }))
+        .on_hover(cx.listener(move |app, inside: &bool, _, cx| {
+            // The pane being entered may have marked its own link already.
+            if !inside && app.ui.link.as_ref().is_some_and(|link| link.within(id)) {
+                links::hover(app, id, None, cx);
+            }
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |app, event: &MouseDownEvent, window, cx| {
@@ -695,41 +980,17 @@ pub fn pane(
                     app.dispatch(Action::Select(id), window, cx);
                     return;
                 };
-                if (event.modifiers.control
-                    || (cfg!(target_os = "macos") && event.modifiers.platform))
-                    && !event.modifiers.shift
-                    && event.click_count == 1
-                    && let Some(tab) = app.live.get(&id)
-                {
-                    let frame = &tab.frame;
-                    let (lo, hi) = frame.word_at(cell);
-                    let token = frame.text_between(
-                        blitz_core::Cell::new(lo, cell.row),
-                        blitz_core::Cell::new(hi, cell.row),
-                    );
-                    let token = token.trim_end_matches(['.', ':', '!', '?']);
-                    if token.starts_with("https://") || token.starts_with("http://") {
-                        cx.open_url(token);
-                        return;
-                    }
-                    if let Some(path) =
-                        local_link(token, frame.cwd.as_deref().or(tab.launch.cwd.as_deref()))
-                    {
-                        cx.spawn(async move |_, cx| {
-                            if let Some(path) = cx
-                                .background_spawn(async move { path.exists().then_some(path) })
-                                .await
-                            {
-                                cx.update(|cx| cx.reveal_path(&path));
-                            }
-                        })
-                        .detach();
-                        return;
-                    }
-                }
                 let unit = Unit::from_clicks(event.click_count);
                 let extend = event.modifiers.shift && unit == Unit::Cell;
                 app.ui.selecting = true;
+                // It opens on release, so dragging from a link still selects its text.
+                if event.click_count == 1
+                    && !event.modifiers.shift
+                    && !event.first_mouse
+                    && !app.ui.menu_was_open
+                {
+                    app.ui.pressed_link = link_at(app, id, event.position).map(|link| link.target);
+                }
                 app.dispatch(Action::SelectText(id, cell, unit, extend), window, cx);
             }),
         )
@@ -746,7 +1007,9 @@ pub fn pane(
             let lines = app.ui.wheel.trunc() as i32;
             if lines != 0 {
                 app.ui.wheel -= lines as f32;
-                app.dispatch(Action::Scroll(id, lines), window, cx);
+                let at =
+                    cell_at(app, id, event.position).map(|cell| (cell.col as u16, cell.row as u16));
+                app.dispatch(Action::Scroll(id, lines, at), window, cx);
             }
         }))
         .child(surface)

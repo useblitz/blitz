@@ -4,7 +4,8 @@
 //! `cargo run -p blitz-fetch --example pin -- URL MEMBER...` does the same for zip members,
 //! and `--list URL` prints a zip's member names. Only the archive's index and the named members
 //! are downloaded.
-//! Use `--runtime DIRECTORY` to hash an unpacked, verified portable runtime.
+//! Use `--runtime DIRECTORY` to hash an unpacked, verified portable runtime, or
+//! `--runtime-archive URL` to print an archive's pin and the pin of the runtime it unpacks to.
 
 use blitz_fetch::{Asset, fetch_unverified, list_members, sha256};
 use std::process::ExitCode;
@@ -17,6 +18,16 @@ fn main() -> ExitCode {
                 .map(|pin| println!("{pin}"))
                 .map_err(blitz_fetch::Error::Io)
         }
+        [flag, url] if flag == "--runtime-archive" => fetch_unverified(&Asset {
+            url,
+            member: None,
+            sha256: "",
+        })
+        .and_then(|bytes| {
+            println!("{}  archive", sha256(&bytes));
+            blitz_fetch::runtime_pin(url, &bytes)
+        })
+        .map(|pin| println!("{pin}  runtime")),
         [flag, url] if flag == "--list" => list_members(url).map(|names| {
             for name in names {
                 println!("{name}");
@@ -27,7 +38,10 @@ fn main() -> ExitCode {
             members.iter().try_for_each(|member| pin(url, Some(member)))
         }
         _ => {
-            eprintln!("usage: pin URL [MEMBER...] | pin --list URL | pin --runtime DIRECTORY");
+            eprintln!(
+                "usage: pin URL [MEMBER...] | pin --list URL | pin --runtime DIRECTORY \
+                 | pin --runtime-archive URL"
+            );
             return ExitCode::from(2);
         }
     };

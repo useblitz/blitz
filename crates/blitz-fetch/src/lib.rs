@@ -1,4 +1,5 @@
-//! Verified downloads: the one way Blitz fetches plugin files from the network.
+//! Verified downloads: the one way Blitz fetches plugin files, and its own updates, from the
+//! network.
 //!
 //! Every file is pinned by its SHA-256 in the plugin's manifest and is checked before it is
 //! kept, so the transport only has to be available, not trusted. A file can be fetched
@@ -8,11 +9,14 @@
 //! cached under the user's local data folder and written atomically.
 
 mod executable;
+mod large;
+pub mod release;
 mod remote;
 mod runtime;
 
 pub use executable::install_executable;
-pub use runtime::runtime_sha256;
+pub use large::LargeFile;
+pub use runtime::{runtime_pin, runtime_sha256};
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -233,6 +237,16 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// One agent for every request: the OS TLS stack and roots on macOS and Windows, rustls with
 /// Mozilla's roots elsewhere, and timeouts so a stalled server fails instead of hanging.
 fn agent() -> ureq::Agent {
+    agent_with(Some(Duration::from_secs(300)))
+}
+
+/// An agent for files that take longer than any fixed limit on a slow connection. A stalled
+/// connection still fails, by the operating system's own timeouts.
+fn large_agent() -> ureq::Agent {
+    agent_with(None)
+}
+
+fn agent_with(body: Option<Duration>) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let tls = if cfg!(any(target_os = "macos", windows)) {
         TlsConfig::builder()
@@ -246,7 +260,7 @@ fn agent() -> ureq::Agent {
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .timeout_recv_body(body)
         .build()
         .into()
 }

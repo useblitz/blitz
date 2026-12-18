@@ -34,7 +34,26 @@ pub struct Frame {
     /// Shell integration reported command execution without a subsequent prompt or exit.
     #[serde(default)]
     pub command_running: bool,
+    /// A full-screen program is running on the alternate screen.
+    #[serde(default)]
+    pub full_screen: bool,
+    /// Where `rows` sit in the session's history. Full-screen programs have none, and servers
+    /// that predate it never say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
 }
+
+/// The visible part of a session's history, in rows from its oldest.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct View {
+    /// The history row shown first.
+    pub top: usize,
+    /// All rows, the screen included.
+    pub total: usize,
+}
+
+/// A background as cells carry it: its theme slot, if any, and its RGB fallback.
+pub type Background = (Option<ColorSource>, u32);
 
 /// A theme-relative color. RGB fallbacks keep frames readable by older clients.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,8 +94,10 @@ pub struct Run {
     pub underline: bool,
 }
 
-/// A cell position in the viewport, in zero-based columns and rows.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+/// A cell position in zero-based columns and rows, of the viewport unless stated otherwise.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
 pub struct Cell {
     /// Row first, so positions order the way text reads.
     pub row: usize,
@@ -120,6 +141,41 @@ impl Run {
 }
 
 impl Frame {
+    /// The background a full-screen program fills its window with: the one on at least half of
+    /// the cells. A `previous` answer stands while any of it shows, so a dialog covering it
+    /// changes nothing until another background takes over.
+    pub fn canvas(&self, columns: usize, previous: Option<Background>) -> Option<Background> {
+        if !self.full_screen {
+            return None;
+        }
+        let mut areas: Vec<(Background, usize)> = Vec::new();
+        for run in self.rows.iter().flatten() {
+            let Some(bg) = run.bg.map(|rgb| (run.bg_source, rgb)) else {
+                continue;
+            };
+            match areas.iter_mut().find(|(known, _)| *known == bg) {
+                Some((_, area)) => *area += run.width,
+                None => areas.push((bg, run.width)),
+            }
+        }
+        let (largest, area) = areas.iter().copied().max_by_key(|&(_, area)| area)?;
+        if area * 2 >= columns * self.rows.len() {
+            return Some(largest);
+        }
+        previous.filter(|previous| areas.iter().any(|(known, _)| known == previous))
+    }
+
+    /// The history row shown first, or zero without a history.
+    pub fn top(&self) -> usize {
+        self.view.map_or(0, |view| view.top)
+    }
+
+    /// Whether the newest rows show, so that new output moves the view.
+    pub fn at_bottom(&self) -> bool {
+        self.view
+            .is_none_or(|view| view.top + self.rows.len() >= view.total)
+    }
+
     /// Plain text for copying the viewport, preserving gaps between runs.
     pub fn text(&self) -> String {
         let end = Cell::new(usize::MAX - 1, self.rows.len().saturating_sub(1));
@@ -238,4 +294,54 @@ pub struct Mods {
     pub ctrl: bool,
     /// Alt, or Option on macOS.
     pub alt: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(rows: &[&[(usize, u32)]]) -> Frame {
+        let run = |&(width, rgb): &(usize, u32)| Run {
+            col: 0,
+            width,
+            text: " ".repeat(width),
+            fg: None,
+            bg: Some(rgb),
+            fg_source: None,
+            bg_source: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        };
+        Frame {
+            rows: rows
+                .iter()
+                .map(|row| row.iter().map(run).collect())
+                .collect(),
+            full_screen: true,
+            ..Frame::default()
+        }
+    }
+
+    #[test]
+    fn a_canvas_is_the_background_most_cells_share() {
+        let canvas = Some((None, 1));
+        let mut f = frame(&[&[(10, 1)], &[(6, 1), (4, 2)]]);
+        assert_eq!(f.canvas(10, None), canvas);
+        f.full_screen = false;
+        assert_eq!(f.canvas(10, canvas), None);
+
+        // Highlights on an otherwise plain screen are not a canvas.
+        assert_eq!(frame(&[&[(4, 2)], &[]]).canvas(10, None), None);
+    }
+
+    #[test]
+    fn a_dialog_does_not_end_a_canvas() {
+        let canvas = Some((None, 1));
+        let covered = frame(&[&[(3, 1), (4, 2), (3, 3)]]);
+        assert_eq!(covered.canvas(10, None), None);
+        assert_eq!(covered.canvas(10, canvas), canvas);
+        assert_eq!(frame(&[&[(10, 2)]]).canvas(10, canvas), Some((None, 2)));
+        assert_eq!(frame(&[&[(4, 2)]]).canvas(10, canvas), None);
+    }
 }

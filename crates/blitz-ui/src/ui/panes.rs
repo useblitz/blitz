@@ -121,6 +121,8 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
     };
     let visible = app.visible();
     app.ui.restored_panes.retain(|id, _| visible.contains(id));
+    app.ui.canvases.retain(|id, _| visible.contains(id));
+    app.ui.glides.retain(|id, _| visible.contains(id));
     app.ui
         .cells
         .borrow_mut()

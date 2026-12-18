@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/blitz-ai",
     "crates/blitz-core",
     "crates/blitz-diagnostics",
     "crates/blitz-fetch",

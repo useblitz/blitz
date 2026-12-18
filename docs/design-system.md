@@ -70,7 +70,7 @@ Applications decide which slots to emit. Blitz does not parse shell output as so
 
 Type: Geist at 12/16 px for all chrome, Geist Mono at 12 px with a 1.35 line height (16 px) for
 the terminal by default. Controls use `ui.border_radius` (0 to 13 px, default 7).
-Menus add 4 px to keep the rows concentric with the panel. Zero squares both.
+Menus and other floating panels are 2 px rounder. Zero squares both.
 
 Icons are [Radix Icons](https://www.radix-ui.com/icons): filled 1 px outlines on a 15 px grid,
 drawn at 15 px so edges land on whole pixels and tinted explicitly because GPUI svgs do not
@@ -193,6 +193,13 @@ From Affect's [Segmented Control](https://www.affectui.com/components/segmented-
 selected fill is one indicator that glides between tabs with the leading edge first, and the
 strip fades 16 px at an edge with tabs beyond it. Element switches the fill in place.
 
+### Terminal links
+
+Element and Affect UI have no terminal links. The closest pattern is VS Code's terminal: a 1 px
+underline and a pointing hand mark the link under the pointer. Blitz opens it with a plain click
+on release, so a drag still selects, and marks a path only once it is known to exist. Programs
+and scripts are revealed instead of opened.
+
 ### Ribbon search
 
 Reuse Element's QuickPick focus behavior and checked menu with the existing Affect UI
@@ -250,9 +257,10 @@ would change the tab's shape.
 
 ### Context menu
 
-Element's `Menu`: a black panel with a 1 px `#1c1c1c` border, 11 px corners, 4 px vertical
-padding and a light shadow. Rows are shaped like tabs: 26 px, 7 px corners, inset 4 px, 12 px
-text, with 10 px shortcut hints at the end. Rules span the panel with 4 px above and below.
+Element's `Menu`: a black panel with a 1 px `#1c1c1c` border, 4 px vertical padding and a light
+shadow. Its corners are 2 px rounder than `ui.border_radius`, where Element adds 4 px. Its
+rows and buttons keep the control radius. Rows are 26 px,
+inset 4 px, with 12 px text and 10 px shortcut hints at the end. Rules span the panel with 4 px above and below.
 Disabled rows drop to 40% opacity. The menu hangs 4 px below the requested point, goes above
 it when there is no room, otherwise sits as low as possible, and stays 8 px inside the window.
 
@@ -416,6 +424,9 @@ rules between sections. Hide empty sections and skip headings during keyboard na
 Omit editor prefixes in the rows, keeping full names in search and the closed
 control. Show a pointer over buttons and enabled menu rows, including checked options.
 
+Search matches words in any order and forgives missing separators and letters, with the closest
+name selected. A chosen model shows without its organization, while the list keeps full IDs.
+
 ### Glass and tab sounds
 
 Glass is a single switch. It uses native compositor blur and an 85% theme background.
@@ -442,11 +453,24 @@ Each visible pane uses the same easing when its first
 nonempty frame arrives. The grid stays fixed and input remains available. Background tabs
 skip the reveal, as do compact mode's hidden strip and all surfaces under reduced motion.
 
-With `ui.smooth_typing` enabled by default, the focused cursor eases horizontally over
+With `ui.smooth_typing` at its default, `"subtle"`, the focused cursor eases horizontally over
 72 ms for moves up to six cells. Recently typed cells start at 64% intensity and reach
-full contrast over 110 ms. Glyphs stay at full size on a fixed baseline throughout the fade.
-Row changes, pane changes and larger jumps snap immediately.
+full contrast over 110 ms. Row changes and larger jumps snap immediately. `"strong"` eases
+any move over 180 ms, across rows too, and typed cells start at 28% and take 240 ms, each on
+its own clock. Glyphs stay at full size on a fixed baseline throughout the fade. Pane changes
+and scrolling through the history always snap the cursor.
 Reduce motion disables both effects. Input method placement follows the logical cell.
+
+`ui.smooth_scrolling` eases the grid to its new rows with Affect's movement curve, over 140 ms
+at `"subtle"` (the default) and 320 ms at `"strong"`. Further steps continue from where the
+grid is. It moves by whole device pixels and is cut off at the first and last row. Jumps
+longer than a page, new output at the bottom, resizing and full-screen programs snap. Element
+and Affect's Scroll Area rely on the platform's smooth scrolling, which a grid that moves by
+lines does not get.
+
+Dragging a text selection past the first or last row scrolls the history, at 10 rows a second
+beside the edge and faster farther out, also while the pointer is outside the window. The
+selection stays on its text while the view scrolls.
 
 ### Localization
 
@@ -496,7 +520,7 @@ grayscale. Both modes share the same font metrics, cell coordinates and selectio
 Selection follows Windows Terminal and desktop text views: drag selects cells in reading
 order, double-click a word (whitespace and brackets, quotes, commas, semicolons and pipes end
 it), triple-click a line, and shift-click extends. It is painted under the text in the rename
-field's selection color, so both selections look the same. Typing, scrolling and resizing
+field's selection color, so both selections look the same. Typing and resizing
 clear it. Affect's
 [Code Block](https://www.affectui.com/components/code-block) was the closest library pattern;
 nothing from it applies once the terminal has no card.
@@ -506,6 +530,48 @@ palette's bright black (SGR 90), then the new shell. Element has no session rest
 Affect UI component fits, so this keeps old output in place above the new prompt, as terminals
 that restore buffers do. The line is part of the terminal text rather than an overlay, so it
 scrolls, selects and copies like output, and never covers the prompt.
+
+### Ask AI
+
+Neither Element nor Affect UI has a counterpart. The panel takes Element's menu radius and
+shadow, plus Tailwind's `shadow-lg` at half strength so it lifts off busy output, and its light
+follows Apple Intelligence's popover on macOS. It is 440 px wide, sits
+4 px below the line it belongs to, and opens above when there is no room.
+
+- **Frost**, the mark, is drawn for Blitz on Radix's 15 px grid: a filled star in a hexagon of
+  pinpoints. While a model works, two triangles of pinpoints and the star fade and scale in turn
+  over 1620 ms. The star settles in the text color when the answer arrives.
+- **The light** is blue and violet in every theme, as the sign of a model at work. A 1 px gradient
+  edge and two soft clouds wander on paths that do not repeat, from a new place each time, and
+  highlights cross the background on random routes. While idle it runs at 36% strength and 22%
+  speed, and it pauses in a background window.
+- **Motion** is continuous. The panel starts as a bubble around Frost and springs open sideways
+  with a slight overshoot. The footer drops out of it 70 ms later, the text follows, and the light
+  blooms and settles. It folds back in 220 ms, even midway. Its height follows the content over
+  360 ms, with the footer on the moving edge. Only the footer has a rule.
+- **The thinking label** has a highlight crossing its letters every 1.9 s.
+- **The footer** names the model without its organization, and where it runs. Enter's action shows
+  a return key drawn in the Radix style at 12 px, because Radix's own enter icon is a door.
+- **Beside a selection**, Frost waits in a square as tall as a tab (`ui.tab_height`) and opens into
+  "Ask AI" under the pointer. It is dressed like the selected tab, with its fill and barely visible
+  edge, and a 1 px soft shadow because it floats over the output.
+- **While the built-in model downloads**, the panel keeps saying "Thinking"; progress shows in the
+  ribbon's download indicator, and "Starting" names the model while it loads.
+
+With reduced motion, the light stands still and Frost's layers keep three fixed strengths.
+
+### Downloads
+
+Element has no download status. Everything `blitz-fetch` fetches for longer than 400 ms (fonts,
+managed shells, the built-in model, a Blitz update) shows as a 200 × 20 px pill in the place of
+Element's `SettingsWarning`, muted and inert. The width is fixed, so the ribbon never shifts as a
+label changes. The label is centered and short, "Downloading Nanbeige4.3 3B", and ends in an
+ellipsis when it does not fit; the bar shows how far it got. Its fill is slanted stripes in the
+accent at 22% over a 10% tint, moving 16 px/s like a construction barrier, after Bootstrap's
+striped progress bar. Without a known size the stripes fill the pill. With one, they fill only
+the part done. The fill is rounded with the pill's radius at both ends and clipped to its
+outline, so no stripe crosses a corner. Reduced motion stops the stripes; progress still advances
+once a second.
 
 ### Split panes
 

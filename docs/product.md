@@ -46,6 +46,8 @@ and Tokyo Night Day. Include VS Code Dark+, Light+ and Dark Modern, and an OS se
 macOS Basic.
 Localize interface strings through language plugins, with German included.
 
+Show full-screen programs on the theme's background by default, with an opt-out.
+
 Keep at least one usable theme, UI font, and monospace font enabled. When removing an active
 choice, switch to a valid replacement first.
 
@@ -73,6 +75,16 @@ After ordinary window close, restore the layout on launch,
 and each tab's output and folder by default. Storing output is an approved exception to never
 storing terminal output: it stays encrypted under a key in the OS credential store, is deleted
 once restored, and `terminal.restore_history` turns it off.
+
+## Ask AI
+
+Offer optional command help from a language model, off by default and invisible while off. One
+source is active at a time: a built-in model that Blitz downloads and runs on this computer, a
+local server with an OpenAI-compatible API, or OpenRouter. Download the built-in model only after
+the user chooses it, and prepare it while Blitz is idle. Open it
+from a selection, the context menu, the Command Bar or a shortcut. Keep it to one question and one
+answer at the cursor, without a chat history. Never run a command, and never send anything before
+the user submits a question. Reading the typed line must not depend on shell integration.
 
 ## Implementation order
 

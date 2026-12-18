@@ -1,0 +1,37 @@
+id = "blitz.nanbeige"
+name = "Nanbeige4.3 3B"
+version = "4.3.0"
+license = "Apache-2.0"
+description = "A small reasoning model for Ask AI that runs on this computer, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Reasoning without tool use: thoughts are kept out of the answer and out of later turns.
+# Throughput is bound by the GPU (about 45 tokens/s on an RTX 2060 SUPER), so time to answer
+# is set by how long the model thinks. Unbounded, it thinks for 400 to 2500 tokens (9 to 60 s);
+# a budget of 256 answered the same command questions correctly in 7 to 8 s. A question with
+# its output fits in 8192 tokens, which keeps the f16 cache small enough for 8 GB cards.
+[[contributes.models]]
+id = "nanbeige4.3-3b"
+name = "Nanbeige4.3 3B"
+license = "Apache-2.0"
+runtime = "blitz.llama-cpp/llama-server"
+file = "https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/resolve/fe50591c889c2beeb957f0bc39a9bec23783846f/Nanbeige4.3-3B-Q6_K.gguf"
+sha256 = "5d89fb9600b8ffa82a5291f13b5f1f7f6a3ff38d1c6158668621fbbff4bfca1c"
+size = 3722832480
+context = 8192
+args = [
+    "--jinja",
+    "--reasoning-format", "deepseek",
+    "--reasoning", "on",
+    "--reasoning-budget", "256",
+    "--no-reasoning-preserve",
+    "-ngl", "99",
+    "-fa", "on",
+    "-np", "1",
+    "--temp", "0.6",
+    "--top-p", "0.95",
+    "--top-k", "20",
+]

@@ -4,17 +4,25 @@
 //! This module owns presentation and pointer geometry only. Every state change goes through
 //! `Blitz::dispatch`; keys, focus policy and sessions belong to the application.
 
+#[path = "ui/ai.rs"]
+mod ai;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod app_icon;
+#[path = "ui/download.rs"]
+mod download;
 mod glass;
 #[path = "ui/icons.rs"]
 pub(super) mod icons;
+#[path = "ui/links.rs"]
+mod links;
 #[path = "ui/menu.rs"]
 mod menu;
 #[path = "ui/panes.rs"]
 mod panes;
 #[path = "ui/plugin_tab.rs"]
 mod plugin_tab;
+#[path = "ui/scroll.rs"]
+mod scroll;
 #[path = "ui/settings.rs"]
 mod settings;
 mod sound;
@@ -57,12 +65,15 @@ pub(super) struct UiState {
     /// `BLITZ_REDUCED_MOTION`, read once.
     forced_reduced: Option<bool>,
     tabs: tabs::RibbonState,
+    /// Since when something has been downloading, to keep quick cache checks out of sight.
+    downloads: Option<std::time::Instant>,
     restored_panes: std::collections::HashMap<TabId, theme::Arrival>,
     settings_search: Option<theme::Tween>,
     category_indicator: Option<(theme::Tween, theme::Tween)>,
     menu: menu::MenuState,
+    ask: ai::AskState,
     /// Each toggle row's thumb position, from off to on.
-    switches: [Option<theme::Tween>; crate::settings::FIELDS.len()],
+    switches: std::collections::HashMap<crate::settings::Field, Option<theme::Tween>>,
     /// Switch motion on the Plugins page, by plugin or permission.
     pub plugin_switches: std::collections::HashMap<crate::settings::Target, Option<theme::Tween>>,
     pub(super) typing: terminal::Typing,
@@ -70,7 +81,21 @@ pub(super) struct UiState {
     /// Each visible pane's grid geometry from the last paint.
     cells: terminal::Geometry,
     coverage: terminal::SharedCoverage,
+    /// The background each full-screen program fills its pane with.
+    canvases: std::collections::HashMap<TabId, blitz_core::Background>,
+    /// Smooth scrolling in each visible pane.
+    glides: std::collections::HashMap<TabId, scroll::Glide>,
     selecting: bool,
+    /// A selection dragged past its pane, which scrolls it.
+    drag: Option<terminal::Drag>,
+    /// Whether the timer that scrolls for `drag` runs.
+    dragging: bool,
+    /// The link under the pointer, marked as clickable.
+    link: Option<links::Hover>,
+    /// The link under a press, opened on release unless the pointer selected text.
+    pressed_link: Option<links::Target>,
+    /// Whether the current press also dismissed a menu.
+    menu_was_open: bool,
     wheel: f32,
     panes: panes::PaneState,
 }
@@ -99,6 +124,11 @@ pub(super) fn drag_over(
     panes::drag_over(app, dragged, previous, position)
 }
 
+/// Keeps a selection that scrolls its pane under the pointer as a new frame arrives.
+pub(super) fn follow_drag(app: &mut Blitz, id: TabId) {
+    terminal::follow_drag(app, id);
+}
+
 /// Ends a drag over the panes, taking where it lands.
 pub(super) fn take_dock(app: &mut Blitz) -> Option<crate::Dock> {
     panes::take_dock(app)
@@ -122,6 +152,11 @@ pub(super) fn clear_incoming(app: &mut Blitz) -> bool {
 /// Finish a drop on the strip and return its index in the full tab order.
 pub(super) fn take_incoming(app: &mut Blitz) -> Option<usize> {
     tabs::take_incoming(app)
+}
+
+/// The line on screen an Ask AI panel belongs to.
+pub(super) fn ask_anchor(app: &Blitz, id: TabId) -> Option<Bounds<Pixels>> {
+    ai::anchor(app, id)
 }
 
 /// Cancels a drag interrupted before its mouse-up arrived.
@@ -212,6 +247,10 @@ pub(super) fn render(
     let caret = app.ui.caret.clone();
     let tab_move = cx.listener(tabs::pointer_move);
     let tab_up = cx.listener(tabs::pointer_up);
+    let text_move = cx.listener(terminal::pointer_move);
+    let text_up = cx.listener(|app, _: &MouseUpEvent, window, cx| {
+        terminal::pointer_up(app, window, cx);
+    });
 
     let overlay = app.config.settings.ui.compact && app.strip.active() != Some(crate::SETTINGS);
     let height = app.config.settings.ui.tab_height + 10.;
@@ -302,6 +341,7 @@ pub(super) fn render(
         .h_full()
         .children(ribbon)
         .child(terminal);
+    let ask = ai::view(app, window, cx);
     let menu = menu::menu(app, window, cx);
     // A dragged tab holds the pointer, as in Element: a clear shield over the window keeps the
     // tabs, buttons and terminal beneath from showing hover while it passes over them.
@@ -335,6 +375,7 @@ pub(super) fn render(
         .children(column)
         .child(content)
         .children(floating.into_iter().flatten())
+        .children(ask)
         .children(menu)
         .children(tabs::floating(&app.ui.tabs))
         .children(shield)
@@ -347,6 +388,7 @@ pub(super) fn render(
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == gpui::DispatchPhase::Capture {
                             tab_move(event, window, cx);
+                            text_move(event, window, cx);
                         }
                     });
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
@@ -354,6 +396,7 @@ pub(super) fn render(
                             && event.button == MouseButton::Left
                         {
                             tab_up(event, window, cx);
+                            text_up(event, window, cx);
                         }
                     });
                     let caret = caret.get().unwrap_or(bounds);
@@ -422,7 +465,6 @@ fn pointer_move(
             cx.notify();
         }
     }
-    terminal::pointer_move(app, event, window, cx);
     panes::pointer_move(app, event, window, cx);
 }
 
@@ -440,8 +482,7 @@ fn compact_tabs_stay_open_across_the_revealed_controls() {
     assert!(!near_strip(240., 90., 220., 36., true));
 }
 
-fn pointer_up(app: &mut Blitz, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Blitz>) {
-    terminal::pointer_up(app, window, cx);
+fn pointer_up(app: &mut Blitz, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Blitz>) {
     panes::pointer_up(app, cx);
 }
 

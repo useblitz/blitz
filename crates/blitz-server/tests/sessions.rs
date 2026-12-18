@@ -1,7 +1,7 @@
 //! The server end to end, through the client a frontend uses.
 
 use async_channel::Receiver;
-use blitz_core::{Frame, Key, Launch, Mods};
+use blitz_core::{Cell, Frame, Key, Launch, Mods};
 use blitz_ipc::{
     Client, Endpoint, Options as ClientOptions,
     protocol::{self, Reply, Request, VERSION},
@@ -77,7 +77,14 @@ fn a_session_outlives_its_frontend_until_closed() {
     assert_eq!(sessions[0].launch, Launch::new(program));
     assert!(!sessions[0].ended);
     let (session, frames) = client.attach(id);
-    wait_for(&frames, |frame| frame.text().contains("BLITZ_Blitz"));
+    let frame = wait_for(&frames, |frame| frame.text().contains("BLITZ_Blitz"));
+    let rows = frame.view.expect("a shell has a history").total;
+    let text = session.text(Cell::default(), Cell::new(79, rows - 1));
+    assert!(
+        text.recv_blocking()
+            .expect("the server reads the history")
+            .contains("BLITZ_Blitz")
+    );
     assert!(session.resize(100, 30));
     wait_for(&frames, |frame| frame.rows.len() == 30);
 

@@ -1,0 +1,165 @@
+name: Release
+
+# A release is cut when main carries a workspace version that has no GitHub release yet. CI must
+# pass on that commit first. Bumping `version` under `[workspace.package]` in Cargo.toml is the
+# only step a maintainer takes; see AGENTS.md for when to bump.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "blitz-ui") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Blitz $version is already released. Bump the version to release again." \
+              >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Releasing Blitz $version." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+    strategy:
+      matrix:
+        include:
+          # Keys match `{os}-{arch}` as Rust spells them, which the updater looks up.
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: macos-latest
+            platform: macos-aarch64
+          - os: ubuntu-latest
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Install Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libwayland-dev \
+            libfontconfig1-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --profile dist --bin blitz --bin blitz-server
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # Both programs sit at the archive's root, where the updater looks for them.
+          name="blitz-$VERSION-${{ matrix.platform }}"
+          mkdir package
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/dist/blitz.exe target/dist/blitz-server.exe package/
+            (cd package && 7z a -tzip "../$name.zip" blitz.exe blitz-server.exe)
+            echo "ARCHIVE=$name.zip" >> "$GITHUB_ENV"
+          else
+            cp target/dist/blitz target/dist/blitz-server package/
+            tar -C package -czf "$name.tar.gz" blitz blitz-server
+            echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the release manifest
+        run: |
+          # The updater reads release.json from the latest release: the version, the session
+          # protocol, and an archive with its SHA-256 and size per platform.
+          protocol=$(sed -n 's/^pub const VERSION: u32 = \([0-9]*\);/\1/p' \
+            crates/blitz-ipc/src/protocol.rs)
+          test -n "$protocol"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          assets='{}'
+          for file in dist/blitz-*; do
+            name=$(basename "$file")
+            platform=${name#"blitz-$VERSION-"}
+            platform=${platform%.zip}
+            platform=${platform%.tar.gz}
+            assets=$(jq --arg platform "$platform" --arg url "$base/$name" \
+              --arg sha256 "$(sha256sum "$file" | cut -d' ' -f1)" \
+              --argjson size "$(stat -c%s "$file")" \
+              '. + {($platform): {url: $url, sha256: $sha256, size: $size}}' <<< "$assets")
+          done
+          jq -n --arg version "$VERSION" --argjson protocol "$protocol" \
+            --argjson assets "$assets" \
+            '{version: $version, protocol: $protocol, assets: $assets}' > dist/release.json
+          (cd dist && sha256sum blitz-* > SHA256SUMS)
+          cat dist/release.json
+      - name: Release notes
+        run: |
+          # The changelog section for this version, without its heading.
+          awk -v version="$VERSION" '
+            /^## / { if (found) exit; found = index($0, "[" version "]") > 0; next }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "Blitz $VERSION" > notes.md
+          fi
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SHA" \
+            --title "Blitz $VERSION" \
+            --notes-file notes.md

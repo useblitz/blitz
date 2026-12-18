@@ -8,7 +8,7 @@
 use crate::endpoint::{Endpoint, Stream};
 use crate::protocol::{self, Reply, Request, SessionInfo, VERSION};
 use async_channel::{Receiver, Sender};
-use blitz_core::{Frame, Key, Launch, Mods, SessionId};
+use blitz_core::{Cell, Frame, Key, Launch, Mods, SessionId};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use std::{
     collections::HashMap,
@@ -70,6 +70,7 @@ enum Event {
     Watch(SessionId, Sender<Arc<Frame>>),
     Forget(SessionId),
     Export(SessionId, Sender<History>),
+    Text(SessionId, (Cell, Cell), Sender<String>),
     Flush(std::sync::mpsc::Sender<()>),
     Reply(Reply),
     Lost(String),
@@ -237,9 +238,14 @@ impl Session {
             step,
         });
     }
-    /// Scrolls the visible history by a signed number of lines, positive toward older output.
-    pub fn scroll(&self, lines: i32) {
-        self.send(Request::Scroll { id: self.id, lines });
+    /// Scrolls by a signed number of lines, positive toward older output. A wheel names the
+    /// column and row under the pointer, so a full-screen program can scroll itself.
+    pub fn scroll(&self, lines: i32, at: Option<(u16, u16)>) {
+        self.send(Request::Scroll {
+            id: self.id,
+            lines,
+            at,
+        });
     }
 
     /// Captures the session's history to restore later. A full-screen program loses its
@@ -249,6 +255,15 @@ impl Session {
         let (done, history) = async_channel::bounded(1);
         let _ = self.events.send(Event::Export(self.id, done));
         history
+    }
+
+    /// Reads plain text from `start` through `end`, whose rows count from the oldest one in the
+    /// history. Ask only while frames have a [`Frame::view`]; older servers do not know the
+    /// request. The receiver closes without a value when the server is unreachable.
+    pub fn text(&self, start: Cell, end: Cell) -> Receiver<String> {
+        let (done, text) = async_channel::bounded(1);
+        let _ = self.events.send(Event::Text(self.id, (start, end), done));
+        text
     }
 
     /// Ends the shell and removes the session from the server.
@@ -302,6 +317,7 @@ async fn drive(
     tokio::spawn(read_replies(reader, weak));
     let mut sinks: HashMap<SessionId, Sink> = HashMap::new();
     let mut exports: HashMap<SessionId, Vec<Sender<History>>> = HashMap::new();
+    let mut texts: HashMap<SessionId, Vec<Sender<String>>> = HashMap::new();
     let mut lost: Option<String> = None;
     while let Some(event) = events.recv().await {
         match event {
@@ -331,8 +347,23 @@ async fn drive(
                     }
                 }
             }
+            Event::Text(id, (start, end), done) => {
+                if lost.is_none() {
+                    match send(&mut writer, &Request::Text { id, start, end }).await {
+                        Ok(()) => texts.entry(id).or_default().push(done),
+                        Err(err) => lost = Some(lose(&mut sinks, &err.to_string())),
+                    }
+                }
+            }
             Event::Flush(done) => {
                 let _ = done.send(());
+            }
+            Event::Reply(Reply::Text { id, text }) => {
+                if let Some(waiting) = texts.get_mut(&id)
+                    && !waiting.is_empty()
+                {
+                    let _ = waiting.remove(0).try_send(text);
+                }
             }
             Event::Reply(Reply::Exported { id, history, cwd }) => {
                 if let Some(waiting) = exports.get_mut(&id)
@@ -368,9 +399,10 @@ async fn drive(
                 }
             }
         }
-        // A lost server answers nothing: close the waiting exports.
+        // A lost server answers nothing: close the waiting requests.
         if lost.is_some() {
             exports.clear();
+            texts.clear();
         }
     }
 }
