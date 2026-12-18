@@ -188,6 +188,11 @@ impl Blitz {
                     }
                     last = stamp;
                     app.config.apply(result);
+                    if !app.config.settings.terminal.history
+                        && app.menu.as_ref().is_some_and(|menu| menu.history())
+                    {
+                        app.menu = None;
+                    }
                     app.refresh_language();
                     // Saving the file is how a failed font download is retried.
                     app.fonts.retry();

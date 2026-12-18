@@ -1,6 +1,7 @@
 mod bar;
 use super::{Action, Blitz, Context, Pixels, Point, TabId, Window};
 use crate::i18n::{Language, Text};
+pub(crate) use bar::BarMode;
 use gpui::{Image, SharedString};
 use std::{borrow::Cow, sync::Arc};
 
@@ -8,6 +9,7 @@ use std::{borrow::Cow, sync::Arc};
 pub(super) enum Command {
     OpenBar,
     Recall(TabId, usize),
+    RecallDirectory(TabId, usize),
     /// Opens Ask AI, with the Command Bar's text as the question if set.
     Ask(bool),
     SearchScope(bool),
@@ -789,7 +791,7 @@ impl Blitz {
     pub fn execute(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
         match command {
-            OpenBar => self.dispatch(Action::CommandBar(false), w, cx),
+            OpenBar => self.dispatch(Action::CommandBar(BarMode::Commands), w, cx),
             Recall(id, index) => {
                 if let Some(menu) = self.menu.take()
                     && self.strip.active() == Some(id)
@@ -797,6 +799,17 @@ impl Blitz {
                     && item.command == command
                 {
                     self.paste_text(&item.label);
+                }
+            }
+            RecallDirectory(id, index) => {
+                if let Some(menu) = self.menu.take()
+                    && self.strip.active() == Some(id)
+                    && let Some(item) = menu.options.get(index)
+                    && item.command == command
+                    && let Some(tab) = self.live.get(&id)
+                {
+                    let cmd = crate::history::cd_command(&tab.launch, &item.label);
+                    self.paste_text(&cmd);
                 }
             }
             Ask(typed) => {

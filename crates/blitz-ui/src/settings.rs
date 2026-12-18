@@ -31,6 +31,7 @@ pub enum Field {
     Cursor,
     LogLevel,
     History,
+    BarHistory,
     Open,
     ProgramBg,
     Confirm,
@@ -54,31 +55,35 @@ pub enum Field {
 }
 use Field::*;
 
-pub const AI_GROUP: usize = 3;
-pub const PLUGINS_GROUP: usize = 4;
+pub const AI_GROUP: usize = 4;
+pub const PLUGINS_GROUP: usize = 5;
 
-pub const GROUPS: [Text; 5] = [
+pub const GROUPS: [Text; 6] = [
+    Text::GroupGeneral,
     Text::GroupAppearance,
     Text::GroupTypography,
     Text::GroupTerminal,
     Text::GroupAi,
     Text::GroupPlugins,
 ];
-pub const FIELDS: [Field; 39] = [
+pub const FIELDS: [Field; 40] = [
+    Language,
+    Updates,
+    LastTab,
+    Topmost,
+    BarHistory,
+    History,
+    LogLevel,
     Theme,
     Glass,
     Sounds,
     SoundPack,
-    Language,
     Vertical,
-    LastTab,
     PadX,
     PadY,
     TabWidth,
     TabHeight,
     Compact,
-    Topmost,
-    Updates,
     Titles,
     Radius,
     Smooth,
@@ -96,8 +101,6 @@ pub const FIELDS: [Field; 39] = [
     Cursor,
     ProgramBg,
     Confirm,
-    LogLevel,
-    History,
     Open,
     AiSource,
     AiUrl,
@@ -109,12 +112,12 @@ pub const FIELDS: [Field; 39] = [
 impl Field {
     pub fn group(self) -> usize {
         match self {
-            Theme | Glass | Sounds | SoundPack | Language | Vertical | LastTab | PadX | PadY
-            | TabWidth | TabHeight | Compact | Topmost | Updates | Titles | Radius | Smooth
-            | Scrolling | Motion => 0,
+            Language | Updates | LastTab | Topmost | BarHistory | History | LogLevel => 0,
+            Theme | Glass | Sounds | SoundPack | Vertical | PadX | PadY | TabWidth | TabHeight
+            | Compact | Titles | Radius | Smooth | Scrolling | Motion => 1,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
-            | Smoothing => 1,
-            Cursor | ProgramBg | Confirm | LogLevel | History | Open => 2,
+            | Smoothing => 2,
+            Cursor | ProgramBg | Confirm | Open => 3,
             AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
         }
     }
@@ -160,6 +163,7 @@ impl Field {
             Updates => "ui.auto_update",
             LogLevel => "terminal.log_level",
             History => "terminal.restore_history",
+            BarHistory => "terminal.history",
             Open => "terminal.open_command",
             ProgramBg => "terminal.program_background",
             AiSource => "ai.mode",
@@ -204,6 +208,7 @@ impl Field {
             Updates => Text::UpdatesTitle,
             LogLevel => Text::LogTitle,
             History => Text::HistoryTitle,
+            BarHistory => Text::BarHistoryTitle,
             Open => Text::OpenTitle,
             ProgramBg => Text::ProgramBgTitle,
             AiSource => Text::AiModeTitle,
@@ -246,6 +251,7 @@ impl Field {
             Updates => Text::UpdatesAbout,
             LogLevel => Text::LogAbout,
             History => Text::HistoryAbout,
+            BarHistory => Text::BarHistoryAbout,
             Open => Text::OpenAbout,
             ProgramBg => Text::ProgramBgAbout,
             AiSource => Text::AiModeAbout,
@@ -299,6 +305,7 @@ impl Field {
             Updates => s.ui.auto_update.to_string(),
             LogLevel => t.log_level.into(),
             History => t.restore_history.to_string(),
+            BarHistory => t.history.to_string(),
             Open => t.open_command.to_string(),
             ProgramBg => t.program_background.to_string(),
             AiSource => match s.ai.mode {
@@ -678,7 +685,7 @@ impl Blitz {
             }
             Target::Control(field) => match field {
                 Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
-                | Topmost | Updates | History | Open | ProgramBg => {
+                | Topmost | Updates | History | BarHistory | Open | ProgramBg => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
@@ -1011,8 +1018,7 @@ mod tests {
         assert_eq!(
             page.fields(&language, &settings).collect::<Vec<_>>(),
             [
-                Theme, Glass, Sounds, SoundPack, Language, Vertical, LastTab, PadX, PadY, TabWidth,
-                TabHeight, Compact, Topmost, Updates, Titles, Radius, Smooth, Scrolling, Motion
+                Language, Updates, LastTab, Topmost, BarHistory, History, LogLevel
             ]
         );
     }

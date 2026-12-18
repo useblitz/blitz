@@ -121,7 +121,7 @@ instead, and one that does not, such as `less`, receives arrow keys.
 
 | Input | Action |
 | --- | --- |
-| Ctrl+Shift+K (Cmd+K on macOS) | Open or close the Command Bar. Tab switches between commands and shell history. |
+| Ctrl+Shift+K (Cmd+K on macOS) | Open or close the Command Bar. When History is enabled, Tab cycles between commands, command history and directory history. |
 | Ctrl+Shift+I (Cmd+I on macOS) | Open or close Ask AI, if a source is chosen in Settings |
 | Ctrl+Shift+T, plus button, double-click empty ribbon space | New tab |
 | Ctrl+F (Cmd+F on macOS), magnifier | Find output in the focused terminal. Enter and Shift+Enter cycle through matches. Escape in the field restores the viewport. |
@@ -157,15 +157,23 @@ on macOS). Type a few letters, such as **ntb** for **New tab**. Use **Up** and *
 to move, then **Enter** or a click to choose. **Escape** clears the search first and closes
 the bar when the field is empty.
 
-In a terminal, press **Tab** or click **Command history** to search the launched shell's saved commands.
-The query stays in place. Choosing a line pastes it at the cursor without pressing Enter.
-Use this at a shell prompt. The foreground program receives the text just like an ordinary paste.
+In a terminal, when **History** (`terminal.history`) is enabled in Settings, press **Tab**
+(or **Shift+Tab** backwards) or click the mode switcher in the footer to cycle between
+**Commands**, **Command history**, and **Directory history**. The query stays in place.
+Choosing a command pastes it at the cursor without pressing Enter. Choosing a directory
+inserts a shell-appropriate `cd` command at the cursor without pressing Enter. Use this at a
+shell prompt. The foreground program receives the text just like an ordinary paste. When
+**History** is turned off, the Command Bar stays on commands only and Blitz stops recording
+visited directories.
 
-History reads the usual PSReadLine, Bash and Zsh files and the private PowerShell and Nushell
-text histories on demand. Other sessions using the same profile may contribute entries. Shells
-that save on exit may omit recent commands. Custom paths, SQLite history and administrator tabs
-are unsupported. Blitz keeps no history file of its own for this feature. Search covers up to
-500 distinct recent lines from the last 512 KiB, with the newest 40 matches shown.
+Command history reads the usual PSReadLine, Bash and Zsh files and the private PowerShell and
+Nushell text histories on demand. Other sessions using the same profile may contribute entries.
+Shells that save on exit may omit recent commands. Custom paths, SQLite history and
+administrator tabs are unsupported. Search covers up to 500 distinct recent lines from the last
+512 KiB, with the newest 40 matches shown.
+
+Directory history remembers up to 500 distinct folders reported by non-elevated shells in
+`directories.json` under the Blitz data directory, newest first.
 
 ## Ask AI
 

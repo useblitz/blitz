@@ -443,7 +443,7 @@ impl Blitz {
             if self.menu.as_ref().is_some_and(|menu| menu.bar.is_some()) {
                 self.menu = None;
             } else {
-                self.dispatch(Action::CommandBar(false), w, cx);
+                self.dispatch(Action::CommandBar(crate::menu::BarMode::Commands), w, cx);
             }
             return true;
         }
@@ -488,9 +488,15 @@ impl Blitz {
                             return true;
                         }
                         "tab" => {
-                            if self.strip.active() != Some(SETTINGS) {
-                                let history = !menu.history();
-                                self.dispatch(Action::CommandBar(history), w, cx);
+                            if let Some(current) = menu.bar_mode()
+                                && self.can_cycle_bar()
+                            {
+                                let next = if m.shift {
+                                    current.prev()
+                                } else {
+                                    current.next()
+                                };
+                                self.dispatch(Action::CommandBar(next), w, cx);
                             }
                             return true;
                         }

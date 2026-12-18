@@ -20,7 +20,7 @@ use gpui::{
 
 pub(super) const INPUT_HEIGHT: f32 = 28.;
 const FORM_WIDTH: f32 = 720.;
-const CATEGORY_WIDTHS: [f32; GROUPS.len()] = [84., 42., 68., 32., 64.];
+const CATEGORY_WIDTHS: [f32; GROUPS.len()] = [74., 84., 42., 68., 32., 64.];
 const GAP: f32 = 4.;
 
 // The margins stay inside the scrollable surface so the wheel works across the window.
@@ -452,6 +452,7 @@ fn row(
             | Field::Topmost
             | Field::Updates
             | Field::History
+            | Field::BarHistory
             | Field::Open
             | Field::ProgramBg
     );
@@ -928,10 +929,11 @@ mod tests {
 
     #[test]
     fn category_highlight_matches_the_button_and_gap() {
-        assert_eq!(category_span(0), (0., 84.));
-        assert_eq!(category_span(1), (88., 130.));
-        assert_eq!(category_span(2), (134., 202.));
-        assert_eq!(category_span(3), (206., 238.));
-        assert_eq!(category_span(4), (242., 306.));
+        assert_eq!(category_span(0), (0., 74.));
+        assert_eq!(category_span(1), (78., 162.));
+        assert_eq!(category_span(2), (166., 208.));
+        assert_eq!(category_span(3), (212., 280.));
+        assert_eq!(category_span(4), (284., 316.));
+        assert_eq!(category_span(5), (320., 384.));
     }
 }

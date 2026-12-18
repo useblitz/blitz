@@ -354,9 +354,13 @@ Maximize and Restore use opposite full-screen arrows. Group arrows follow the ta
 The live [Affect UI Command Menu](https://www.affectui.com/components/command-menu)
 kept focus in the field on ArrowDown and cleared a query on Escape. Adapt that behavior,
 its trailing key hints and cmdk's single searchable list. A second Escape closes the bar.
-Tab and the footer switch views without losing the search. Keep shell history behind an
-explicit choice so opening the bar never reveals commands. Use the terminal typeface and
-newest-first order there. Change the Enter hint from run to insert. Never append a newline.
+Tab and the footer cycle views without losing the search when the unified History setting
+(`terminal.history`) is enabled: commands, command history, then directory history, and back to
+commands, animating the bar's height between views unless motion is reduced. When History is
+off, hide the switcher and keep the bar on commands only. Keep shell and directory history
+behind an explicit choice so opening the bar never reveals them. Use newest-first order there,
+with the terminal typeface for command history and the UI sans-serif typeface for directory
+history. Change the Enter hint from run to insert. Never append a newline.
 Ctrl+Shift+K (Cmd+K on macOS) leaves Ctrl+K and Ctrl+R with the shell.
 
 ### Settings tab

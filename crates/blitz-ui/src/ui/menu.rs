@@ -25,7 +25,10 @@ use super::{
     switch::{self, Size as SwitchSize},
     theme::{self, Tween},
 };
-use crate::{Action, Blitz, Text, menu::Glyph};
+use crate::{
+    Action, Blitz, Text,
+    menu::{BarMode, Glyph},
+};
 
 const BAR_HEIGHT: f32 = 368.;
 const WIDTH: f32 = 196.;
@@ -44,11 +47,13 @@ const EDGE: f32 = 8.;
 pub struct MenuState {
     opened: Option<(Point<Pixels>, Instant)>,
     glow: Option<Tween>,
+    bar_height: Option<Tween>,
     sections: [Option<Tween>; 2],
     switch: Option<Tween>,
     choices: gpui::ScrollHandle,
     last_choice: Option<usize>,
     bar_query: Option<String>,
+    bar_mode: Option<BarMode>,
     mode: super::text_swap::TextSwap,
     placeholder: super::text_swap::TextSwap,
 }
@@ -79,9 +84,16 @@ fn disclosure(tween: &mut Tween, open: bool, now: Instant, reduced: bool) -> f32
     tween.value(now)
 }
 
+fn bar_height(tween: &mut Option<Tween>, target: f32, now: Instant, reduced: bool) -> f32 {
+    let tween = tween.get_or_insert(Tween::at(target));
+    tween.retarget(target, theme::GLOW, theme::EASE_MOVE, now, reduced);
+    tween.value(now)
+}
+
 pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Option<AnyElement> {
     let palette = app.palette();
     let reduced = app.ui.reduced.unwrap_or(false);
+    let can_cycle = app.can_cycle_bar();
     let Some(menu) = app.menu.as_ref() else {
         app.ui.menu = MenuState::default();
         return None;
@@ -89,6 +101,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     let now = Instant::now();
     let centered = menu.popover || menu.setting_choices() || menu.wide || menu.bar.is_some();
     let bar = menu.bar.is_some();
+    let bar_mode = menu.bar_mode();
     let history = menu.history();
     let viewport = window.viewport_size();
     let position = if bar {
@@ -98,16 +111,22 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     };
     let footer_height = if bar { 34. } else { 0. };
     let input_height = if bar { 42. } else { SEARCH_HEIGHT };
-    let mode = app.tr(if history {
-        Text::CommandsMode
-    } else {
-        Text::HistoryMode
+    let next_mode = bar_mode.map(BarMode::next).unwrap_or(BarMode::Commands);
+    let mode = app.tr(match next_mode {
+        BarMode::Commands => Text::CommandsMode,
+        BarMode::CommandHistory => Text::HistoryMode,
+        BarMode::DirectoryHistory => Text::DirectoryHistoryMode,
     });
-    let placeholder = if bar {
+    let placeholder = if let Some(current_mode) = bar_mode {
         let commands = app.tr(Text::SearchCommands);
         let history_prompt = app.tr(Text::SearchHistory);
-        let prompt = if history { &history_prompt } else { &commands };
-        let prefix = prompt_prefix(&commands, &history_prompt);
+        let directories_prompt = app.tr(Text::SearchDirectoryHistory);
+        let prompt = match current_mode {
+            BarMode::Commands => &commands,
+            BarMode::CommandHistory => &history_prompt,
+            BarMode::DirectoryHistory => &directories_prompt,
+        };
+        let prefix = prompt_prefix(&[&commands, &history_prompt, &directories_prompt]);
         let hidden = menu.query.as_ref().is_some_and(|q| !q.text.is_empty());
         let suffix = app.ui.menu.placeholder.render(
             prompt[prefix.len()..].to_owned().into(),
@@ -130,7 +149,6 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         Text::RunHint
     });
     let footer = bar.then(|| {
-        let switch = app.strip.active() != Some(crate::SETTINGS);
         div()
             .flex_none()
             .flex()
@@ -143,7 +161,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
             .border_color(palette.border())
             .text_size(px(11.))
             .text_color(palette.muted())
-            .child(div().when(switch, |d| {
+            .child(div().when(can_cycle, |d| {
                 d.child(
                     div()
                         .id("bar-mode")
@@ -156,7 +174,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                         .cursor_pointer()
                         .hover(|d| d.bg(palette.hover()))
                         .on_click(cx.listener(move |app, _, w, cx| {
-                            app.dispatch(Action::CommandBar(!history), w, cx);
+                            app.dispatch(Action::CommandBar(next_mode), w, cx);
                         }))
                         .child("Tab")
                         .child(
@@ -164,7 +182,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                                 .menu
                                 .mode
                                 .render(mode, now, reduced, window)
-                                .w(px(100.))
+                                .w(px(120.))
                                 .text_color(palette.fg()),
                         ),
                 )
@@ -174,7 +192,8 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
             })
     });
     let selected = menu.selected;
-    let history_font = history.then(|| app.fonts.terminal(&app.config.settings)[0].clone());
+    let history_font = (bar_mode == Some(BarMode::CommandHistory))
+        .then(|| app.fonts.terminal(&app.config.settings)[0].clone());
     let items = menu.items.clone();
     let max_width = if bar {
         480.
@@ -238,6 +257,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     if state.opened.map(|(p, _)| p) != Some(position) {
         state.opened = Some((position, now));
         state.glow = None;
+        state.bar_height = None;
         state.sections = [None, None];
         state.switch = None;
         state.choices = gpui::ScrollHandle::new();
@@ -246,8 +266,9 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     // A new filter selects the first result even if the pointer previously scrolled
     // away from it. Don't animate across rows that have just disappeared.
     let query = menu.query.as_ref().filter(|_| bar).map(|edit| &edit.text);
-    if state.bar_query.as_ref() != query {
+    if state.bar_query.as_ref() != query || state.bar_mode != bar_mode {
         state.bar_query = query.cloned();
+        state.bar_mode = bar_mode;
         state.choices.set_offset(Point::default());
         state.last_choice = None;
         state.glow = None;
@@ -295,9 +316,10 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     }
     let height = y.max(ROW) + search_height + 2. * PAD + 2.;
     let height = if bar {
-        height
+        let target = height
             .min(BAR_HEIGHT)
-            .min((f32::from(viewport.height) - 2. * EDGE).max(0.))
+            .min((f32::from(viewport.height) - 2. * EDGE).max(0.));
+        bar_height(&mut state.bar_height, target, now, reduced)
     } else if search.is_some() {
         height.min(320.)
     } else {
@@ -341,6 +363,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         || switching
         || state.sections.iter().flatten().any(|t| t.running(now))
         || state.glow.is_some_and(|g| g.running(now))
+        || state.bar_height.is_some_and(|h| h.running(now))
     {
         window.request_animation_frame();
     }
@@ -537,13 +560,14 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                 .scroll_to_item(rows[i].4 + usize::from(glow_visible));
         }
         state.last_choice = selected;
+        let list_height = ((viewport.height - px(2. * EDGE)).min(px(height))
+            - px(search_height + 2. * (PAD + 1.)))
+        .max(px(0.));
         list.id("setting-options")
             .overflow_y_scroll()
             .track_scroll(&state.choices)
-            .max_h(
-                (viewport.height - px(2. * EDGE)).min(px(height))
-                    - px(search_height + 2. * (PAD + 1.)),
-            )
+            .when(bar, |d| d.h(list_height))
+            .when(!bar, |d| d.max_h(list_height))
             .into_any_element()
     } else {
         list.into_any_element()
@@ -603,15 +627,24 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
 }
 
 // Keep complete shared words stationary. Translations may put the verb at the end.
-fn prompt_prefix<'a>(commands: &'a str, history: &str) -> &'a str {
-    let end = commands
-        .char_indices()
-        .zip(history.chars())
-        .take_while(|((_, a), b)| a == b)
-        .filter_map(|((i, ch), _)| ch.is_whitespace().then_some(i))
-        .last()
+fn prompt_prefix<'a>(prompts: &[&'a str]) -> &'a str {
+    let Some((&first, rest)) = prompts.split_first() else {
+        return "";
+    };
+    let end = rest
+        .iter()
+        .map(|other| {
+            first
+                .char_indices()
+                .zip(other.chars())
+                .take_while(|((_, a), b)| a == b)
+                .filter_map(|((i, ch), _)| ch.is_whitespace().then_some(i))
+                .last()
+                .unwrap_or(0)
+        })
+        .min()
         .unwrap_or(0);
-    &commands[..end]
+    &first[..end]
 }
 
 #[cfg(test)]
@@ -621,14 +654,22 @@ mod tests {
     #[test]
     fn prompts_share_words_but_never_partial_words() {
         assert_eq!(
-            prompt_prefix("Search commands", "Search command history"),
+            prompt_prefix(&[
+                "Search commands",
+                "Search command history",
+                "Search directory history",
+            ]),
             "Search"
         );
         assert_eq!(
-            prompt_prefix("Befehle suchen", "Befehlsverlauf durchsuchen"),
+            prompt_prefix(&[
+                "Befehle suchen",
+                "Befehlsverlauf durchsuchen",
+                "Ordnerverlauf durchsuchen",
+            ]),
             ""
         );
-        assert_eq!(prompt_prefix("探す コマンド", "探す 履歴"), "探す");
+        assert_eq!(prompt_prefix(&["探す コマンド", "探す 履歴"]), "探す");
     }
 
     #[test]
@@ -648,5 +689,18 @@ mod tests {
         assert_eq!(place_top(100., 200., 600.), (104., false));
         assert_eq!(place_top(500., 200., 600.), (296., true));
         assert_eq!(place_top(150., 500., 520.), (12., false));
+    }
+
+    #[test]
+    fn bar_height_animates_between_views_and_respects_reduced_motion() {
+        let start = Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut tween = None;
+        assert_eq!(bar_height(&mut tween, 368., start, false), 368.);
+        assert_eq!(bar_height(&mut tween, 160., at(10), false), 368.);
+        let mid = bar_height(&mut tween, 160., at(90), false);
+        assert!(mid < 368. && mid > 160.);
+        assert_eq!(bar_height(&mut tween, 160., at(300), false), 160.);
+        assert_eq!(bar_height(&mut tween, 368., at(310), true), 368.);
     }
 }

@@ -118,11 +118,14 @@ texts! {
     CommandBar => ("bar.title", "Command Bar"),
     SearchCommands => ("bar.commands", "Search commands"),
     SearchHistory => ("bar.search_history", "Search command history"),
+    SearchDirectoryHistory => ("bar.search_directories", "Search directory history"),
     HistoryMode => ("bar.history", "Command history"),
+    DirectoryHistoryMode => ("bar.directories", "Directory history"),
     CommandsMode => ("bar.actions", "Commands"),
     RunHint => ("bar.run", "Enter to run"),
     InsertHint => ("bar.insert", "Enter to insert"),
     EmptyHistory => ("bar.empty", "No saved commands found"),
+    EmptyDirectoryHistory => ("bar.empty_directories", "No visited directories yet"),
     LoadingHistory => ("bar.loading", "Loading history…"),
     UnavailableHistory => ("bar.unavailable", "History unavailable for this shell"),
     Search => ("general.search", "Search"),
@@ -219,6 +222,7 @@ texts! {
         "Could not elevate the session server: {error}",
     ),
 
+    GroupGeneral => ("settings.group_general", "General"),
     GroupAppearance => ("settings.group_appearance", "Appearance"),
     GroupTypography => ("settings.group_text", "Text"),
     GroupTerminal => ("settings.group_terminal", "Terminal"),
@@ -355,6 +359,14 @@ texts! {
     HistoryAbout => (
         "settings.history_about",
         "Keep encrypted terminal output until the next launch. Tabs and splits always reopen.",
+    ),
+    BarHistoryTitle => (
+        "settings.bar_history_title",
+        "History",
+    ),
+    BarHistoryAbout => (
+        "settings.bar_history_about",
+        "Search command and directory history in the Command Bar, and remember visited folders.",
     ),
     OpenTitle => ("settings.open_title", "Open command"),
     OpenAbout => (

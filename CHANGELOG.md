@@ -14,8 +14,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   window layouts and optionally recover encrypted terminal history.
 - Launch managed PowerShell and Nushell installations, use system shells and open elevated
   sessions. Start new tabs in the current directory when the shell reports it.
-- Find actions and recall shell commands from the Command Bar. Click addresses,
-  files and folders in terminal output to open them.
+- Find actions and recall shell commands or visited directories from the Command Bar.
+  Toggle command and directory history together under **Settings > General > History**
+  (`terminal.history`); when enabled, Tab cycles through commands, command history and
+  directory history. Click addresses, files and folders in terminal output to open them.
 - Optionally ask a local model or OpenRouter for a command or an explanation, at the
   cursor. Ask AI is off by default and never runs a command. It knows your system, shell and
   the folder the shell reports.

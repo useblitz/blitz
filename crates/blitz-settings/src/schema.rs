@@ -100,6 +100,8 @@ pub struct Terminal {
     pub program_background: bool,
     /// Keep each tab's output when the window closes, encrypted, to show it on the next start.
     pub restore_history: bool,
+    /// Search command and directory history in the Command Bar, and remember visited folders.
+    pub history: bool,
     /// Local diagnostic detail at process startup.
     pub log_level: &'static str,
 }
@@ -324,6 +326,13 @@ pub(crate) const SPECS: &[Spec] = &[
         about: "Bring back each tab's output and folder after Blitz restarts. The output is\n\
                 encrypted with a key in the system's credential store and deleted once shown.\n\
                 Tabs, names and splits come back either way.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "history",
+        about: "Search command and directory history in the Command Bar, and remember visited\n\
+                folders.",
         kind: Kind::Bool(true),
     },
     Spec {
@@ -707,6 +716,7 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
     };
     let open_command = matches!(get("terminal", "open_command"), Value::Bool(true));
     let restore_history = matches!(get("terminal", "restore_history"), Value::Bool(true));
+    let history = matches!(get("terminal", "history"), Value::Bool(true));
     let new_tab_on_last_close = matches!(get("ui", "new_tab_on_last_close"), Value::Bool(true));
     let vertical_tabs = matches!(get("ui", "vertical_tabs"), Value::Bool(true));
     let reduced_motion = matches!(get("ui", "reduced_motion"), Value::Bool(true));
@@ -727,6 +737,7 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             open_command,
             program_background: matches!(get("terminal", "program_background"), Value::Bool(true)),
             restore_history,
+            history,
             log_level: match get("terminal", "log_level") {
                 Value::Choice(v) => v,
                 _ => unreachable!("choice spec"),

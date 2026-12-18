@@ -1,13 +1,18 @@
 //! Read the launched shell's saved history only when requested. Never infer commands from
 //! terminal input or output. The shell decides which commands to save.
 use blitz_core::Launch;
+use gpui::Global;
 use std::{
     collections::HashSet,
     env,
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+
+const MAX_DIRECTORIES: usize = 500;
+const MAX_ENTRY_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Format {
@@ -102,7 +107,10 @@ fn entries(format: Format, bytes: &[u8], truncated: bool) -> Vec<String> {
             Format::Nu if line.contains(r"<\n>") => continue,
             _ => {}
         }
-        if line.len() <= 4096 && !line.trim().is_empty() && !line.contains(char::is_control) {
+        if line.len() <= MAX_ENTRY_BYTES
+            && !line.trim().is_empty()
+            && !line.contains(char::is_control)
+        {
             lines.push(line);
         }
     }
@@ -114,6 +122,162 @@ fn entries(format: Format, bytes: &[u8], truncated: bool) -> Vec<String> {
         .take(500)
         .map(String::from)
         .collect()
+}
+
+/// Recent working directories reported by shells, shared across windows.
+#[derive(Clone)]
+pub struct Directories {
+    inner: Arc<Mutex<DirectoryStore>>,
+}
+
+impl Global for Directories {}
+
+struct DirectoryStore {
+    entries: Vec<String>,
+    path: Option<PathBuf>,
+}
+
+impl Directories {
+    /// Loads saved directories from the application data folder, or starts empty.
+    pub fn load() -> Self {
+        let path = blitz_fetch::Store::data_dir().map(|dir| dir.join("directories.json"));
+        Self::from_path(path)
+    }
+
+    fn from_path(path: Option<PathBuf>) -> Self {
+        let entries = path
+            .as_deref()
+            .and_then(|file| fs::read(file).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+            .map(sanitize_directories)
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(DirectoryStore { entries, path })),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, DirectoryStore> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns visited directories, newest first.
+    pub fn list(&self) -> Vec<String> {
+        self.lock().entries.clone()
+    }
+
+    /// Records a visited directory at the front of the history.
+    /// Returns the file path and updated entries when a change should be saved.
+    pub fn record(&self, dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+        let entry = clean_directory(dir.to_str()?)?;
+        let mut store = self.lock();
+        if store
+            .entries
+            .first()
+            .is_some_and(|first| same_directory(first, &entry))
+        {
+            return None;
+        }
+        store.entries.retain(|old| !same_directory(old, &entry));
+        store.entries.insert(0, entry);
+        store.entries.truncate(MAX_DIRECTORIES);
+        store.path.clone().map(|path| (path, store.entries.clone()))
+    }
+
+    /// Persists directory history atomically to `path`.
+    pub fn save(path: &Path, entries: &[String]) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(entries).map_err(io::Error::other)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temp = path.with_extension("json.tmp");
+        fs::write(&temp, &json)?;
+        fs::rename(&temp, path).inspect_err(|_| {
+            let _ = fs::remove_file(&temp);
+        })
+    }
+}
+
+fn clean_directory(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ENTRY_BYTES || trimmed.contains(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn same_directory(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn sanitize_directories(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in raw {
+        let Some(entry) = clean_directory(&entry) else {
+            continue;
+        };
+        if !out.iter().any(|old: &String| same_directory(old, &entry)) {
+            out.push(entry);
+            if out.len() >= MAX_DIRECTORIES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Builds a shell-appropriate `cd` command without a trailing newline.
+pub fn cd_command(launch: &Launch, dir: &str) -> String {
+    let program = launch
+        .program
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match program.as_str() {
+        "cmd" => format!("cd /d \"{dir}\""),
+        "pwsh" | "powershell" => {
+            if is_simple_windows_path(dir) {
+                format!("cd {dir}")
+            } else {
+                format!("cd '{}'", dir.replace('\'', "''"))
+            }
+        }
+        "nu" => {
+            if is_simple_windows_path(dir) {
+                format!("cd {dir}")
+            } else if !dir.contains('\'') {
+                format!("cd '{dir}'")
+            } else {
+                let escaped = dir.replace('\\', r"\\").replace('"', r#"\""#);
+                format!("cd \"{escaped}\"")
+            }
+        }
+        _ => {
+            if is_simple_posix_path(dir) {
+                format!("cd {dir}")
+            } else {
+                format!("cd '{}'", dir.replace('\'', r"'\''"))
+            }
+        }
+    }
+}
+
+fn is_simple_windows_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | ':' | '.' | '_' | '-'))
+}
+
+fn is_simple_posix_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
 }
 
 #[cfg(test)]
@@ -162,5 +326,64 @@ mod tests {
             Some(PathBuf::from("private/history.txt"))
         );
         assert!(source(&Launch::new("cmd.exe")).is_none());
+    }
+
+    #[test]
+    fn directory_history_deduplicates_newest_first_and_persists() {
+        let dir = env::temp_dir().join(format!("blitz-dir-history-{}", std::process::id()));
+        let file = dir.join("directories.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let store = Directories::from_path(Some(file.clone()));
+        assert!(store.list().is_empty());
+
+        let (path, entries) = store.record(Path::new("/work/alpha")).expect("first");
+        Directories::save(&path, &entries).expect("save first");
+        let (path, entries) = store.record(Path::new("/work/beta")).expect("second");
+        Directories::save(&path, &entries).expect("save second");
+        // Recording the current top entry is a no-op.
+        assert!(store.record(Path::new("/work/beta")).is_none());
+        // Recording an earlier entry moves it to the top.
+        let (path, entries) = store.record(Path::new("/work/alpha")).expect("revisit");
+        Directories::save(&path, &entries).expect("save revisit");
+        // Control characters are rejected.
+        assert!(store.record(Path::new("/bad\x1b[A")).is_none());
+
+        let reloaded = Directories::from_path(Some(file));
+        assert_eq!(reloaded.list(), ["/work/alpha", "/work/beta"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cd_command_quotes_paths_per_shell() {
+        assert_eq!(
+            cd_command(&Launch::new("pwsh.exe"), r"D:\code\blitzterm"),
+            r"cd D:\code\blitzterm"
+        );
+        assert_eq!(
+            cd_command(&Launch::new("pwsh"), r"C:\Users\O'Neil\My Docs"),
+            r"cd 'C:\Users\O''Neil\My Docs'"
+        );
+        assert_eq!(
+            cd_command(&Launch::new("cmd.exe"), r"D:\My Docs"),
+            r#"cd /d "D:\My Docs""#
+        );
+        assert_eq!(
+            cd_command(&Launch::new("nu"), r"C:\My Docs"),
+            r"cd 'C:\My Docs'"
+        );
+        assert_eq!(
+            cd_command(&Launch::new("nu"), r"C:\O'Neil\Docs"),
+            r#"cd "C:\\O'Neil\\Docs""#
+        );
+        assert_eq!(
+            cd_command(&Launch::new("bash"), "/home/user/my project"),
+            "cd '/home/user/my project'"
+        );
+        assert_eq!(
+            cd_command(&Launch::new("zsh"), "/home/o'neil"),
+            r"cd '/home/o'\''neil'"
+        );
     }
 }

@@ -6,12 +6,41 @@ use blitz_core::panes::Side;
 use gpui::{AppContext, Task};
 use std::io;
 
+/// Which view the Command Bar is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarMode {
+    Commands,
+    CommandHistory,
+    DirectoryHistory,
+}
+
+impl BarMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Commands => Self::CommandHistory,
+            Self::CommandHistory => Self::DirectoryHistory,
+            Self::DirectoryHistory => Self::Commands,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Commands => Self::DirectoryHistory,
+            Self::CommandHistory => Self::Commands,
+            Self::DirectoryHistory => Self::CommandHistory,
+        }
+    }
+}
+
 pub(crate) enum Bar {
     Commands,
-    History {
+    CommandHistory {
         empty: Text,
         // Closing the bar drops the task, so late results can't populate a new picker.
         _load: Option<Task<()>>,
+    },
+    DirectoryHistory {
+        empty: Text,
     },
 }
 
@@ -83,17 +112,30 @@ pub(super) fn closeness(name: &str, query: &str) -> Option<(usize, usize)> {
 }
 
 impl Menu {
+    pub fn bar_mode(&self) -> Option<BarMode> {
+        match self.bar.as_ref()? {
+            Bar::Commands => Some(BarMode::Commands),
+            Bar::CommandHistory { .. } => Some(BarMode::CommandHistory),
+            Bar::DirectoryHistory { .. } => Some(BarMode::DirectoryHistory),
+        }
+    }
+
     pub fn history(&self) -> bool {
-        matches!(self.bar, Some(Bar::History { .. }))
+        matches!(
+            self.bar,
+            Some(Bar::CommandHistory { .. } | Bar::DirectoryHistory { .. })
+        )
     }
 
     pub fn empty_label(&self) -> Text {
-        if let Some(Bar::History { empty, .. }) = &self.bar
-            && self.options.is_empty()
-        {
-            return *empty;
+        match &self.bar {
+            Some(Bar::CommandHistory { empty, .. } | Bar::DirectoryHistory { empty })
+                if self.options.is_empty() =>
+            {
+                *empty
+            }
+            _ => Text::NoMatches,
         }
-        Text::NoMatches
     }
 
     pub(super) fn filter_bar(&mut self, query: &str) {
@@ -137,7 +179,7 @@ impl Menu {
     }
 
     fn set_history(&mut self, id: TabId, result: io::Result<Vec<String>>) {
-        let Some(Bar::History { empty, .. }) = &mut self.bar else {
+        let Some(Bar::CommandHistory { empty, .. }) = &mut self.bar else {
             return;
         };
         *empty = match result {
@@ -156,6 +198,19 @@ impl Menu {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Text::EmptyHistory,
             Err(_) => Text::UnavailableHistory,
         };
+        self.filter();
+    }
+
+    fn set_directory_history(&mut self, id: TabId, dirs: Vec<String>) {
+        self.options = dirs
+            .into_iter()
+            .enumerate()
+            .map(|(index, dir)| {
+                let mut row = Item::new(Command::RecallDirectory(id, index), dir, "");
+                row.keep_open = true;
+                row
+            })
+            .collect();
         self.filter();
     }
 }
@@ -254,9 +309,18 @@ impl Blitz {
         items
     }
 
-    pub fn open_bar(&mut self, history: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn can_cycle_bar(&self) -> bool {
+        self.config.settings.terminal.history && self.strip.active() != Some(SETTINGS)
+    }
+
+    pub fn open_bar(&mut self, mode: BarMode, w: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.strip.active() else {
             return;
+        };
+        let mode = if self.can_cycle_bar() {
+            mode
+        } else {
+            BarMode::Commands
         };
         self.commit_setting(cx);
         self.settings.focus = crate::settings::Target::Idle;
@@ -268,34 +332,53 @@ impl Blitz {
             .filter(|menu| menu.bar.is_some())
             .and_then(|menu| menu.query)
             .or_else(|| Some(TextEdit::new(String::new())));
-        if history && id != SETTINGS {
-            let launch = self
-                .active()
-                .filter(|tab| !tab.elevated && tab.session.is_some())
-                .map(|tab| tab.launch.clone());
-            let task = launch.map(|launch| {
-                cx.spawn(async move |view, cx| {
-                    let result = cx
-                        .background_spawn(async move { crate::history::read(&launch) })
-                        .await;
-                    let _ = view.update(cx, |app, cx| {
-                        if let Some(menu) = &mut app.menu {
-                            menu.set_history(id, result);
-                            cx.notify();
-                        }
+        match mode {
+            BarMode::CommandHistory => {
+                let launch = self
+                    .active()
+                    .filter(|tab| !tab.elevated && tab.session.is_some())
+                    .map(|tab| tab.launch.clone());
+                let task = launch.map(|launch| {
+                    cx.spawn(async move |view, cx| {
+                        let result = cx
+                            .background_spawn(async move { crate::history::read(&launch) })
+                            .await;
+                        let _ = view.update(cx, |app, cx| {
+                            if let Some(menu) = &mut app.menu {
+                                menu.set_history(id, result);
+                                cx.notify();
+                            }
+                        });
+                    })
+                });
+                let empty = if task.is_some() {
+                    Text::LoadingHistory
+                } else {
+                    Text::UnavailableHistory
+                };
+                menu.bar = Some(Bar::CommandHistory { empty, _load: task });
+            }
+            BarMode::DirectoryHistory => {
+                let eligible = self
+                    .active()
+                    .is_some_and(|tab| !tab.elevated && tab.session.is_some());
+                if eligible {
+                    let dirs = cx.global::<crate::history::Directories>().list();
+                    menu.bar = Some(Bar::DirectoryHistory {
+                        empty: Text::EmptyDirectoryHistory,
                     });
-                })
-            });
-            let empty = if task.is_some() {
-                Text::LoadingHistory
-            } else {
-                Text::UnavailableHistory
-            };
-            menu.bar = Some(Bar::History { empty, _load: task });
-        } else {
-            menu.options = self.commands(id, cx);
-            menu.bar = Some(Bar::Commands);
-            menu.filter();
+                    menu.set_directory_history(id, dirs);
+                } else {
+                    menu.bar = Some(Bar::DirectoryHistory {
+                        empty: Text::UnavailableHistory,
+                    });
+                }
+            }
+            BarMode::Commands => {
+                menu.options = self.commands(id, cx);
+                menu.bar = Some(Bar::Commands);
+                menu.filter();
+            }
         }
         self.menu = Some(menu);
         w.notify_text_input_changed(&self.focus);
@@ -370,7 +453,7 @@ mod tests {
     #[test]
     fn pending_history_respects_the_query_and_original_indices() {
         let mut menu = Menu::at(Default::default(), Vec::new());
-        menu.bar = Some(Bar::History {
+        menu.bar = Some(Bar::CommandHistory {
             empty: Text::LoadingHistory,
             _load: None,
         });
@@ -380,6 +463,36 @@ mod tests {
             Ok(vec!["pwd".into(), "cargo git".into(), "git".into()]),
         );
         assert_eq!(menu.command(0), Some(Command::Recall(TabId(3), 1)));
+        assert_eq!(menu.items.len(), 2);
+    }
+
+    #[test]
+    fn bar_mode_cycles_in_order() {
+        assert_eq!(BarMode::Commands.next(), BarMode::CommandHistory);
+        assert_eq!(BarMode::CommandHistory.next(), BarMode::DirectoryHistory);
+        assert_eq!(BarMode::DirectoryHistory.next(), BarMode::Commands);
+        assert_eq!(BarMode::Commands.prev(), BarMode::DirectoryHistory);
+        assert_eq!(BarMode::DirectoryHistory.prev(), BarMode::CommandHistory);
+        assert_eq!(BarMode::CommandHistory.prev(), BarMode::Commands);
+    }
+
+    #[test]
+    fn directory_history_filters_newest_first_and_keeps_original_indices() {
+        let mut menu = Menu::at(Default::default(), Vec::new());
+        menu.bar = Some(Bar::DirectoryHistory {
+            empty: Text::EmptyDirectoryHistory,
+        });
+        menu.query = Some(TextEdit::new("rust".into()));
+        menu.set_directory_history(
+            TabId(5),
+            vec![
+                r"D:\code\python".into(),
+                r"D:\code\rust\blitzterm".into(),
+                r"D:\rust".into(),
+            ],
+        );
+        assert_eq!(menu.command(0), Some(Command::RecallDirectory(TabId(5), 1)));
+        assert_eq!(menu.command(1), Some(Command::RecallDirectory(TabId(5), 2)));
         assert_eq!(menu.items.len(), 2);
     }
 }

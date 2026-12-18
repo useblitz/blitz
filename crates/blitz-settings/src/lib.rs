@@ -577,6 +577,14 @@ mod tests {
     }
 
     #[test]
+    fn history_defaults_on_and_accepts_false() {
+        assert!(Settings::default().terminal.history);
+        let disabled = parse("terminal.history = false").expect("parses");
+        assert!(disabled.problems.is_empty());
+        assert!(!disabled.settings.terminal.history);
+    }
+
+    #[test]
     fn open_command_defaults_on_and_accepts_false() {
         assert!(Settings::default().terminal.open_command);
         let disabled = parse("terminal.open_command = false").expect("parses");

@@ -272,7 +272,7 @@ enum Dock {
 enum Action {
     /// Opens Ask AI, asking a question right away if given.
     Ask(Option<String>),
-    CommandBar(bool),
+    CommandBar(menu::BarMode),
     SearchTabs,
     SearchOutput,
     ToggleGroupTabs(TabId),
@@ -1466,9 +1466,12 @@ impl Blitz {
         if let Some(session) = &tab.session {
             blitz_diagnostics::stage(session.id(), blitz_diagnostics::Stage::UiUpdated);
         }
-        let changed = tab.frame.title != frame.title
-            || tab.frame.cwd != frame.cwd
-            || tab.frame.error != frame.error;
+        let cwd_changed = tab.frame.cwd != frame.cwd;
+        let record_cwd = self.config.settings.terminal.history
+            && !tab.elevated
+            && cwd_changed.then(|| frame.cwd.clone()).flatten().is_some();
+        let changed =
+            tab.frame.title != frame.title || cwd_changed || tab.frame.error != frame.error;
         if visible || !tab.activity || changed {
             cx.notify();
         }
@@ -1488,10 +1491,24 @@ impl Blitz {
             (old, new) => old != new,
         };
         tab.frame = frame;
+        if record_cwd && let Some(cwd) = tab.frame.cwd.clone() {
+            self.record_directory(&cwd, cx);
+        }
         if moved && self.selection.as_ref().is_some_and(|(tab, _)| *tab == id) {
             self.selection = None;
         }
         ui::follow_drag(self, id);
+    }
+
+    fn record_directory(&self, cwd: &std::path::Path, cx: &mut Context<Self>) {
+        if let Some((path, entries)) = cx.global::<history::Directories>().record(cwd) {
+            cx.background_spawn(async move {
+                if let Err(err) = history::Directories::save(&path, &entries) {
+                    eprintln!("blitz: could not save {}: {err}", path.display());
+                }
+            })
+            .detach();
+        }
     }
 
     fn title(&self, id: TabId) -> String {
@@ -2340,11 +2357,11 @@ impl Blitz {
                     self.panes.drag(id, &path, at, area, ui::GAP, ui::MIN_PANE);
                 }
             }
-            Action::CommandBar(history) => {
+            Action::CommandBar(mode) => {
                 self.ai.dismiss();
                 self.finish_rename();
                 self.composition.clear();
-                self.open_bar(history, w, cx);
+                self.open_bar(mode, w, cx);
             }
             Action::Hover(i) => {
                 if let Some(menu) = &mut self.menu {
@@ -2664,6 +2681,7 @@ fn main() {
             // Updates download in the background and wait for the user to restart.
             cx.set_global(update::Updater::new());
             update::watch(cx);
+            cx.set_global(history::Directories::load());
             let language = i18n::Language::resolve(&catalog, &config.settings.ui.language);
             let client = session_client(&language);
             // Before the window opens, so the first frame already uses the chosen font.
