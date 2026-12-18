@@ -12,7 +12,7 @@ use crate::{
     selection::Copied,
     settings::{Field, Target},
 };
-use blitz_ai::{Answer, Endpoint, Error, Question};
+use blitz_ai::{Answer, Cancel, Endpoint, Error, Question};
 use blitz_core::{Key, Mods};
 use blitz_settings::AiMode;
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, SharedString, Task, Window};
@@ -84,12 +84,20 @@ pub(crate) struct Ask {
     /// The question the answer belongs to.
     asked: String,
     _insert: Option<Task<()>>,
+    /// Stops the request this panel started, when one is in flight.
+    cancel: Option<Cancel>,
 }
 
 impl Ask {
     fn set(&mut self, state: State) {
         self.state = state;
         self.changed = Instant::now();
+    }
+
+    fn cancel_request(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
     }
 
     /// Whether Enter takes the answer. Once the text changes, Enter asks again.
@@ -116,6 +124,7 @@ struct Models {
     source: String,
     names: Vec<String>,
     loading: Option<Task<()>>,
+    cancel: Option<Cancel>,
 }
 
 #[derive(Default)]
@@ -132,8 +141,10 @@ pub(crate) struct Ai {
 /// How long nobody types before the built-in model starts.
 const IDLE: Duration = Duration::from_secs(5);
 
-/// How often idleness and a preparing model are checked.
+/// How often an active preparation is checked and its progress redrawn.
 const IDLE_POLL: Duration = Duration::from_secs(1);
+/// How often idle state is checked when there is no model work to watch.
+const REST_POLL: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_millis(250);
 
 /// Why a question has no answer.
@@ -142,6 +153,7 @@ enum Failure {
     /// The built-in model could not be prepared, in the service's words.
     Builtin(String),
     NoBuiltin,
+    Cancelled,
 }
 
 impl Ai {
@@ -150,6 +162,7 @@ impl Ai {
         let Some(mut ask) = self.ask.take() else {
             return false;
         };
+        ask.cancel_request();
         if matches!(ask.state, State::Thinking(_)) {
             ask.state = State::Thinking(Task::ready(()));
         }
@@ -237,6 +250,7 @@ impl Blitz {
             notice: None,
             asked: String::new(),
             _insert: None,
+            cancel: None,
         };
         match self.selection().and_then(|s| s.text(&self.frame())) {
             Some(Copied::Visible(text)) => ask.output = Some(text),
@@ -258,6 +272,9 @@ impl Blitz {
                 }
             }
             None => {}
+        }
+        if let Some(mut old) = self.ai.ask.take() {
+            old.cancel_request();
         }
         self.ai.closing = None;
         self.ai.ask = Some(ask);
@@ -310,6 +327,7 @@ impl Blitz {
             (true, Some(_)) => explain,
             (true, None) => return,
         };
+        ask.cancel_request();
         // A new question while an answer shows refines that answer.
         let previous = match std::mem::replace(&mut ask.state, State::Idle) {
             State::Answered(answer, _) => Some((ask.asked.clone(), answer)),
@@ -328,6 +346,8 @@ impl Blitz {
             previous,
         };
         let opened = ask.opened;
+        let cancel = Cancel::new();
+        ask.cancel = Some(cancel.clone());
         let builtin = (settings.mode == AiMode::Builtin).then(|| cx.global::<Builtin>().clone());
         let task = cx.spawn(async move |view, cx| {
             // A question starts the built-in model at once, and waits while it gets ready.
@@ -336,6 +356,9 @@ impl Blitz {
                 Some(builtin) => {
                     builtin.start();
                     loop {
+                        if cancel.is_cancelled() {
+                            break Err(Failure::Cancelled);
+                        }
                         match builtin.phase() {
                             Phase::Ready => {
                                 if let Some(endpoint) = builtin.endpoint() {
@@ -352,24 +375,36 @@ impl Blitz {
             };
             let result = match own {
                 Err(failure) => Err(failure),
-                Ok(own) => cx
-                    .background_spawn(async move {
-                        match (settings.mode, own) {
-                            (AiMode::Builtin, Some(endpoint)) => {
-                                endpoint.ask(blitz_ai::FIRST_MODEL, &question)
-                            }
+                Ok(own) => {
+                    let request_cancel = cancel.clone();
+                    cx.background_spawn(async move {
+                        let result = match (settings.mode, own) {
+                            (AiMode::Builtin, Some(endpoint)) => endpoint.ask_cancellable(
+                                blitz_ai::FIRST_MODEL,
+                                &question,
+                                &request_cancel,
+                            ),
                             (AiMode::Off | AiMode::Builtin, _) => Err(Error::Unreachable),
                             (AiMode::Local, _) => Endpoint::local(&settings.local_url)
-                                .ask(&settings.local_model, &question),
+                                .ask_cancellable(&settings.local_model, &question, &request_cancel),
                             (AiMode::OpenRouter, _) => {
                                 let key = read_key().ok_or(Error::Unauthorized)?;
-                                Endpoint::openrouter(Some(key))
-                                    .ask(&settings.openrouter_model, &question)
+                                Endpoint::openrouter(Some(key)).ask_cancellable(
+                                    &settings.openrouter_model,
+                                    &question,
+                                    &request_cancel,
+                                )
                             }
+                        };
+                        if request_cancel.is_cancelled() {
+                            Err(Error::Cancelled)
+                        } else {
+                            result
                         }
                     })
                     .await
-                    .map_err(Failure::Ask),
+                    .map_err(Failure::Ask)
+                }
             };
             let _ = view.update(cx, |app, cx| {
                 let state = match result {
@@ -378,6 +413,7 @@ impl Blitz {
                         let insertion = insertion(line, &answer);
                         State::Answered(answer, insertion)
                     }
+                    Err(Failure::Cancelled | Failure::Ask(Error::Cancelled)) => return,
                     Err(Failure::Ask(error)) => State::Failed(app.ai_error(&error)),
                     Err(Failure::Builtin(error)) => {
                         let model = app.builtin_name().unwrap_or_default();
@@ -397,6 +433,7 @@ impl Blitz {
                         ask.query.move_to(0, false);
                         ask.query.move_to(ask.query.text.len(), true);
                     }
+                    ask.cancel = None;
                     ask.set(state);
                     cx.notify();
                 }
@@ -441,26 +478,41 @@ impl Blitz {
     pub fn watch_idle(&mut self, cx: &mut Context<Self>) {
         let opened = Instant::now();
         cx.spawn(async move |view, cx| {
+            let mut pause = IDLE_POLL;
             loop {
-                cx.background_executor().timer(IDLE_POLL).await;
+                cx.background_executor().timer(pause).await;
                 let checked = view.update(cx, |app, cx| {
                     let builtin = cx.global::<Builtin>();
                     let phase = builtin.phase();
                     if app.ai_mode() != AiMode::Builtin {
                         if phase != Phase::Idle {
                             builtin.stop();
+                            return IDLE_POLL;
                         }
-                    } else if matches!(phase, Phase::Downloading { .. } | Phase::Starting) {
-                        // The download indicator moves on, even with motion reduced.
-                        cx.notify();
-                    } else if phase == Phase::Idle
-                        && app.ai.last_input.unwrap_or(opened).elapsed() >= IDLE
-                    {
-                        builtin.start();
+                        return REST_POLL;
+                    }
+                    match phase {
+                        Phase::Downloading { .. } | Phase::Starting => {
+                            // The download indicator moves on, even with motion reduced.
+                            cx.notify();
+                            IDLE_POLL
+                        }
+                        Phase::Idle => {
+                            let elapsed = app.ai.last_input.unwrap_or(opened).elapsed();
+                            if elapsed >= IDLE {
+                                builtin.start();
+                                IDLE_POLL
+                            } else {
+                                IDLE - elapsed
+                            }
+                        }
+                        Phase::Ready => IDLE_POLL,
+                        Phase::Failed(_) => REST_POLL,
                     }
                 });
-                if checked.is_err() {
-                    return;
+                match checked {
+                    Ok(wait) => pause = wait,
+                    Err(_) => return,
                 }
             }
         })
@@ -496,6 +548,7 @@ impl Blitz {
                 .format(Text::AiServerSaid, &[("message", message)])
                 .into(),
             Error::Unreadable => self.tr(Text::AiUnreadable),
+            Error::Cancelled => error.to_string().into(),
         }
     }
 
@@ -699,15 +752,24 @@ impl Blitz {
             self.menu = Some(self.choices(field, anchor));
             return;
         }
+        if let Some(cancel) = self.ai.models.cancel.take() {
+            cancel.cancel();
+        }
+        self.ai.models.loading = None;
         let endpoint = match self.ai_mode() {
             AiMode::OpenRouter => Endpoint::openrouter(None),
             _ => Endpoint::local(&self.config.settings.ai.local_url),
         };
+        let cancel = Cancel::new();
+        self.ai.models.cancel = Some(cancel.clone());
         self.settings.error = None;
         let task = cx.spawn(async move |view, cx| {
-            let result = cx.background_spawn(async move { endpoint.models() }).await;
+            let result = cx
+                .background_spawn(async move { endpoint.models_cancellable(&cancel) })
+                .await;
             let _ = view.update(cx, |app, cx| {
                 app.ai.models.loading = None;
+                app.ai.models.cancel = None;
                 // The answer may come after the user moved on.
                 let waiting = app.strip.active() == Some(crate::SETTINGS)
                     && app.settings.focus == Target::Control(field)
@@ -722,6 +784,7 @@ impl Blitz {
                             app.menu = Some(app.choices(field, anchor));
                         }
                     }
+                    Err(Error::Cancelled) => {}
                     result => {
                         let error = result.err().unwrap_or(Error::NoModel);
                         app.settings.error = Some(app.ai_error(&error).to_string());
@@ -768,6 +831,32 @@ mod tests {
         assert_eq!(insertion(None, &full), None);
         assert_eq!(insertion(Some(""), &answer("cd /\nls")), None);
         assert_eq!(insertion(Some(""), &answer("")), None);
+    }
+
+    #[test]
+    fn dismissing_a_question_cancels_its_request() {
+        let cancel = Cancel::new();
+        let now = Instant::now();
+        let mut ai = Ai {
+            ask: Some(Ask {
+                id: TabId(1),
+                query: TextEdit::new("ask".into()),
+                state: State::Idle,
+                anchor: gpui::Bounds::default(),
+                output: None,
+                line: None,
+                opened: now,
+                changed: now,
+                notice: None,
+                asked: String::new(),
+                _insert: None,
+                cancel: Some(cancel.clone()),
+            }),
+            ..Ai::default()
+        };
+        assert!(ai.dismiss());
+        assert!(cancel.is_cancelled());
+        assert!(ai.closing.as_ref().is_some_and(|ask| ask.cancel.is_none()));
     }
 
     #[test]
