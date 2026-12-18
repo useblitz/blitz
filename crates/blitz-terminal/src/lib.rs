@@ -9,17 +9,23 @@ use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use ghostty_vt::key::{self as vt, Action, Encoder, Event as KeyEvent};
 use ghostty_vt::terminal::{Event, ScrollViewport};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 
 /// The most history one session exports, newest lines first. Scrollback holds about this much
 /// text, and the escape sequences for styles add to it.
 pub const HISTORY_LIMIT: usize = 8 << 20;
 
+/// Output chunks buffered before the reader waits for the worker.
+const OUTPUT_QUEUE_LIMIT: usize = 256;
+
+/// Control messages buffered separately, so PTY output never occupies their capacity.
+const CONTROL_QUEUE_LIMIT: usize = 256;
+
 enum Message {
-    Output(Vec<u8>),
     Input(Vec<u8>),
     Key(Key, Mods),
     Find(String, i8),
@@ -30,6 +36,142 @@ enum Message {
     Stop,
     #[cfg(windows)]
     Exited(Option<u32>),
+}
+
+enum QueueItem {
+    Output(Vec<u8>),
+    End,
+    Control(Message),
+}
+
+struct QueueState {
+    items: VecDeque<QueueItem>,
+    output: usize,
+    control: usize,
+    closed: bool,
+}
+
+/// A bounded FIFO shared by PTY output and session control. Output and control have separate
+/// capacity budgets, so a busy program cannot fill the queue with output and reject input while
+/// arrival order stays intact. Waiters only block until space or closure, never on each other.
+struct SessionQueue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+impl SessionQueue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(QueueState {
+                items: VecDeque::new(),
+                output: 0,
+                control: 0,
+                closed: false,
+            }),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn pop(state: &mut QueueState) -> Option<QueueItem> {
+        let item = state.items.pop_front()?;
+        match &item {
+            QueueItem::Output(_) | QueueItem::End => state.output -= 1,
+            QueueItem::Control(_) => state.control -= 1,
+        }
+        Some(item)
+    }
+
+    fn send_control(&self, message: Message) -> bool {
+        let mut state = self.lock();
+        if state.closed || state.control >= CONTROL_QUEUE_LIMIT {
+            return false;
+        }
+        state.control += 1;
+        state.items.push_back(QueueItem::Control(message));
+        self.ready.notify_one();
+        true
+    }
+
+    fn send_control_blocking(&self, message: Message) -> bool {
+        let mut state = self.lock();
+        while !state.closed && state.control >= CONTROL_QUEUE_LIMIT {
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if state.closed {
+            return false;
+        }
+        state.control += 1;
+        state.items.push_back(QueueItem::Control(message));
+        self.ready.notify_one();
+        true
+    }
+
+    fn send_output(&self, bytes: Vec<u8>) -> bool {
+        self.send_reader(QueueItem::Output(bytes))
+    }
+
+    fn send_end(&self) -> bool {
+        self.send_reader(QueueItem::End)
+    }
+
+    fn send_reader(&self, item: QueueItem) -> bool {
+        let mut state = self.lock();
+        while !state.closed && state.output >= OUTPUT_QUEUE_LIMIT {
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if state.closed {
+            return false;
+        }
+        state.output += 1;
+        state.items.push_back(item);
+        self.ready.notify_one();
+        true
+    }
+
+    fn try_recv(&self) -> Option<QueueItem> {
+        let mut state = self.lock();
+        let item = Self::pop(&mut state)?;
+        self.ready.notify_all();
+        Some(item)
+    }
+
+    fn recv(&self) -> Option<QueueItem> {
+        let mut state = self.lock();
+        loop {
+            if state.closed {
+                return None;
+            }
+            if let Some(item) = Self::pop(&mut state) {
+                self.ready.notify_all();
+                return Some(item);
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        state.items.clear();
+        state.output = 0;
+        state.control = 0;
+        self.ready.notify_all();
+    }
 }
 
 /// A session's history and location, captured so a later session can continue from it.
@@ -43,7 +185,7 @@ pub struct Export {
 
 /// Dropping the owner stops the worker and reaps its child.
 pub struct Session {
-    tx: Sender<Message>,
+    queue: Arc<SessionQueue>,
 }
 
 /// A nonblocking handle and a coalescing receiver for the latest display frame.
@@ -67,12 +209,13 @@ impl Session {
         rows: u16,
         history: Option<String>,
     ) -> (Self, Receiver<Arc<Frame>>) {
-        let (tx, rx) = async_channel::bounded(256);
         let (frames, updates) = async_channel::bounded(1);
-        let worker_tx = tx.clone();
+        let queue = SessionQueue::new();
+        let worker_queue = queue.clone();
         thread::spawn(move || {
             let size = dimensions(cols, rows);
-            if let Err(err) = run(id, &launch, size, history, worker_tx, rx, &frames) {
+            if let Err(err) = run(id, &launch, size, history, worker_queue.clone(), &frames) {
+                worker_queue.close();
                 let reason = match err
                     .downcast_ref::<std::io::Error>()
                     .map(std::io::Error::kind)
@@ -88,32 +231,32 @@ impl Session {
                 }));
             }
         });
-        (Self { tx }, updates)
+        (Self { queue }, updates)
     }
 
     /// Enqueue input. False means the session ended or its queue is saturated.
     pub fn input(&self, bytes: Vec<u8>) -> bool {
-        self.tx.try_send(Message::Input(bytes)).is_ok()
+        self.queue.send_control(Message::Input(bytes))
     }
 
     /// Encode a special key against the modes currently set by the running program.
     pub fn key(&self, key: Key, mods: Mods) -> bool {
-        self.tx.try_send(Message::Key(key, mods)).is_ok()
+        self.queue.send_control(Message::Key(key, mods))
     }
 
     /// Request a new grid size.
     pub fn resize(&self, cols: u16, rows: u16) -> bool {
-        self.tx.try_send(Message::Resize(cols, rows)).is_ok()
+        self.queue.send_control(Message::Resize(cols, rows))
     }
 
     /// Update the output search or move between results.
     pub fn find(&self, pattern: String, step: i8) {
-        let _ = self.tx.try_send(Message::Find(pattern, step));
+        let _ = self.queue.send_control(Message::Find(pattern, step));
     }
     /// Scroll by a signed number of lines, positive toward older output. With the pointer's
     /// column and row, a program that handles the wheel gets it instead of the history.
     pub fn scroll(&self, lines: i32, at: Option<(u16, u16)>) {
-        let _ = self.tx.try_send(Message::Scroll(lines, at));
+        let _ = self.queue.send_control(Message::Scroll(lines, at));
     }
 
     /// Capture history for a restore. A full-screen program is switched back to the normal
@@ -121,7 +264,7 @@ impl Session {
     /// without a value if the session has already ended.
     pub fn export(&self) -> Receiver<Export> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.tx.try_send(Message::Export(tx));
+        let _ = self.queue.send_control(Message::Export(tx));
         rx
     }
 
@@ -129,7 +272,7 @@ impl Session {
     /// history. The receiver closes without a value if the session has ended.
     pub fn text(&self, start: Cell, end: Cell) -> Receiver<String> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.tx.try_send(Message::Text(start, end, tx));
+        let _ = self.queue.send_control(Message::Text(start, end, tx));
         rx
     }
 }
@@ -194,7 +337,7 @@ fn hostname() -> Option<String> {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.tx.close();
+        self.queue.close();
     }
 }
 
@@ -246,13 +389,52 @@ fn dimensions(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+/// Bound pending bytes instead of the number of keystrokes. A single wake covers all
+/// writes accumulated while the PTY is busy. Never hold the buffer lock during PTY I/O.
+struct PtyWriter {
+    pending: Arc<Mutex<Vec<u8>>>,
+    wake: Sender<()>,
+}
+
+impl PtyWriter {
+    fn new() -> (Self, Receiver<()>) {
+        let (wake, ready) = async_channel::bounded(1);
+        (
+            Self {
+                pending: Arc::default(),
+                wake,
+            },
+            ready,
+        )
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>) -> bool {
+        const LIMIT: usize = 8 << 20;
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.wake.is_closed() || bytes.len() > LIMIT.saturating_sub(pending.len()) {
+            return false;
+        }
+        if pending.is_empty() {
+            *pending = bytes;
+        } else {
+            pending.extend_from_slice(&bytes);
+        }
+        !matches!(
+            self.wake.try_send(()),
+            Err(async_channel::TrySendError::Closed(_))
+        )
+    }
+}
+
 fn run(
     id: blitz_core::SessionId,
     launch: &Launch,
     mut size: PtySize,
     history: Option<String>,
-    tx: Sender<Message>,
-    rx: Receiver<Message>,
+    queue: Arc<SessionQueue>,
     frames: &Sender<Arc<Frame>>,
 ) -> Result<()> {
     let mut screen = screen::Screen::new(size.cols, size.rows)?;
@@ -289,15 +471,15 @@ fn run(
     #[cfg(windows)]
     let mut child = {
         let killer = child.clone_killer();
-        let events = tx.clone();
+        let events = queue.clone();
         thread::spawn(move || {
             let code = child.wait().ok().map(|status| status.exit_code());
-            let _ = events.send_blocking(Message::Exited(code));
+            let _ = events.send_control_blocking(Message::Exited(code));
         });
         killer
     };
     let mut exit_code = None;
-    let output = tx.clone();
+    let output = queue.clone();
     thread::spawn(move || {
         let mut buf = [0; 16384];
         loop {
@@ -313,43 +495,63 @@ fn run(
                 }
             };
             diag::stage(id, Stage::PtyRead);
-            if output
-                .send_blocking(Message::Output(buf[..n].to_vec()))
-                .is_err()
-            {
+            if !output.send_output(buf[..n].to_vec()) {
                 break;
             }
         }
-        let _ = output.send_blocking(Message::Stop);
+        let _ = output.send_end();
     });
     // The writer must never block the parser. ConPTY can request a response before the prompt.
-    let (writer, input) = async_channel::bounded::<Vec<u8>>(256);
-    thread::spawn(move || {
-        while let Ok(bytes) = input.recv_blocking() {
-            if write.write_all(&bytes).and_then(|_| write.flush()).is_ok() {
-                diag::stage(id, Stage::PtyWritten);
-            } else {
-                diag::session(id, Log::PtyWriteFailed);
-                let _ = tx.send_blocking(Message::Stop);
-                break;
+    let (writer, input) = PtyWriter::new();
+    {
+        let pending = writer.pending.clone();
+        let queue = queue.clone();
+        thread::spawn(move || {
+            while input.recv_blocking().is_ok() {
+                let bytes = std::mem::take(
+                    &mut *pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                if bytes.is_empty() {
+                    continue;
+                }
+                if write.write_all(&bytes).and_then(|_| write.flush()).is_ok() {
+                    diag::stage(id, Stage::PtyWritten);
+                } else {
+                    diag::session(id, Log::PtyWriteFailed);
+                    let _ = queue.send_control_blocking(Message::Stop);
+                    break;
+                }
             }
-        }
-    });
+        });
+    }
     let outcome = (|| -> Result<()> {
-        while let Ok(first) = rx.recv_blocking() {
-            if rx.is_closed() {
+        loop {
+            let Some(first) = queue.recv() else {
                 break;
-            }
+            };
             let mut stop = false;
-            for msg in
-                std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()).take(31))
+            let mut work = false;
+            for item in
+                std::iter::once(first).chain(std::iter::from_fn(|| queue.try_recv()).take(31))
             {
-                match msg {
-                    Message::Output(mut data) => {
+                let mut stop_item = false;
+                match item {
+                    QueueItem::Output(mut data) => {
                         diag::stage(id, Stage::OutputDequeued);
                         screen.output(&mut data);
+                        work = true;
                     }
-                    Message::Key(key, mods) => {
+                    QueueItem::End => {
+                        // EOF means every slave handle closed, so the shell is done.
+                        #[cfg(not(windows))]
+                        {
+                            exit_code = child.wait().ok().map(|status| status.exit_code());
+                        }
+                        stop_item = true;
+                    }
+                    QueueItem::Control(Message::Key(key, mods)) => {
                         let mut bytes = Vec::new();
                         event
                             .set_action(Action::Press)
@@ -359,79 +561,89 @@ fn run(
                             .set_options_from_terminal(&screen.term)
                             .encode_to_vec(&event, &mut bytes)?;
                         screen.term.scroll_viewport(ScrollViewport::Bottom);
-                        writer
-                            .try_send(bytes)
-                            .context("Shell key queue unavailable")?;
+                        if !writer.enqueue(bytes) {
+                            diag::session(id, Log::InputRejected);
+                        }
+                        work = true;
                     }
-                    Message::Input(bytes) => {
+                    QueueItem::Control(Message::Input(bytes)) => {
                         screen.term.scroll_viewport(ScrollViewport::Bottom);
-                        writer
-                            .try_send(bytes)
-                            .context("Shell input queue unavailable")?;
+                        if !writer.enqueue(bytes) {
+                            diag::session(id, Log::InputRejected);
+                        }
+                        work = true;
                     }
-                    Message::Export(reply) => {
+                    QueueItem::Control(Message::Export(reply)) => {
                         let export = screen.export(HISTORY_LIMIT)?;
                         let cwd = export.pwd.and_then(|url| local_path(&url, host.as_deref()));
                         let _ = reply.try_send(Export {
                             history: export.history,
                             cwd,
                         });
+                        work = true;
                     }
-                    Message::Text(start, end, reply) => {
+                    QueueItem::Control(Message::Text(start, end, reply)) => {
                         let _ = reply.try_send(screen.text(start, end).unwrap_or_default());
                     }
-                    Message::Find(pattern, step) => screen.find(pattern, step)?,
-                    Message::Scroll(lines, at) => {
+                    QueueItem::Control(Message::Find(pattern, step)) => {
+                        screen.find(pattern, step)?;
+                        work = true;
+                    }
+                    QueueItem::Control(Message::Scroll(lines, at)) => {
                         let bytes = match at {
                             Some(at) => screen.wheel(lines, at)?,
                             None => None,
                         };
                         match bytes {
                             // A program too busy to read can miss a wheel step.
-                            Some(bytes) => drop(writer.try_send(bytes)),
+                            Some(bytes) => drop(writer.enqueue(bytes)),
                             None => screen
                                 .term
                                 .scroll_viewport(ScrollViewport::Delta(-(lines as isize))),
                         }
+                        work = true;
                     }
-                    Message::Resize(cols, rows) => {
+                    QueueItem::Control(Message::Resize(cols, rows)) => {
                         let next = dimensions(cols, rows);
                         if (next.cols, next.rows) != (size.cols, size.rows) {
+                            screen.invalidate_search();
                             screen.term.resize(next.cols, next.rows, 8, 17)?;
                             if let Some(pty) = master.as_ref() {
                                 pty.resize(next)?;
                             }
                             size = next;
+                            work = true;
                         }
                     }
                     #[cfg(windows)]
-                    Message::Exited(code) => {
+                    QueueItem::Control(Message::Exited(code)) => {
                         exit_code = code;
                         let console = master.take();
                         thread::spawn(move || drop(console));
                     }
-                    Message::Stop => {
+                    QueueItem::Control(Message::Stop) => {
                         // EOF means every slave handle closed, so the shell is done.
                         #[cfg(not(windows))]
                         {
                             exit_code = child.wait().ok().map(|status| status.exit_code());
                         }
-                        stop = true;
-                        break;
+                        stop_item = true;
                     }
+                }
+                if stop_item {
+                    stop = true;
+                    break;
                 }
                 for event in screen.term.events() {
                     if let Event::PtyWrite(bytes) = event {
-                        writer
-                            .try_send(bytes)
-                            .context("Shell reply queue unavailable")?;
+                        let _ = writer.enqueue(bytes);
                     }
                 }
             }
-            let mut frame = screen.snapshot()?;
-            frame.shell_pid = shell_pid;
-            frame.cwd = screen.cwd(host.as_deref())?;
             if stop {
+                let mut frame = screen.snapshot()?;
+                frame.shell_pid = shell_pid;
+                frame.cwd = screen.cwd(host.as_deref())?;
                 diag::session(
                     id,
                     if exit_code.is_some_and(|c| c != 0) {
@@ -447,15 +659,22 @@ fn run(
                 frame.exit_code = exit_code;
                 frame.ended = true;
                 frame.cursor = None;
-            }
-            diag::stage(id, Stage::FrameProduced);
-            if frames.force_send(Arc::new(frame)).is_err() || stop {
+                diag::stage(id, Stage::FrameProduced);
+                let _ = frames.force_send(Arc::new(frame));
                 break;
+            }
+            if work && let Some(mut frame) = screen.snapshot_if_changed()? {
+                frame.shell_pid = shell_pid;
+                frame.cwd = screen.cwd(host.as_deref())?;
+                diag::stage(id, Stage::FrameProduced);
+                if frames.force_send(Arc::new(frame)).is_err() {
+                    break;
+                }
             }
         }
         Ok(())
     })();
-    rx.close();
+    queue.close();
     drop(writer);
     if master.take().is_some() {
         let _ = child.kill();
@@ -469,6 +688,65 @@ fn run(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn output_backlog_does_not_fill_control_capacity() {
+        let queue = SessionQueue::new();
+        for _ in 0..OUTPUT_QUEUE_LIMIT {
+            assert!(queue.send_output(vec![1]));
+        }
+        assert!(queue.send_control(Message::Input(vec![2])));
+        for _ in 0..OUTPUT_QUEUE_LIMIT {
+            assert!(matches!(queue.try_recv(), Some(QueueItem::Output(_))));
+        }
+        assert!(matches!(
+            queue.try_recv(),
+            Some(QueueItem::Control(Message::Input(_)))
+        ));
+        assert!(queue.try_recv().is_none());
+        queue.close();
+    }
+
+    #[test]
+    fn control_backlog_does_not_fill_output_capacity() {
+        let queue = SessionQueue::new();
+        for _ in 0..CONTROL_QUEUE_LIMIT {
+            assert!(queue.send_control(Message::Input(Vec::new())));
+        }
+        assert!(!queue.send_control(Message::Input(Vec::new())));
+        assert!(queue.send_output(vec![1]));
+        queue.close();
+    }
+
+    #[test]
+    fn closing_the_queue_wakes_a_blocked_reader() {
+        let queue = SessionQueue::new();
+        for _ in 0..OUTPUT_QUEUE_LIMIT {
+            assert!(queue.send_output(vec![0]));
+        }
+        let sender = queue.clone();
+        let (done, result) = std::sync::mpsc::sync_channel(1);
+        let handle = thread::spawn(move || {
+            let _ = done.send(sender.send_output(vec![0]));
+        });
+        thread::sleep(Duration::from_millis(20));
+        queue.close();
+        assert_eq!(result.recv_timeout(Duration::from_secs(2)), Ok(false));
+        handle.join().expect("reader thread exits");
+    }
+
+    #[test]
+    fn a_busy_writer_batches_keystrokes_in_order_and_bounds_bytes() {
+        let (writer, input) = PtyWriter::new();
+        for i in 0..1024 {
+            assert!(writer.enqueue(vec![i as u8]));
+        }
+        assert!(!writer.enqueue(vec![0; 8 << 20]));
+        assert_eq!(input.try_recv(), Ok(()));
+        assert!(input.is_empty());
+        let bytes = writer.pending.lock().expect("pending input");
+        assert!(bytes.iter().copied().eq((0..1024).map(|i| i as u8)));
+    }
 
     #[test]
     fn observes_normal_shell_exit() {

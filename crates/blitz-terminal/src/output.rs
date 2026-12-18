@@ -45,8 +45,39 @@ impl Filter {
     /// Rewrites matching prompt markers in `bytes`. Sequences may span chunks because the
     /// parser state is kept between calls.
     pub fn apply(&mut self, bytes: &mut [u8]) {
-        for byte in bytes {
-            self.byte(byte);
+        let mut at = 0;
+        while at < bytes.len() {
+            match self.state {
+                // Plain text and OSC payloads only care about a few delimiter bytes. Skip them
+                // in slices instead of running the full state match on every byte.
+                State::Ground => {
+                    let Some(offset) = bytes[at..].iter().position(|&byte| byte == ESC) else {
+                        return;
+                    };
+                    at += offset;
+                    self.state = State::Escape;
+                    at += 1;
+                }
+                State::Osc => {
+                    let Some(offset) = bytes[at..]
+                        .iter()
+                        .position(|&byte| byte == BEL || byte == ESC)
+                    else {
+                        return;
+                    };
+                    at += offset;
+                    self.state = if bytes[at] == BEL {
+                        State::Ground
+                    } else {
+                        State::OscEscape
+                    };
+                    at += 1;
+                }
+                _ => {
+                    self.byte(&mut bytes[at]);
+                    at += 1;
+                }
+            }
         }
     }
 
