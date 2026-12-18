@@ -438,3 +438,112 @@ fn server_diagnostics_trace_progress_without_shell_content() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn client_event_backlog_is_bounded_without_blocking_input() -> io::Result<()> {
+    let dir = scratch("client-backlog");
+    let endpoint = Endpoint::new(&dir);
+    let (bound, listening) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let server_endpoint = endpoint.clone();
+    let server = thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async move {
+            let mut listener = server_endpoint.bind()?;
+            let _ = bound.send(());
+            let (mut stream, _) = listener.accept().await?;
+            let hello = protocol::read::<_, Request>(&mut stream).await?;
+            assert!(matches!(hello, Request::Hello { .. }));
+            protocol::write(&mut stream, &Reply::Welcome { version: VERSION }).await?;
+            assert!(matches!(
+                protocol::read::<_, Request>(&mut stream).await?,
+                Request::List
+            ));
+            protocol::write(&mut stream, &Reply::Sessions(Vec::new())).await?;
+            let _ = wait.recv();
+            drop(stream);
+            io::Result::Ok(())
+        })
+    });
+
+    listening.recv().expect("the fake server binds");
+    let (client, ready) = Client::start(ClientOptions::new(endpoint.clone(), None));
+    let sessions = ready
+        .recv_blocking()
+        .expect("the client reports readiness")
+        .expect("the fake server answers");
+    assert!(sessions.is_empty());
+    let (session, _frames) = client.spawn(Launch::new("ignored"), 80, 24);
+    let payload = vec![b'x'; 64 << 10];
+    let started = Instant::now();
+    let mut accepted = 0;
+    let mut rejected = false;
+    for _ in 0..2048 {
+        if session.input(payload.clone()) {
+            accepted += 1;
+        } else {
+            rejected = true;
+            break;
+        }
+    }
+    assert!(rejected, "the client must bound its event backlog");
+    assert!(accepted > 0);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "input must return without waiting on the server"
+    );
+    let _ = release.send(());
+    drop(session);
+    drop(client);
+    let result = server.join().expect("the fake server thread");
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+#[test]
+fn queued_exports_and_texts_do_not_hold_up_input() {
+    let dir = scratch("server-slow-replies");
+    let endpoint = Endpoint::new(&dir);
+    let server = serve(&endpoint);
+    let (client, _) = connect(&endpoint);
+    #[cfg(windows)]
+    let (program, command, second) = ("cmd.exe", "echo BLITZ_%TERM_PROGRAM%", "echo BLITZ_SECOND");
+    #[cfg(not(windows))]
+    let (program, command, second) = ("/bin/sh", "echo BLITZ_$TERM_PROGRAM", "echo BLITZ_SECOND");
+    let (session, frames) = client.spawn(Launch::new(program), 80, 24);
+    assert!(session.input(command.as_bytes().to_vec()));
+    assert!(session.key(Key::Enter, Mods::default()));
+    let frame = wait_for(&frames, |frame| frame.text().contains("BLITZ_Blitz"));
+    let rows = frame.view.expect("a shell has a history").total;
+    let end = Cell::new(79, rows - 1);
+
+    let exports: Vec<_> = (0..16).map(|_| session.export()).collect();
+    let texts: Vec<_> = (0..16)
+        .map(|_| session.text(Cell::default(), end))
+        .collect();
+    assert!(session.input(second.as_bytes().to_vec()));
+    assert!(session.key(Key::Enter, Mods::default()));
+    wait_for(&frames, |frame| frame.text().contains("BLITZ_SECOND"));
+    for export in exports {
+        let history = export
+            .recv_blocking()
+            .expect("every queued export is answered");
+        assert!(history.text.contains("BLITZ_Blitz"));
+    }
+    for text in texts {
+        let text = text.recv_blocking().expect("every queued text is answered");
+        assert!(text.contains("BLITZ_Blitz"));
+    }
+
+    session.close();
+    assert!(client.flush(Duration::from_secs(5)));
+    drop(client);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server.is_finished() {
+        assert!(Instant::now() < deadline, "the server did not exit");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

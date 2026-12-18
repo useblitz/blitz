@@ -27,6 +27,9 @@ use tokio::{
 /// How long a client keeps trying to reach a server, including starting one, by default.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The most requests and replies the frontend can queue before calls report backpressure.
+const EVENT_CAPACITY: usize = 256;
+
 /// How a client finds its server.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -68,7 +71,7 @@ pub struct History {
 enum Event {
     Request(Request),
     Watch(SessionId, Sender<Arc<Frame>>),
-    Forget(SessionId),
+    Finish(SessionId, bool),
     Export(SessionId, Sender<History>),
     Text(SessionId, (Cell, Cell), Sender<String>),
     Flush(std::sync::mpsc::Sender<()>),
@@ -79,7 +82,7 @@ enum Event {
 /// A connection to the session server, shared by every session it opened.
 #[derive(Clone)]
 pub struct Client {
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::Sender<Event>,
 }
 
 impl Client {
@@ -99,16 +102,12 @@ impl Client {
 
     fn launch<F, Fut>(body: F) -> (Self, Ready)
     where
-        F: FnOnce(
-                mpsc::UnboundedReceiver<Event>,
-                mpsc::WeakUnboundedSender<Event>,
-                ReadySender,
-            ) -> Fut
+        F: FnOnce(mpsc::Receiver<Event>, mpsc::WeakSender<Event>, ReadySender) -> Fut
             + Send
             + 'static,
         Fut: Future<Output = ()>,
     {
-        let (events, receiver) = mpsc::unbounded_channel();
+        let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
         let weak = events.downgrade();
         let (ready_tx, ready) = async_channel::bounded(1);
         thread::Builder::new()
@@ -143,40 +142,63 @@ impl Client {
     ) -> (Session, Frames) {
         let id = SessionId(random_id());
         diag::session(id, Log::SpawnRequested);
-        let watched = self.watch(id);
-        let _ = self.events.send(Event::Request(Request::Spawn {
-            id,
-            launch,
-            cols,
-            rows,
-            history,
-        }));
-        watched
+        let (session, frames, notify) = self.watch(id);
+        if let Some(notify) = notify
+            && self
+                .events
+                .try_send(Event::Request(Request::Spawn {
+                    id,
+                    launch,
+                    cols,
+                    rows,
+                    history,
+                }))
+                .is_err()
+        {
+            let _ = notify.force_send(failure("The session client is busy"));
+        }
+        (session, frames)
     }
 
     /// Shows a session the server already holds, such as one a crashed frontend left behind.
     pub fn attach(&self, id: SessionId) -> (Session, Frames) {
-        let watched = self.watch(id);
-        let _ = self.events.send(Event::Request(Request::Attach { id }));
-        watched
+        let (session, frames, notify) = self.watch(id);
+        if let Some(notify) = notify
+            && self
+                .events
+                .try_send(Event::Request(Request::Attach { id }))
+                .is_err()
+        {
+            let _ = notify.force_send(failure("The session client is busy"));
+        }
+        (session, frames)
     }
 
-    fn watch(&self, id: SessionId) -> (Session, Frames) {
+    fn watch(&self, id: SessionId) -> (Session, Frames, Option<Sender<Arc<Frame>>>) {
         let (frames, updates) = async_channel::bounded(1);
-        let _ = self.events.send(Event::Watch(id, frames));
+        let notify = frames.clone();
+        // A live session must always be able to close, even during an output burst.
+        let finish = self.events.clone().try_reserve_owned().ok();
+        let queued = finish.is_some()
+            && self.events.capacity() > 2
+            && self.events.try_send(Event::Watch(id, frames)).is_ok();
+        if !queued {
+            let _ = notify.force_send(failure("The session client is busy"));
+        }
         let session = Session {
             id,
             events: self.events.clone(),
-            closed: false,
+            finish: finish.filter(|_| queued),
         };
-        (session, updates)
+        (session, updates, queued.then_some(notify))
     }
 
     /// Waits until every request made so far has been written, or until `timeout`. Call it
-    /// before the process exits so closing sessions reach the server.
+    /// before the process exits so closing sessions reach the server. False means the client
+    /// stopped or was too busy to accept the flush.
     pub fn flush(&self, timeout: Duration) -> bool {
         let (done, wait) = std::sync::mpsc::channel();
-        self.events.send(Event::Flush(done)).is_ok() && wait.recv_timeout(timeout).is_ok()
+        self.events.try_send(Event::Flush(done)).is_ok() && wait.recv_timeout(timeout).is_ok()
     }
 }
 
@@ -184,8 +206,8 @@ impl Client {
 /// [`Session::close`] ends the shell.
 pub struct Session {
     id: SessionId,
-    events: mpsc::UnboundedSender<Event>,
-    closed: bool,
+    events: mpsc::Sender<Event>,
+    finish: Option<mpsc::OwnedPermit<Event>>,
 }
 
 impl Session {
@@ -196,7 +218,7 @@ impl Session {
 
     fn send(&self, request: Request) -> bool {
         let input = matches!(request, Request::Input { .. } | Request::Key { .. });
-        let sent = self.events.send(Event::Request(request)).is_ok();
+        let sent = self.events.try_send(Event::Request(request)).is_ok();
         if input {
             if sent {
                 diag::stage(self.id, Stage::InputQueued);
@@ -207,7 +229,7 @@ impl Session {
         sent
     }
 
-    /// Writes bytes to the shell. False means the client has stopped.
+    /// Writes bytes to the shell. False means the client has stopped or is too busy.
     pub fn input(&self, bytes: Vec<u8>) -> bool {
         self.send(Request::Input { id: self.id, bytes })
     }
@@ -250,35 +272,39 @@ impl Session {
 
     /// Captures the session's history to restore later. A full-screen program loses its
     /// screen, so export only before closing. The receiver closes without a value when the
-    /// server is unreachable.
+    /// server is unreachable or the client is too busy.
     pub fn export(&self) -> Receiver<History> {
         let (done, history) = async_channel::bounded(1);
-        let _ = self.events.send(Event::Export(self.id, done));
+        let _ = self.events.try_send(Event::Export(self.id, done));
         history
     }
 
     /// Reads plain text from `start` through `end`, whose rows count from the oldest one in the
     /// history. Ask only while frames have a [`Frame::view`]; older servers do not know the
-    /// request. The receiver closes without a value when the server is unreachable.
+    /// request. The receiver closes without a value when the server is unreachable or the
+    /// client is too busy.
     pub fn text(&self, start: Cell, end: Cell) -> Receiver<String> {
         let (done, text) = async_channel::bounded(1);
-        let _ = self.events.send(Event::Text(self.id, (start, end), done));
+        let _ = self
+            .events
+            .try_send(Event::Text(self.id, (start, end), done));
         text
     }
 
     /// Ends the shell and removes the session from the server.
     pub fn close(mut self) {
         diag::session(self.id, Log::CloseRequested);
-        self.closed = self.send(Request::Close { id: self.id });
+        if let Some(slot) = self.finish.take() {
+            slot.send(Event::Finish(self.id, true));
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if !self.closed {
-            self.send(Request::Detach { id: self.id });
+        if let Some(slot) = self.finish.take() {
+            slot.send(Event::Finish(self.id, false));
         }
-        let _ = self.events.send(Event::Forget(self.id));
     }
 }
 
@@ -298,8 +324,8 @@ fn failure(reason: &str) -> Arc<Frame> {
 
 async fn drive(
     options: Options,
-    mut events: mpsc::UnboundedReceiver<Event>,
-    weak: mpsc::WeakUnboundedSender<Event>,
+    mut events: mpsc::Receiver<Event>,
+    weak: mpsc::WeakSender<Event>,
     ready: ReadySender,
 ) {
     diag::event(Log::Connecting);
@@ -319,11 +345,21 @@ async fn drive(
     let mut exports: HashMap<SessionId, Vec<Sender<History>>> = HashMap::new();
     let mut texts: HashMap<SessionId, Vec<Sender<String>>> = HashMap::new();
     let mut lost: Option<String> = None;
+    let mut write_buf = Vec::new();
+    // Keep outstanding history requests within the server's slow queue budget.
+    // Dropping a busy request closes its reply receiver, as documented by export/text.
+    let mut pending = 0usize;
     while let Some(event) = events.recv().await {
+        if matches!(event, Event::Export(..) | Event::Text(..)) {
+            if pending >= protocol::SLOW_BACKLOG || lost.is_some() {
+                continue;
+            }
+            pending += 1;
+        }
         match event {
             Event::Request(request) => {
                 if lost.is_none()
-                    && let Err(err) = send(&mut writer, &request).await
+                    && let Err(err) = send(&mut writer, &request, &mut write_buf).await
                 {
                     lost = Some(lose(&mut sinks, &err.to_string()));
                 }
@@ -336,12 +372,22 @@ async fn drive(
                     sinks.insert(id, Sink { frames, last: None });
                 }
             },
-            Event::Forget(id) => {
+            Event::Finish(id, close) => {
                 sinks.remove(&id);
+                let request = if close {
+                    Request::Close { id }
+                } else {
+                    Request::Detach { id }
+                };
+                if lost.is_none()
+                    && let Err(err) = send(&mut writer, &request, &mut write_buf).await
+                {
+                    lost = Some(lose(&mut sinks, &err.to_string()));
+                }
             }
             Event::Export(id, done) => {
                 if lost.is_none() {
-                    match send(&mut writer, &Request::Export { id }).await {
+                    match send(&mut writer, &Request::Export { id }, &mut write_buf).await {
                         Ok(()) => exports.entry(id).or_default().push(done),
                         Err(err) => lost = Some(lose(&mut sinks, &err.to_string())),
                     }
@@ -349,7 +395,13 @@ async fn drive(
             }
             Event::Text(id, (start, end), done) => {
                 if lost.is_none() {
-                    match send(&mut writer, &Request::Text { id, start, end }).await {
+                    match send(
+                        &mut writer,
+                        &Request::Text { id, start, end },
+                        &mut write_buf,
+                    )
+                    .await
+                    {
                         Ok(()) => texts.entry(id).or_default().push(done),
                         Err(err) => lost = Some(lose(&mut sinks, &err.to_string())),
                     }
@@ -362,6 +414,7 @@ async fn drive(
                 if let Some(waiting) = texts.get_mut(&id)
                     && !waiting.is_empty()
                 {
+                    pending -= 1;
                     let _ = waiting.remove(0).try_send(text);
                 }
             }
@@ -369,6 +422,7 @@ async fn drive(
                 if let Some(waiting) = exports.get_mut(&id)
                     && !waiting.is_empty()
                 {
+                    pending -= 1;
                     let done = waiting.remove(0);
                     let _ = done.try_send(History { text: history, cwd });
                 }
@@ -379,7 +433,13 @@ async fn drive(
                         diag::session(id, Log::FirstFrame);
                     }
                     diag::stage(id, Stage::FrameReceived);
-                    let frame = Arc::new(update.apply(sink.last.as_deref()));
+                    let frame = match sink.last.take() {
+                        Some(last) => match Arc::try_unwrap(last) {
+                            Ok(previous) => Arc::new(update.apply_owned(Some(previous))),
+                            Err(previous) => Arc::new(update.apply(Some(&previous))),
+                        },
+                        None => Arc::new(update.apply(None)),
+                    };
                     sink.last = Some(frame.clone());
                     let _ = sink.frames.force_send(frame);
                 }
@@ -417,13 +477,18 @@ fn lose(sinks: &mut HashMap<SessionId, Sink>, err: &str) -> String {
     reason
 }
 
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, request: &Request) -> io::Result<()> {
-    protocol::write(writer, request).await
+async fn send<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    request: &Request,
+    buf: &mut Vec<u8>,
+) -> io::Result<()> {
+    protocol::write_with(writer, request, buf).await
 }
 
-async fn read_replies(mut reader: ReadHalf<Stream>, events: mpsc::WeakUnboundedSender<Event>) {
+async fn read_replies(mut reader: ReadHalf<Stream>, events: mpsc::WeakSender<Event>) {
+    let mut read_buf = Vec::new();
     loop {
-        let event = match protocol::read::<_, Reply>(&mut reader).await {
+        let event = match protocol::read_with::<_, Reply>(&mut reader, &mut read_buf).await {
             Ok(reply) => Event::Reply(reply),
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
                 Event::Lost("the server closed the connection".into())
@@ -431,15 +496,17 @@ async fn read_replies(mut reader: ReadHalf<Stream>, events: mpsc::WeakUnboundedS
             Err(err) => Event::Lost(err.to_string()),
         };
         let lost = matches!(event, Event::Lost(_));
-        match events.upgrade() {
-            Some(events) if events.send(event).is_ok() && !lost => {}
-            _ => break,
+        let Some(events) = events.upgrade() else {
+            break;
+        };
+        if events.send(event).await.is_err() || lost {
+            break;
         }
     }
 }
 
 /// Answers a client that could not connect: sessions show why, flushes return at once.
-async fn fail(reason: String, mut events: mpsc::UnboundedReceiver<Event>) {
+async fn fail(reason: String, mut events: mpsc::Receiver<Event>) {
     while let Some(event) = events.recv().await {
         match event {
             Event::Watch(_, frames) => {
@@ -582,4 +649,31 @@ fn random_id() -> u64 {
             .map_or(0, |d| d.as_nanos() as u64);
         nanos ^ (u64::from(std::process::id()) << 32)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_session_keeps_its_place_even_with_a_full_client_queue() {
+        let (events, mut rx) = mpsc::channel(5);
+        let client = Client { events };
+        let id = SessionId(42);
+        let (session, _frames, notify) = client.watch(id);
+        assert!(notify.is_some());
+        for _ in 0..3 {
+            assert!(session.input(vec![1]));
+        }
+        assert!(!session.input(vec![2]));
+        session.close();
+        assert!(matches!(rx.try_recv(), Ok(Event::Watch(..))));
+        for _ in 0..3 {
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Event::Request(Request::Input { .. }))
+            ));
+        }
+        assert!(matches!(rx.try_recv(), Ok(Event::Finish(got, true)) if got == id));
+    }
 }
