@@ -219,7 +219,9 @@ cannot tell what is typed, for example after you move the cursor within the line
 Blitz bundles **Snake** and **SQLite Browser**. Both are off by default. Turn either one on
 in **Settings → Plugins** to add it to the new-tab menu. Plugin tabs restore with the rest
 of the window layout and keep their state in a private folder under the Blitz data directory
-(`plugin-data/<plugin-id>`).
+(`plugin-data/<plugin-id>`). Each plugin can store up to 16 MiB across 256 files. If an
+existing folder exceeds either limit, Blitz leaves its files in place. Plugins can still
+replace a file with one of equal or smaller size until usage falls within both limits.
 
 **SQLite Browser** reads SQLite 3 files directly, without `sqlite3`. Open it from the new-tab
 menu, press **o** or click **[ Open database ]**, and choose a `.db` file up to 8 MiB. Click or

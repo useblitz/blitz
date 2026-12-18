@@ -79,6 +79,15 @@ thread and hands the UI plain channels.
   rows that changed. A connection is ordered and lossless, so updates cannot go missing; a new
   attachment starts over with a full frame. Frames a slow client has not taken are replaced,
   not queued.
+- **Terminal queues.** Output and control messages share FIFO ordering with separate capacity
+  limits. The PTY reader waits for output capacity. The parser never waits on the PTY writer.
+  The writer batches keystrokes in order with up to 8 MiB pending. If that buffer fills,
+  the worker rejects further writes and records `InputRejected` for user input. The shell
+  stays alive. Snapshots reuse clean rows and cached search spans. Searches with up to
+  4096 matches reuse positions until the terminal contents or dimensions change.
+- **Client backpressure.** Each live session reserves one slot in the 256-event client queue
+  for closing or detaching. The client limits outstanding exports and text reads to 64 per
+  connection. Excess requests return a closed receiver so input can continue.
 - **Lifetime.** A dropped connection detaches its sessions, which keep running. Closing a tab
   or the window closes them; the frontend waits up to half a second for the server to hear it.
   A frontend that starts while unattached sessions exist, as after a crash, shows them as
@@ -184,7 +193,11 @@ portable runtimes with a required `runtime_sha256`, installed like managed shell
 model goes to `downloads/<plugin>/<file>`, streamed in 64 MB ranges that resume after an
 interruption, and a `.verified` stamp of pin, size and modification time spares hashing
 gigabytes on every start. [ADR 0003](decisions/0003-built-in-model-runtime.md) explains why the
-runtime is llama.cpp's `llama-server`.
+runtime is llama.cpp's `llama-server`. Stopping the built-in model cancels active model
+transfers, runtime downloads, installer lock waits and server startup. Partial model downloads
+remain available for resumption. Local hashing and atomic runtime publication can still finish
+before cancellation takes effect.
+Dismissing a question cancels its own HTTP request independently of model polling.
 
 `blitz-ai::local` owns the server process and knows nothing of GPUI or plugins: it binds
 127.0.0.1 at a free port, passes a random key in `LLAMA_API_KEY`, waits until the model answers
@@ -218,10 +231,11 @@ at its root, `SHA256SUMS`, and `release.json`:
 `blitz-ui/src/update.rs` is a GPUI global like the built-in model. Thirty seconds after start
 and every six hours, with `ui.auto_update` on, a thread reads the latest release's manifest. A
 newer stable version for this platform's `{os}-{arch}` key, hosted under this project's
-releases, downloads through `Store::fetch_large` into `downloads/blitz/`, so it resumes and is
-verified like a model; the ribbon shows it. `blitz_fetch::release::Staged` then unpacks both
-programs into `.blitz-update/` beside the installed ones, which fails early when the folder is
-not writable.
+releases, must match the release workflow's tag and platform filename. `Store::fetch_large`
+resumes downloads in `downloads/blitz/`. The ribbon shows progress. Even for a cached download,
+`blitz_fetch::release::Staged` checks the archive's size and SHA-256 against the manifest before
+extracting both programs into `.blitz-update/` beside the installed ones. It records each
+program's digest in memory and checks both files again before moving either installed program.
 
 **Restart to update** saves every window's layout and swaps the programs: each installed one is
 renamed to `<name>.old`, which Windows allows for a running program, and the new one takes its
@@ -277,11 +291,15 @@ interface can render them in the active language. Third-party diagnostics, shell
 terminal content keep the text their source provides.
 
 Executable plugin tabs run on `wasmi` (`blitz-plugins::wasm`). Each tab has its own store with
-32 MiB of linear memory, four tables, per-call fuel and a bounded action queue. Plugins never
+32 MiB of linear memory, four tables, per-call fuel and room for 64 pending actions. Plugins never
 receive native handles. Host imports expose a theme-aware character grid with style bits,
 Unicode text and paste callbacks, extended keys, pointer events, clipboard copy, a native file
 picker, and file storage scoped to `<data_dir>/plugin-data/<plugin-id>`. A file chosen through
-the picker is handed to the plugin once; traversal paths are rejected even with `filesystem`.
+the picker is handed to the plugin once. Storage paths are limited to 1024 bytes. Writes allow
+up to 32 nested directories. The host checks for traversal, symlinks and Windows reparse points
+before opening files. These checks are separate from the open and cannot prevent a concurrent
+path replacement. Installation accepts up to 4096 archive entries and extracts at most 16 MiB
+of manifest and referenced files.
 
 Permissions remain explicit: `custom_tabs`, `keyboard_input`, `mouse_input`, `timers` and
 `filesystem` are implemented today. `terminal_read`, `terminal_write` and `network` stay reserved

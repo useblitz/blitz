@@ -4,6 +4,16 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Fixed
+
+- Keep sessions alive under heavy input and reduce stalls during history export, search
+  and terminal redraws. Closing a tab retains space in the client queue during bursts.
+- Stop built-in model transfers and startup when cancelled. Dismissing an AI question
+  cancels its request.
+- Verify cached update archives before extraction and staged programs before restart.
+- Skip disabled plugin payloads and bound plugin actions, archive extraction and storage.
+  Plugins can store 16 MiB across 256 files. Existing files are preserved.
+
 ### Added
 
 - Run local shells in a native terminal with Ghostty VT, scrollback, output search,
