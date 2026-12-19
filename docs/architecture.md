@@ -253,6 +253,12 @@ Each shell declares whether it takes snippets with `init = "<ext>"` on its
   snippets never apply there, though its tools still land on `PATH` and its setting
   variables are still exported.
 
+The bundled Starship plugin is the first tool to use both settings and snippets: a prompt
+toggle gates its PowerShell, Nushell and Xonsh snippets, a text setting exports
+`STARSHIP_CONFIG`, and a choice exports `STARSHIP_LOG`. Its Xonsh snippet calls the program
+through a subprocess argument list instead of Starship's documented `execx` form, whose
+generated init embeds a quoted Windows path that Xonsh cannot parse at `@(status)`.
+
 ### Ask AI
 
 `blitz-ai` speaks the OpenAI-compatible protocol and knows nothing of GPUI or settings. The
