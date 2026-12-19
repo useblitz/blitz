@@ -96,6 +96,9 @@ pub struct Terminal {
     pub anti_aliasing: AntiAliasing,
     /// Provide an `open` command in shells to open files in their default application.
     pub open_command: bool,
+    /// Apply bundled speed and resilience settings for common tools to new tabs,
+    /// for variables the user has not already set.
+    pub tool_rulesets: bool,
     /// Let full-screen programs replace the theme's background with their own.
     pub program_background: bool,
     /// Keep each tab's output when the window closes, encrypted, to show it on the next start.
@@ -253,6 +256,14 @@ pub(crate) const SPECS: &[Spec] = &[
         key: "open_command",
         about: "Provide an \"open\" command in shells to open files and folders in their\n\
                 default application. Applies to new tabs.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "tool_rulesets",
+        about: "Apply speed and resilience settings for common tools (Git, npm, Cargo,\n\
+                pip, uv, Yarn and pnpm) to new tabs, only for variables you have not\n\
+                already set. Applies to new tabs.",
         kind: Kind::Bool(true),
     },
     Spec {
@@ -741,6 +752,7 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             cursor_style,
             anti_aliasing,
             open_command,
+            tool_rulesets: matches!(get("terminal", "tool_rulesets"), Value::Bool(true)),
             program_background: matches!(get("terminal", "program_background"), Value::Bool(true)),
             restore_history,
             history,

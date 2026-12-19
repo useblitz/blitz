@@ -4,6 +4,12 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Apply bundled speed and resilience settings for common tools (Git, npm, Cargo, pip,
+  uv, Yarn and pnpm) to new tabs, only for variables not already set. Turn the feature
+  off with `terminal.tool_rulesets`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

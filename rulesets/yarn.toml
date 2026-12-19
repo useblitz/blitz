@@ -1,0 +1,9 @@
+# Yarn (Berry) ruleset. A yarnrc setting is set through an environment
+# variable formed from the YARN_ prefix and the snake_case setting name.
+tool = "yarn"
+
+[[env]]
+name = "YARN_HTTP_RETRY"
+value = "5"
+docs = "https://yarnpkg.com/configuration/yarnrc"
+why = "Default is 3; retries only network and 408/429/5xx failures."

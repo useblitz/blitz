@@ -1,0 +1,10 @@
+# Git ruleset. Git has no dedicated environment variable for this setting, so
+# Blitz appends it through GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> /
+# GIT_CONFIG_VALUE_<n> after any pairs the user already set.
+tool = "git"
+
+[[git_config]]
+key = "fetch.parallel"
+value = "8"
+docs = "https://git-scm.com/docs/git-config"
+why = "Default is 1; the same refs are fetched, only concurrency changes."

@@ -1,0 +1,8 @@
+# pip ruleset.
+tool = "pip"
+
+[[env]]
+name = "PIP_DISABLE_PIP_VERSION_CHECK"
+value = "1"
+docs = "https://pip.pypa.io/en/stable/cli/pip/"
+why = "Only skips pip's periodic new-version check and its notice."

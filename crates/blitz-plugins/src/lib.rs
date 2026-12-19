@@ -14,6 +14,7 @@ pub mod install;
 mod manifest;
 pub mod open_command;
 mod platform;
+pub mod rulesets;
 pub mod theme;
 pub mod wasm;
 pub use theme::Theme;

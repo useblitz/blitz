@@ -1,0 +1,8 @@
+# Cargo (Rust) ruleset.
+tool = "cargo"
+
+[[env]]
+name = "CARGO_NET_RETRY"
+value = "5"
+docs = "https://doc.rust-lang.org/cargo/reference/config.html"
+why = "Default is 3; extra attempts only follow a spurious network error."
