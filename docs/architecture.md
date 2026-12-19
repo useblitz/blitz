@@ -208,14 +208,13 @@ downloaded as it is and pinned by `sha256`. A plain tool installs to
 `runtime_sha256`, like a portable shell: the archive's whole tree is then installed and verified
 under the tree pin at `downloads/<plugin>/<tool>/<runtime_sha256>/`, with the program at its
 `member` path inside the tree, which may sit in a folder (`entry` and layers stay shell-only).
-That suits a program that execs files beside it, such as hollywood's widgets: only the program's
-own folder goes on `PATH`, so the helpers it finds relative to itself stay off `PATH`. Compute
-the tree pin with `cargo run -p blitz-fetch --example pin -- --runtime-archive URL` on the
-verified archive. Tool plugins are opt-in. Once enabled, each
-window verifies or downloads them on a background worker at startup and before opening a tab,
-and a launch prepends the folders of installed tools to `PATH`. Tabs opened before a download
-finishes start without that tool. A failed setup is reported in Settings and retried with the
-next tab.
+That suits a program that runs helper scripts beside it: only the program's own folder goes
+on `PATH`, so the helpers it finds relative to itself stay off `PATH`. Compute the tree pin
+with `cargo run -p blitz-fetch --example pin -- --runtime-archive URL` on the verified
+archive. Tool plugins are opt-in. Once enabled, each window verifies or downloads them on a
+background worker at startup and before opening a tab, and a launch prepends the folders of
+installed tools to `PATH`. Tabs opened before a download finishes start without that tool. A
+failed setup is reported in Settings and retried with the next tab.
 
 A plugin that contributes tools (or any plugin) may also declare user settings and shell
 startup snippets. A setting is a `[[contributes.settings]]` table with a snake-case `key`
@@ -285,15 +284,6 @@ toggle gates its PowerShell, Nushell and Xonsh snippets, a text setting exports
 `STARSHIP_CONFIG`, and a choice exports `STARSHIP_LOG`. Its Xonsh snippet calls the program
 through a subprocess argument list instead of Starship's documented `execx` form, whose
 generated init embeds a quoted Windows path that Xonsh cannot parse at `@(status)`.
-The optional, Linux-only `try` plugin, installed separately, uses both too. Its settings map
-onto what the pinned script reads: `commit_automatically` (off by default) adds `-y`,
-`no_network` adds `-x`, `exclude_pattern` adds one `-E` pattern, and `shell` exports
-`TRY_SHELL`, the one environment variable try honors. Its PowerShell and Xonsh snippets
-define a `try` wrapper that puts the configured flags before the user's arguments, so an
-explicit `-n` still overrides a configured `-y`. PowerShell parses bare `try` as its try
-statement, so there the wrapper is called as `& try`. Nushell gets no wrapper: `try` is a
-parser keyword there, so no command of that name can be defined or aliased, and `^try`
-invokes the tool on `PATH` without the settings.
 
 ### Tool rulesets
 

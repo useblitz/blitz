@@ -123,12 +123,11 @@ before that finishes start without it.
   `direnv hook pwsh | Out-String | Invoke-Expression` in PowerShell; see
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
 
-More tool plugins, such as Starship, Oh My Posh, zoxide, fzf, bat, try and hollywood, are not
-part of Blitz. Install one under **Settings → Plugins** from its repository. Its settings then
-appear under its row, and plugins that hook a prompt or key bindings do so in PowerShell,
-Nushell and Xonsh. try and hollywood run on Linux only. **Plugins folder**, beside the
-Installed plugins heading, opens the folder installed plugins live in, where you can also
-place a plugin folder by hand.
+More tool plugins, such as Starship, Oh My Posh, zoxide, fzf and bat, are not part of Blitz.
+Install one under **Settings → Plugins** from its repository. Its settings then appear under
+its row, and plugins that hook a prompt or key bindings do so in PowerShell, Nushell and
+Xonsh. **Plugins folder**, beside the Installed plugins heading, opens the folder installed
+plugins live in, where you can also place a plugin folder by hand.
 
 ## Search and links
 

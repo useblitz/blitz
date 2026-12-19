@@ -1952,13 +1952,13 @@ mod tests {
     fn a_tree_tool_program_lies_at_its_member_path_inside_the_pinned_tree() {
         // Arrange: a tool whose member sits in a folder of its archive tree, like a runtime.
         let bundle = [Bundle {
-            manifest: "id = \"blitz.hollywood\"\nname = \"hollywood\"\nversion = \"1.26.0\"\n\
+            manifest: "id = \"blitz.widgets\"\nname = \"widgets\"\nversion = \"1.26.0\"\n\
                        [compatibility]\nos = [\"linux\"]\n\
-                       [[contributes.tools]]\nid = \"hollywood\"\nname = \"hollywood\"\n\
+                       [[contributes.tools]]\nid = \"widgets\"\nname = \"widgets\"\n\
                        [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
-                       archive = \"https://example.com/hollywood.tar.gz\"\n\
+                       archive = \"https://example.com/widgets.tar.gz\"\n\
                        archive_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\
-                       member = \"hollywood-1.26/bin/hollywood\"\n\
+                       member = \"widgets-1.26/bin/widgets\"\n\
                        sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n\
                        runtime_sha256 = \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"",
             files: &[],
@@ -1974,11 +1974,11 @@ mod tests {
         let tool = catalog
             .tools
             .iter()
-            .find(|tool| tool.id == "blitz.hollywood/hollywood")
+            .find(|tool| tool.id == "blitz.widgets/widgets")
             .expect("tree tool on Linux");
         assert!(tool.program().is_absolute());
         assert!(tool.program().ends_with(
-            "downloads/blitz.hollywood/hollywood/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hollywood-1.26/bin/hollywood"
+            "downloads/blitz.widgets/widgets/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/widgets-1.26/bin/widgets"
         ));
         let mut launch = Launch::new("pwsh.exe");
         tool.apply(&mut launch);
@@ -1988,7 +1988,7 @@ mod tests {
             .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
             .expect("PATH is set");
         let first = std::env::split_paths(path).next().expect("a PATH entry");
-        assert!(first.ends_with("hollywood-1.26/bin"), "{}", first.display());
+        assert!(first.ends_with("widgets-1.26/bin"), "{}", first.display());
     }
 
     #[test]
@@ -1997,37 +1997,33 @@ mod tests {
         // the program in `bin`, a widget it execs beside it, and a data file the widgets read.
         let dir = std::env::temp_dir().join(format!("blitz-tool-tree-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let base = dir.join("downloads/blitz.hollywood/hollywood");
+        let base = dir.join("downloads/blitz.widgets/widgets");
         let staging = base.join("staging");
         const PROGRAM: &[u8] = b"#!/usr/bin/env bash\nexec widgets\n";
-        fs::create_dir_all(staging.join("hollywood-1.26/bin")).expect("bin folder");
-        fs::create_dir_all(staging.join("hollywood-1.26/lib/hollywood")).expect("widget folder");
-        fs::create_dir_all(staging.join("hollywood-1.26/share/hollywood")).expect("data folder");
-        fs::write(staging.join("hollywood-1.26/bin/hollywood"), PROGRAM).expect("program");
+        fs::create_dir_all(staging.join("widgets-1.26/bin")).expect("bin folder");
+        fs::create_dir_all(staging.join("widgets-1.26/lib/widgets")).expect("widget folder");
+        fs::create_dir_all(staging.join("widgets-1.26/share/widgets")).expect("data folder");
+        fs::write(staging.join("widgets-1.26/bin/widgets"), PROGRAM).expect("program");
+        fs::write(staging.join("widgets-1.26/lib/widgets/map"), b"widget\n").expect("widget");
         fs::write(
-            staging.join("hollywood-1.26/lib/hollywood/map"),
-            b"widget\n",
-        )
-        .expect("widget");
-        fs::write(
-            staging.join("hollywood-1.26/share/hollywood/map.jpg"),
+            staging.join("widgets-1.26/share/widgets/map.jpg"),
             b"data\n",
         )
         .expect("data");
         let pin = blitz_fetch::runtime_sha256(&staging).expect("tree pin");
-        let program = base.join(&pin).join("hollywood-1.26/bin/hollywood");
+        let program = base.join(&pin).join("widgets-1.26/bin/widgets");
         fs::rename(&staging, base.join(&pin)).expect("publish the seeded tree");
         let tool = Tool {
-            plugin: "blitz.hollywood".to_owned(),
-            id: "blitz.hollywood/hollywood".to_owned(),
-            name: "hollywood".to_owned(),
+            plugin: "blitz.widgets".to_owned(),
+            id: "blitz.widgets/widgets".to_owned(),
+            name: "widgets".to_owned(),
             package: Package {
                 os: Os::Linux,
                 arch: Arch::X86_64,
                 // Offline on purpose: a damaged tree must fail here, never reach a network.
                 archive: "offline".to_owned(),
                 archive_sha256: Some("a".repeat(64)),
-                member: Some("hollywood-1.26/bin/hollywood".to_owned()),
+                member: Some("widgets-1.26/bin/widgets".to_owned()),
                 runtime_sha256: Some(pin.clone()),
                 entry: None,
                 sha256: blitz_fetch::sha256(PROGRAM),
@@ -2039,7 +2035,7 @@ mod tests {
         tool.prepare().expect("intact tree verifies from cache");
         // Act: damage a file the program needs but the member pin does not cover.
         fs::write(
-            base.join(&pin).join("hollywood-1.26/lib/hollywood/map"),
+            base.join(&pin).join("widgets-1.26/lib/widgets/map"),
             b"changed\n",
         )
         .expect("tamper with the widget");

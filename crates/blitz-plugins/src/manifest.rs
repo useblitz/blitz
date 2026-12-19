@@ -1554,10 +1554,10 @@ mod tests {
         // Arrange: a tool whose program needs the files beside it, pinned as one tree.
         let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
         let tool = format!(
-            "[[contributes.tools]]\nid = \"hollywood\"\nname = \"hollywood\"\n\
+            "[[contributes.tools]]\nid = \"widgets\"\nname = \"widgets\"\n\
              [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
-             archive = \"https://example.com/hollywood.tar.gz\"\narchive_sha256 = \"{a}\"\n\
-             member = \"hollywood-1.26/bin/hollywood\"\nsha256 = \"{b}\"\n\
+             archive = \"https://example.com/widgets.tar.gz\"\narchive_sha256 = \"{a}\"\n\
+             member = \"widgets-1.26/bin/widgets\"\nsha256 = \"{b}\"\n\
              runtime_sha256 = \"{c}\""
         );
         let linux = "os = [\"linux\"]";
@@ -1566,10 +1566,10 @@ mod tests {
         // Assert: the member sits in a folder of the tree, as a portable runtime's does.
         let package = &plugin.contributes.tools[0].packages[0];
         assert_eq!(package.runtime_sha256.as_deref(), Some(c.as_str()));
-        assert_eq!(package.program(), Some("hollywood-1.26/bin/hollywood"));
+        assert_eq!(package.program(), Some("widgets-1.26/bin/widgets"));
         assert_eq!(
             package.archive_member(),
-            Some((a.as_str(), "hollywood-1.26/bin/hollywood"))
+            Some((a.as_str(), "widgets-1.26/bin/widgets"))
         );
     }
 

@@ -4,11 +4,9 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
-### Changed
+### Removed
 
-- Ship the Linux-only try plugin separately instead of bundling it, like Starship, Oh My
-  Posh, zoxide, fzf, bat and hollywood. Install it under Settings > Plugins to keep using
-  it; its settings carry over.
+- Remove the Linux-only try plugin. Its saved settings are no longer used.
 
 ## [0.3.0] - 2026-12-19
 
