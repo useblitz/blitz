@@ -153,8 +153,9 @@ Set-PSReadLineKeyHandler -Key Ctrl+r -ScriptBlock {
         }
     }
     if ($items.Count -gt 0) {
-        $selection = $items | & '${tool:fzf}' --scheme=history `
-            --query $line
+        # --query=<line> in one argument: Windows PowerShell 5.1 drops an empty argument,
+        # which would leave a bare --query on an empty line.
+        $selection = $items | & '${tool:fzf}' --scheme=history "--query=$line"
         if ($selection) {
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
             $text = [string]$selection
