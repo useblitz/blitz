@@ -6,6 +6,9 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- Let a tool package pin a whole archive tree with `runtime_sha256`, like a portable
+  shell, so a tool that needs the files beside its program installs and verifies the
+  entire tree instead of extracting its program alone.
 - Let plugins declare user settings (`[[contributes.settings]]`: toggle, choice or text,
   with an optional environment variable each) shown as real controls under the plugin's
   row in Settings > Plugins, stored in `prefs.json` and applied to new tabs, and startup

@@ -170,7 +170,9 @@ impl Staging<'_> {
             for entry in archive.entries()? {
                 let file = entry?;
                 let kind = file.header().entry_type();
-                if kind.is_dir() {
+                // GitHub's generated archives lead with a pax global header naming the
+                // commit: it describes the archive, not a file in the runtime.
+                if kind.is_dir() || kind.is_pax_global_extensions() {
                     continue;
                 }
                 let name = String::from_utf8(file.path_bytes().into_owned())
@@ -503,6 +505,37 @@ mod tests {
                 0o700
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_pax_global_header_is_skipped_like_githubs_archives() -> io::Result<()> {
+        // Arrange: a tar.gz opening with the global header GitHub prepends to its archives.
+        let dir = tempfile::tempdir()?;
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let global = b"52 comment=0123456789abcdef0123456789abcdef01234567\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::XGlobalHeader);
+        header.set_size(global.len() as u64);
+        tar.append_data(&mut header, "pax_global_header", &global[..])?;
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o755);
+        header.set_size(2);
+        tar.append_data(&mut header, "bin/shell", &b"ok"[..])?;
+        let bytes = tar.into_inner()?.finish()?;
+        // Act
+        Staging {
+            dir: dir.path(),
+            remaining: 10,
+            count: 0,
+        }
+        .extract("shell.tar.gz", &bytes, "")?;
+        // Assert: only the archive's own files land in the runtime.
+        assert_eq!(fs::read(dir.path().join("bin/shell"))?, b"ok");
+        assert!(!dir.path().join("pax_global_header").exists());
         Ok(())
     }
 

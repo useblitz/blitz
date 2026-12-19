@@ -608,7 +608,8 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// The installed program, alone in a folder named after its pin.
+    /// The installed program: alone in a folder named after its pin, or at its member path
+    /// inside a runtime tree named after the tree pin.
     pub fn program(&self) -> &Path {
         &self.program
     }
@@ -618,7 +619,8 @@ impl Tool {
         self.program.is_file()
     }
 
-    /// Download or verify the program. May block.
+    /// Download or verify the program. A runtime pin installs and verifies the archive's
+    /// whole tree through the same `install` a portable shell uses. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
         install(
             &self.package,
@@ -1118,8 +1120,11 @@ fn runtimes(manifest: &Manifest, platform: Platform) -> Result<Vec<ModelRuntime>
     Ok(runtimes)
 }
 
-/// Tools with a package for `platform`, each stored alone in a folder named after its pin, so
-/// that folder can go on `PATH` and a new release lands beside the old one.
+/// Tools with a package for `platform`. A plain tool is stored alone in a folder named after
+/// its pin, so that folder can go on `PATH` and a new release lands beside the old one. A tool
+/// with a runtime pin installs the archive's whole tree, like `runtimes()`, under the tree pin
+/// with its program at the member path inside it, so the program finds the files beside it;
+/// `apply` still puts only the program's own folder on `PATH`.
 fn tools(manifest: &Manifest, platform: Platform) -> Vec<Tool> {
     let Some(data) = blitz_fetch::Store::data_dir().and_then(|d| std::path::absolute(d).ok())
     else {
@@ -1134,10 +1139,17 @@ fn tools(manifest: &Manifest, platform: Platform) -> Vec<Tool> {
                 .packages
                 .iter()
                 .find(|p| p.os == platform.os && Some(p.arch) == platform.arch)?;
-            let name = if platform.os == Os::Windows {
-                format!("{}.exe", spec.id)
-            } else {
-                spec.id.clone()
+            let (pin, name): (String, PathBuf) = match (&package.runtime_sha256, package.program())
+            {
+                (Some(pin), Some(program)) => (pin.clone(), program.split('/').collect()),
+                _ => {
+                    let name = if platform.os == Os::Windows {
+                        format!("{}.exe", spec.id)
+                    } else {
+                        spec.id.clone()
+                    };
+                    (package.sha256.clone(), name.into())
+                }
             };
             Some(Tool {
                 plugin: manifest.id.clone(),
@@ -1148,7 +1160,7 @@ fn tools(manifest: &Manifest, platform: Platform) -> Vec<Tool> {
                     .join("downloads")
                     .join(&manifest.id)
                     .join(&spec.id)
-                    .join(&package.sha256)
+                    .join(pin)
                     .join(name),
             })
         })
@@ -1946,6 +1958,110 @@ mod tests {
             .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
             .expect("PATH is set");
         assert_eq!(std::env::split_paths(path).next().as_deref(), Some(dir));
+    }
+
+    #[test]
+    fn a_tree_tool_program_lies_at_its_member_path_inside_the_pinned_tree() {
+        // Arrange: a tool whose member sits in a folder of its archive tree, like a runtime.
+        let bundle = [Bundle {
+            manifest: "id = \"blitz.hollywood\"\nname = \"hollywood\"\nversion = \"1.26.0\"\n\
+                       [compatibility]\nos = [\"linux\"]\n\
+                       [[contributes.tools]]\nid = \"hollywood\"\nname = \"hollywood\"\n\
+                       [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
+                       archive = \"https://example.com/hollywood.tar.gz\"\n\
+                       archive_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\
+                       member = \"hollywood-1.26/bin/hollywood\"\n\
+                       sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n\
+                       runtime_sha256 = \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"",
+            files: &[],
+        }];
+        let platform = Platform {
+            os: Os::Linux,
+            arch: Some(Arch::X86_64),
+        };
+        // Act
+        let catalog = Catalog::load(&bundle, platform, |_| None);
+        // Assert: the program is at downloads/<plugin>/<tool>/<tree pin>/<member>, even
+        // though the installed name differs from the tool id's usual folder.
+        let tool = catalog
+            .tools
+            .iter()
+            .find(|tool| tool.id == "blitz.hollywood/hollywood")
+            .expect("tree tool on Linux");
+        assert!(tool.program().is_absolute());
+        assert!(tool.program().ends_with(
+            "downloads/blitz.hollywood/hollywood/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/hollywood-1.26/bin/hollywood"
+        ));
+        let mut launch = Launch::new("pwsh.exe");
+        tool.apply(&mut launch);
+        let (_, path) = launch
+            .env
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+            .expect("PATH is set");
+        let first = std::env::split_paths(path).next().expect("a PATH entry");
+        assert!(first.ends_with("hollywood-1.26/bin"), "{}", first.display());
+    }
+
+    #[test]
+    fn a_tree_tool_verifies_the_whole_tree_before_accepting_its_cache() {
+        // Arrange: a small seeded tree like a runtime's, laid out as the archive unpacks:
+        // the program in `bin`, a widget it execs beside it, and a data file the widgets read.
+        let dir = std::env::temp_dir().join(format!("blitz-tool-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let base = dir.join("downloads/blitz.hollywood/hollywood");
+        let staging = base.join("staging");
+        const PROGRAM: &[u8] = b"#!/usr/bin/env bash\nexec widgets\n";
+        fs::create_dir_all(staging.join("hollywood-1.26/bin")).expect("bin folder");
+        fs::create_dir_all(staging.join("hollywood-1.26/lib/hollywood")).expect("widget folder");
+        fs::create_dir_all(staging.join("hollywood-1.26/share/hollywood")).expect("data folder");
+        fs::write(staging.join("hollywood-1.26/bin/hollywood"), PROGRAM).expect("program");
+        fs::write(
+            staging.join("hollywood-1.26/lib/hollywood/map"),
+            b"widget\n",
+        )
+        .expect("widget");
+        fs::write(
+            staging.join("hollywood-1.26/share/hollywood/map.jpg"),
+            b"data\n",
+        )
+        .expect("data");
+        let pin = blitz_fetch::runtime_sha256(&staging).expect("tree pin");
+        let program = base.join(&pin).join("hollywood-1.26/bin/hollywood");
+        fs::rename(&staging, base.join(&pin)).expect("publish the seeded tree");
+        let tool = Tool {
+            plugin: "blitz.hollywood".to_owned(),
+            id: "blitz.hollywood/hollywood".to_owned(),
+            name: "hollywood".to_owned(),
+            package: Package {
+                os: Os::Linux,
+                arch: Arch::X86_64,
+                // Offline on purpose: a damaged tree must fail here, never reach a network.
+                archive: "offline".to_owned(),
+                archive_sha256: Some("a".repeat(64)),
+                member: Some("hollywood-1.26/bin/hollywood".to_owned()),
+                runtime_sha256: Some(pin.clone()),
+                entry: None,
+                sha256: blitz_fetch::sha256(PROGRAM),
+            },
+            program: program.clone(),
+        };
+        // Act / Assert: the intact seeded tree passes verification offline.
+        assert!(tool.installed());
+        tool.prepare().expect("intact tree verifies from cache");
+        // Act: damage a file the program needs but the member pin does not cover.
+        fs::write(
+            base.join(&pin).join("hollywood-1.26/lib/hollywood/map"),
+            b"changed\n",
+        )
+        .expect("tamper with the widget");
+        // Assert: the tree pin no longer matches, so the cache is not accepted.
+        assert!(matches!(
+            tool.prepare(),
+            Err(blitz_fetch::Error::Network(_))
+        ));
+        assert_eq!(tool.program(), program.as_path());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

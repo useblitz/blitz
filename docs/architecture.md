@@ -190,9 +190,16 @@ already ships `/usr/bin/open`. For interactive Nushell launches on every platfor
 
 A plugin may contribute `[[contributes.tools]]`, command-line programs that every new tab finds
 on `PATH`, whatever its shell. Each tool lists packages per OS and architecture like a managed
-shell, but without a runtime pin: either an archive with a member, or, without `member` and
-`archive_sha256`, a program downloaded as it is and pinned by `sha256`. A tool installs to
-`downloads/<plugin>/<tool>/<sha256>/<tool>[.exe]`. Tool plugins are opt-in. Once enabled, each
+shell: either an archive with a member, or, without `member` and `archive_sha256`, a program
+downloaded as it is and pinned by `sha256`. A plain tool installs to
+`downloads/<plugin>/<tool>/<sha256>/<tool>[.exe]`. A tool package may instead carry a
+`runtime_sha256`, like a portable shell: the archive's whole tree is then installed and verified
+under the tree pin at `downloads/<plugin>/<tool>/<runtime_sha256>/`, with the program at its
+`member` path inside the tree, which may sit in a folder (`entry` and layers stay shell-only).
+That suits a program that execs files beside it, such as hollywood's widgets: only the program's
+own folder goes on `PATH`, so the helpers it finds relative to itself stay off `PATH`. Compute
+the tree pin with `cargo run -p blitz-fetch --example pin -- --runtime-archive URL` on the
+verified archive. Tool plugins are opt-in. Once enabled, each
 window verifies or downloads them on a background worker at startup and before opening a tab,
 and a launch prepends the folders of installed tools to `PATH`. Tabs opened before a download
 finishes start without that tool. A failed setup is reported in Settings and retried with the
