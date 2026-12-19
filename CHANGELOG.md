@@ -4,15 +4,7 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
-### Fixed
-
-- Keep sessions alive under heavy input and reduce stalls during history export, search
-  and terminal redraws. Closing a tab retains space in the client queue during bursts.
-- Stop built-in model transfers and startup when cancelled. Dismissing an AI question
-  cancels its request.
-- Verify cached update archives before extraction and staged programs before restart.
-- Skip disabled plugin payloads and bound plugin actions, archive extraction and storage.
-  Plugins can store 16 MiB across 256 files. Existing files are preserved.
+## [0.2.0] - 2026-12-19
 
 ### Added
 
@@ -27,13 +19,34 @@ This project follows Keep a Changelog and Semantic Versioning.
   eza (Windows x64 and Linux), direnv and try (Linux). Plugins can contribute tools, either
   archives or programs downloaded as they are, and portable shells can add pinned layers such
   as Python wheels.
-
 - Choose a language, shell, theme, font, history preferences and optional AI help in
   onboarding or from Settings. The first terminal waits for the selected downloads and
   opens with the chosen shell. Concurrent transfers share a single progress bar. Shells
   describe themselves in onboarding, and new profiles start with Nushell.
 - Try fonts in the Type Tester at the bottom of the font menu, which now stays open while
   you pick. It replaces the font preview card in Settings.
+- Choose the Hack, Intel One Mono, Maple Mono and Monaspace fonts.
+- Search files and folders with Everything from the Command Bar when the Everything
+  plugin is installed and its Local IPC permission is granted: choosing a file inserts
+  an `open` command and a folder a `cd` command at the prompt, without pressing Enter.
+  WebAssembly plugins can now contribute Command Bar searches of their own.
+
+### Fixed
+
+- Keep sessions alive under heavy input and reduce stalls during history export, search
+  and terminal redraws. Closing a tab retains space in the client queue during bursts.
+- Stop built-in model transfers and startup when cancelled. Dismissing an AI question
+  cancels its request.
+- Verify cached update archives before extraction and staged programs before restart.
+- Skip disabled plugin payloads and bound plugin actions, archive extraction and storage.
+  Plugins can store 16 MiB across 256 files. Existing files are preserved.
+- Correct bundled theme colors to better match their sources. Sublime Sixteen now uses
+  its original light background, and Monokai shows yellow strings and green function names.
+
+## [0.1.0] - 2026-12-18
+
+### Added
+
 - Run local shells in a native terminal with Ghostty VT, scrollback, output search,
   mouse selection, clipboard support and bracketed paste.
 - Arrange tabs horizontally or vertically, drag them between windows and dock them into
@@ -42,10 +55,6 @@ This project follows Keep a Changelog and Semantic Versioning.
   window layouts and optionally recover encrypted terminal history.
 - Launch managed PowerShell and Nushell installations, use system shells and open elevated
   sessions. Start new tabs in the current directory when the shell reports it.
-- Search files and folders with Everything from the Command Bar when the Everything
-  plugin is installed and its Local IPC permission is granted: choosing a file inserts
-  an `open` command and a folder a `cd` command at the prompt, without pressing Enter.
-  WebAssembly plugins can now contribute Command Bar searches of their own.
 - Find actions and recall shell commands or visited directories from the Command Bar.
   Toggle command and directory history together under **Settings > General > History**
   (`terminal.history`); when enabled, Tab cycles through commands, command history and
@@ -71,8 +80,3 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Install plugins from GitHub and manage their permissions. Bundled WebAssembly plugins
   include Snake and a read-only SQLite Browser with a sample database. Both are off by default.
 - Troubleshoot sessions with rotating local logs and optional activity summaries.
-
-### Fixed
-
-- Correct bundled theme colors to better match their sources. Sublime Sixteen now uses
-  its original light background, and Monokai shows yellow strings and green function names.

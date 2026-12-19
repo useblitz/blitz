@@ -12,15 +12,15 @@ path = "src/main.rs"
 
 [dependencies]
 regex = "1"
-blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.1.0" }
+blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.2.0" }
 unicode-segmentation = "1"
 async-channel = "2"
-blitz-ai = { path = "../blitz-ai", version = "0.1.0" }
-blitz-core = { path = "../blitz-core", version = "0.1.0" }
-blitz-fetch = { path = "../blitz-fetch", version = "0.1.0" }
-blitz-ipc = { path = "../blitz-ipc", version = "0.1.0" }
-blitz-plugins = { path = "../blitz-plugins", version = "0.1.0" }
-blitz-settings = { path = "../blitz-settings", version = "0.1.0" }
+blitz-ai = { path = "../blitz-ai", version = "0.2.0" }
+blitz-core = { path = "../blitz-core", version = "0.2.0" }
+blitz-fetch = { path = "../blitz-fetch", version = "0.2.0" }
+blitz-ipc = { path = "../blitz-ipc", version = "0.2.0" }
+blitz-plugins = { path = "../blitz-plugins", version = "0.2.0" }
+blitz-settings = { path = "../blitz-settings", version = "0.2.0" }
 cpal = "0.18"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 getrandom = "0.3"
