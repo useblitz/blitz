@@ -9,7 +9,7 @@ use std::{
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 
-use crate::{Asset, Error, MAX_FILE, Member, download, verify};
+use crate::{Asset, Cancel, Error, MAX_FILE, Member, fetch_with_cancel, verify};
 
 /// A portable runtime: the whole tree its archive unpacks to, pinned as one, so libraries and
 /// modules beside the program are checked too.
@@ -45,13 +45,24 @@ pub fn install_executable(
     program: Option<Member<'_>>,
     runtime: Option<Runtime<'_>>,
 ) -> Result<(), Error> {
+    install_executable_cancellable(destination, archive, program, runtime, &Cancel::new())
+}
+
+/// Like [install_executable], with interruptible lock acquisition and transfers.
+pub fn install_executable_cancellable(
+    destination: &Path,
+    archive: Asset<'_>,
+    program: Option<Member<'_>>,
+    runtime: Option<Runtime<'_>>,
+    cancel: &Cancel,
+) -> Result<(), Error> {
     let Some(program) = program else {
         if runtime.is_some() {
             return Err(archive_error(
                 "a runtime needs a program inside its archive",
             ));
         }
-        return install_file(destination, archive);
+        return install_file(destination, archive, cancel);
     };
     let (root, dir) = if let Some(Runtime { pin, entry, .. }) = runtime {
         let target = Path::new(entry.unwrap_or(program.path));
@@ -89,7 +100,7 @@ pub fn install_executable(
         .write(true)
         .open(dir.join(".install.lock"))
         .map_err(Error::Io)?;
-    lock.lock().map_err(Error::Io)?;
+    cancel.lock_file(&lock)?;
     let cached = match runtime {
         Some(runtime) => {
             valid_program_metadata(destination)
@@ -100,12 +111,15 @@ pub fn install_executable(
     if cached {
         return Ok(());
     }
-    let bytes = download(&archive)?;
+    let bytes = download(&archive, cancel)?;
     if let Some(runtime) = runtime {
         let layers = runtime
             .layers
             .iter()
-            .map(|layer| Ok((layer.archive.url, download(&layer.archive)?, layer.into)))
+            .map(|layer| {
+                let bytes = download(&layer.archive, cancel)?;
+                Ok((layer.archive.url, bytes, layer.into))
+            })
             .collect::<Result<Vec<_>, Error>>()?;
         let layers: Vec<_> = layers
             .iter()
@@ -128,8 +142,18 @@ pub fn install_executable(
     install_from_archive(destination, archive.url, &bytes, program)
 }
 
+/// Downloads and verifies one file, stopping if `cancel` fires.
+fn download(asset: &Asset<'_>, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    let bytes = fetch_with_cancel(asset, cancel)?;
+    verify(&bytes, asset.sha256)?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    Ok(bytes)
+}
+
 /// A program downloaded as it is, rather than inside an archive.
-fn install_file(destination: &Path, file: Asset<'_>) -> Result<(), Error> {
+fn install_file(destination: &Path, file: Asset<'_>, cancel: &Cancel) -> Result<(), Error> {
     let dir = destination
         .parent()
         .ok_or_else(|| archive_error("missing install directory"))?;
@@ -140,14 +164,17 @@ fn install_file(destination: &Path, file: Asset<'_>) -> Result<(), Error> {
         .write(true)
         .open(dir.join(".install.lock"))
         .map_err(Error::Io)?;
-    lock.lock().map_err(Error::Io)?;
+    cancel.lock_file(&lock)?;
     if valid_program(destination, file.sha256) {
         return Ok(());
     }
-    let bytes = download(&Asset {
-        member: None,
-        ..file
-    })?;
+    let bytes = download(
+        &Asset {
+            member: None,
+            ..file
+        },
+        cancel,
+    )?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(archive_error("program is too large"));
     }

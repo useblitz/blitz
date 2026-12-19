@@ -23,6 +23,8 @@ pub(crate) struct Screen {
     cells: CellIterator,
     filter: output::Filter,
     search: Option<Search>,
+    // Positions only, bounded even for a single-character search in a large history.
+    search_hits: Option<Vec<(usize, usize)>>,
     cols: usize,
     cache: Vec<Vec<Run>>,
     row_matches: Vec<Option<Vec<MatchSpan>>>,
@@ -82,6 +84,7 @@ impl Screen {
             .and_then(|s| s.regex.as_ref())
             .map(|re| re.as_str().to_owned());
         if pattern.is_empty() {
+            self.search_hits = None;
             if self.search.take().is_some() {
                 if old_pattern.is_some() {
                     self.search_generation = self.search_generation.wrapping_add(1);
@@ -94,6 +97,26 @@ impl Screen {
             }
             return Ok(());
         }
+        if step != 0
+            && old_pattern.as_deref() == Some(&pattern)
+            && let Some(hits) = &self.search_hits
+            && let Some(search) = &mut self.search
+        {
+            if !hits.is_empty() {
+                let i = (search.current as isize - 1 + isize::from(step))
+                    .rem_euclid(hits.len() as isize) as usize;
+                search.current = i + 1;
+                search.selected = Some(hits[i]);
+                let row = hits[i].0 as u64;
+                if row < bar.offset || row >= bar.offset + bar.len {
+                    self.term.scroll_viewport(ScrollViewport::Delta(
+                        row.saturating_sub(bar.len / 2) as isize - bar.offset as isize,
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        self.search_hits = None;
         let regex = regex::RegexBuilder::new(&pattern)
             .size_limit(2 << 20)
             .build()
@@ -138,7 +161,11 @@ impl Screen {
                 .filter(|&k| k >= 0)
                 .map(|k| k as usize);
             let mut hit_k = None;
+            let mut positions = Vec::new();
             for hit in hits() {
+                if total < 4096 {
+                    positions.push(hit);
+                }
                 if total < WINDOW {
                     first.push(hit);
                 }
@@ -150,6 +177,9 @@ impl Screen {
                     hit_k = Some(hit);
                 }
                 total += 1;
+            }
+            if total == positions.len() {
+                self.search_hits = Some(positions);
             }
             let mut current = total;
             let mut selected = last.back().copied();
@@ -209,6 +239,7 @@ impl Screen {
             cells: CellIterator::new()?,
             filter: output::Filter::default(),
             search: None,
+            search_hits: None,
             cols: usize::from(cols),
             cache: vec![Vec::new(); rows],
             row_matches: vec![None; rows],
@@ -222,8 +253,13 @@ impl Screen {
         })
     }
 
+    pub fn invalidate_search(&mut self) {
+        self.search_hits = None;
+    }
+
     /// Feed output from the PTY, normalizing sequences that would scroll the screen.
     pub fn output(&mut self, data: &mut [u8]) {
+        self.invalidate_search();
         self.filter.apply(data);
         self.term.vt_write(data);
     }
@@ -471,6 +507,7 @@ impl Screen {
     /// full-screen program's alternate screen is left first, because it is the program's
     /// state rather than history, so call this only on a session that is about to end.
     pub fn export(&mut self, limit: usize) -> anyhow::Result<Export> {
+        self.invalidate_search();
         let pwd = Some(self.term.pwd()?.to_owned()).filter(|pwd| !pwd.is_empty());
         if self.term.active_screen()? == ScreenKind::Alternate {
             self.term.vt_write(b"\x1b[?1049l");
@@ -498,6 +535,7 @@ impl Screen {
     /// new shell starts there: ConPTY is created to inherit the cursor, so it asks where the
     /// cursor is instead of clearing the screen.
     pub fn restore(&mut self, history: &str) {
+        self.invalidate_search();
         self.term.vt_write(history.as_bytes());
         self.term
             .vt_write(format!("\x1b[0m\r\n\x1b[90m{RESTORED}\x1b[0m\r\n").as_bytes());
@@ -1028,11 +1066,14 @@ mod tests {
         assert_eq!(last.matches, Some((300, 300)));
         assert_eq!(last.highlights.iter().filter(|h| h.3).count(), 1);
 
-        // A middle selection uses the direct candidate rather than a second scan.
+        assert_eq!(s.search_hits.as_ref().map(Vec::len), Some(300));
+        let mut line = *b"hit\r\n";
+        s.output(&mut line);
+        assert!(s.search_hits.is_none());
         s.search.as_mut().expect("a search").current = 150;
         s.find("hit".into(), 1)?;
         let middle = s.snapshot()?;
-        assert_eq!(middle.matches, Some((151, 300)));
+        assert_eq!(middle.matches, Some((151, 301)));
         assert_eq!(middle.highlights.iter().filter(|h| h.3).count(), 1);
         Ok(())
     }

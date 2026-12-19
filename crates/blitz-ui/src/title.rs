@@ -26,7 +26,12 @@ pub(super) fn display<'a>(raw: &'a str, shell: &Path) -> Cow<'a, str> {
     let truncated = raw.chars().count() == 128 && shell.to_string_lossy().starts_with(raw);
     // Nushell titles the tab with its current directory, which is just `~` at home.
     if raw.trim().is_empty() || raw.trim() == "~" || truncated {
-        let stem = shell.file_stem().unwrap_or_default().to_string_lossy();
+        let raw_shell = shell.to_string_lossy();
+        let file = raw_shell.rsplit(['\\', '/']).next().unwrap_or(&raw_shell);
+        let stem = Path::new(file)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
         return Cow::Owned(shell_name(&stem).into_owned());
     }
     let absolute = raw.get(1..3) == Some(":\\") || raw.starts_with("\\\\");

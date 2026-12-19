@@ -239,6 +239,33 @@ impl Frame {
         let Some(runs) = self.rows.get(cell.row) else {
             return (cell.col, cell.col);
         };
+        // Most prompts and logs are ASCII. Scan outwards from the pointer. Fall
+        // through if the word could continue across a style boundary.
+        if let Some(run) = runs
+            .iter()
+            .find(|r| (r.col..r.col + r.width).contains(&cell.col))
+            && run.text.len() == run.width
+            && run.text.is_ascii()
+        {
+            let bytes = run.text.as_bytes();
+            let i = cell.col - run.col;
+            let separator =
+                |b: u8| char::from(b).is_whitespace() || DELIMITERS.contains(char::from(b));
+            if separator(bytes[i]) {
+                return (cell.col, cell.col);
+            }
+            let mut left = i;
+            let mut right = i;
+            while left > 0 && !separator(bytes[left - 1]) {
+                left -= 1;
+            }
+            while right + 1 < bytes.len() && !separator(bytes[right + 1]) {
+                right += 1;
+            }
+            if runs.len() == 1 || (left > 0 && right + 1 < bytes.len()) {
+                return (run.col + left, run.col + right);
+            }
+        }
         let mut start: Option<usize> = None;
         let mut end = 0usize;
         let mut next = 0usize;
@@ -251,19 +278,10 @@ impl Frame {
                 }
                 start = None;
             }
-            next = run.col;
             let width = run.col + run.width;
             if run.uniform() {
                 for (i, ch) in run.text.chars().enumerate() {
                     let col = run.col + i;
-                    if col > next
-                        && let Some(first) = start
-                    {
-                        if (first..=end).contains(&cell.col) {
-                            return (first, end);
-                        }
-                        start = None;
-                    }
                     if ch.is_whitespace() || DELIMITERS.contains(ch) {
                         if let Some(first) = start {
                             if (first..=end).contains(&cell.col) {

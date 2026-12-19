@@ -90,7 +90,18 @@ impl Cancel {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn attach(&self, agent: &ureq::Agent) -> Option<Attachment<'_>> {
+    pub(crate) fn lock_file(&self, file: &fs::File) -> Result<(), Error> {
+        while !self.is_cancelled() {
+            match file.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+                Err(fs::TryLockError::Error(err)) => return Err(Error::Io(err)),
+            }
+        }
+        Err(Error::Cancelled)
+    }
+
+    pub(crate) fn attach(&self, agent: &ureq::Agent) -> Option<Attachment<'_>> {
         let mut agents = self.lock_agents();
         if self.is_cancelled() {
             drop(agents);
@@ -107,7 +118,7 @@ impl Cancel {
     }
 }
 
-struct Attachment<'a> {
+pub(crate) struct Attachment<'a> {
     cancel: &'a Cancel,
     id: u64,
 }
@@ -158,7 +169,7 @@ impl Store {
             .write(true)
             .open(suffixed(&path, ".lock"))
             .map_err(Error::Io)?;
-        lock.lock().map_err(Error::Io)?;
+        cancel.lock_file(&lock)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -407,6 +418,21 @@ mod tests {
             Err(Error::Network(_))
         ));
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_contended_lock() -> io::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        file.as_file().lock()?;
+        let other = file.reopen()?;
+        let cancel = Cancel::new();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| cancel.lock_file(&other));
+            std::thread::sleep(Duration::from_millis(75));
+            cancel.cancel();
+            assert!(matches!(waiter.join(), Ok(Err(Error::Cancelled))));
+        });
         Ok(())
     }
 

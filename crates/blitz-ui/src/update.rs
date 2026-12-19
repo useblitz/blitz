@@ -644,7 +644,13 @@ mod tests {
     fn the_shipped_changelog_has_notes_without_markup() {
         let notes = changelog();
         assert!(!notes.is_empty());
-        assert_eq!(notes[0].heading, "Unreleased");
+        // Right after a release the Unreleased section is empty and the release comes first.
+        let first = &notes[0].heading;
+        assert!(
+            first == "Unreleased"
+                || first.starts_with(&format!("{} - ", env!("CARGO_PKG_VERSION"))),
+            "{first}"
+        );
         for release in notes {
             assert!(!release.heading.contains(['[', ']']));
             for (_, entries) in &release.sections {

@@ -71,7 +71,7 @@ pub struct History {
 enum Event {
     Request(Request),
     Watch(SessionId, Sender<Arc<Frame>>),
-    Forget(SessionId),
+    Finish(SessionId, bool),
     Export(SessionId, Sender<History>),
     Text(SessionId, (Cell, Cell), Sender<String>),
     Flush(std::sync::mpsc::Sender<()>),
@@ -177,14 +177,18 @@ impl Client {
     fn watch(&self, id: SessionId) -> (Session, Frames, Option<Sender<Arc<Frame>>>) {
         let (frames, updates) = async_channel::bounded(1);
         let notify = frames.clone();
-        let queued = self.events.try_send(Event::Watch(id, frames)).is_ok();
+        // A live session must always be able to close, even during an output burst.
+        let finish = self.events.clone().try_reserve_owned().ok();
+        let queued = finish.is_some()
+            && self.events.capacity() > 2
+            && self.events.try_send(Event::Watch(id, frames)).is_ok();
         if !queued {
             let _ = notify.force_send(failure("The session client is busy"));
         }
         let session = Session {
             id,
             events: self.events.clone(),
-            closed: false,
+            finish: finish.filter(|_| queued),
         };
         (session, updates, queued.then_some(notify))
     }
@@ -203,7 +207,7 @@ impl Client {
 pub struct Session {
     id: SessionId,
     events: mpsc::Sender<Event>,
-    closed: bool,
+    finish: Option<mpsc::OwnedPermit<Event>>,
 }
 
 impl Session {
@@ -290,16 +294,17 @@ impl Session {
     /// Ends the shell and removes the session from the server.
     pub fn close(mut self) {
         diag::session(self.id, Log::CloseRequested);
-        self.closed = self.send(Request::Close { id: self.id });
+        if let Some(slot) = self.finish.take() {
+            slot.send(Event::Finish(self.id, true));
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if !self.closed {
-            self.send(Request::Detach { id: self.id });
+        if let Some(slot) = self.finish.take() {
+            slot.send(Event::Finish(self.id, false));
         }
-        let _ = self.events.try_send(Event::Forget(self.id));
     }
 }
 
@@ -341,7 +346,16 @@ async fn drive(
     let mut texts: HashMap<SessionId, Vec<Sender<String>>> = HashMap::new();
     let mut lost: Option<String> = None;
     let mut write_buf = Vec::new();
+    // Keep outstanding history requests within the server's slow queue budget.
+    // Dropping a busy request closes its reply receiver, as documented by export/text.
+    let mut pending = 0usize;
     while let Some(event) = events.recv().await {
+        if matches!(event, Event::Export(..) | Event::Text(..)) {
+            if pending >= protocol::SLOW_BACKLOG || lost.is_some() {
+                continue;
+            }
+            pending += 1;
+        }
         match event {
             Event::Request(request) => {
                 if lost.is_none()
@@ -358,8 +372,18 @@ async fn drive(
                     sinks.insert(id, Sink { frames, last: None });
                 }
             },
-            Event::Forget(id) => {
+            Event::Finish(id, close) => {
                 sinks.remove(&id);
+                let request = if close {
+                    Request::Close { id }
+                } else {
+                    Request::Detach { id }
+                };
+                if lost.is_none()
+                    && let Err(err) = send(&mut writer, &request, &mut write_buf).await
+                {
+                    lost = Some(lose(&mut sinks, &err.to_string()));
+                }
             }
             Event::Export(id, done) => {
                 if lost.is_none() {
@@ -390,6 +414,7 @@ async fn drive(
                 if let Some(waiting) = texts.get_mut(&id)
                     && !waiting.is_empty()
                 {
+                    pending -= 1;
                     let _ = waiting.remove(0).try_send(text);
                 }
             }
@@ -397,6 +422,7 @@ async fn drive(
                 if let Some(waiting) = exports.get_mut(&id)
                     && !waiting.is_empty()
                 {
+                    pending -= 1;
                     let done = waiting.remove(0);
                     let _ = done.try_send(History { text: history, cwd });
                 }
@@ -623,4 +649,31 @@ fn random_id() -> u64 {
             .map_or(0, |d| d.as_nanos() as u64);
         nanos ^ (u64::from(std::process::id()) << 32)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_session_keeps_its_place_even_with_a_full_client_queue() {
+        let (events, mut rx) = mpsc::channel(5);
+        let client = Client { events };
+        let id = SessionId(42);
+        let (session, _frames, notify) = client.watch(id);
+        assert!(notify.is_some());
+        for _ in 0..3 {
+            assert!(session.input(vec![1]));
+        }
+        assert!(!session.input(vec![2]));
+        session.close();
+        assert!(matches!(rx.try_recv(), Ok(Event::Watch(..))));
+        for _ in 0..3 {
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Event::Request(Request::Input { .. }))
+            ));
+        }
+        assert!(matches!(rx.try_recv(), Ok(Event::Finish(got, true)) if got == id));
+    }
 }

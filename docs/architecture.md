@@ -81,8 +81,13 @@ thread and hands the UI plain channels.
   not queued.
 - **Terminal queues.** Output and control messages share FIFO ordering with separate capacity
   limits. The PTY reader waits for output capacity. The parser never waits on the PTY writer.
-  If the writer queue fills, the worker rejects further writes and records `InputRejected`
-  for user input. The shell stays alive. Snapshots reuse clean rows and cached search spans.
+  The writer batches keystrokes in order with up to 8 MiB pending. If that buffer fills,
+  the worker rejects further writes and records `InputRejected` for user input. The shell
+  stays alive. Snapshots reuse clean rows and cached search spans. Searches with up to
+  4096 matches reuse positions until the terminal contents or dimensions change.
+- **Client backpressure.** Each live session reserves one slot in the 256-event client queue
+  for closing or detaching. The client limits outstanding exports and text reads to 64 per
+  connection. Excess requests return a closed receiver so input can continue.
 - **Lifetime.** A dropped connection detaches its sessions, which keep running. Closing a tab
   or the window closes them; the frontend waits up to half a second for the server to hear it.
   A frontend that starts while unattached sessions exist, as after a crash, shows them as
@@ -218,8 +223,9 @@ model goes to `downloads/<plugin>/<file>`, streamed in 64 MB ranges that resume 
 interruption, and a `.verified` stamp of pin, size and modification time spares hashing
 gigabytes on every start. [ADR 0003](decisions/0003-built-in-model-runtime.md) explains why the
 runtime is llama.cpp's `llama-server`. Stopping the built-in model cancels active model
-transfers and server startup. Partial downloads remain available for resumption. Runtime
-installation and file lock acquisition can still finish before cancellation takes effect.
+transfers, runtime downloads, installer lock waits and server startup. Partial model downloads
+remain available for resumption. Local hashing and atomic runtime publication can still finish
+before cancellation takes effect.
 Dismissing a question cancels its own HTTP request independently of model polling.
 
 `blitz-ai::local` owns the server process and knows nothing of GPUI or plugins: it binds

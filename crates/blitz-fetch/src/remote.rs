@@ -21,7 +21,7 @@ pub trait Ranged {
 
 /// A file on an HTTPS server.
 pub(crate) struct Http {
-    agent: ureq::Agent,
+    pub(crate) agent: ureq::Agent,
     url: String,
     size: Option<u64>,
 }

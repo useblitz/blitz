@@ -199,7 +199,9 @@ impl Builtin {
         if stop.is_cancelled() {
             return Err("stopped".into());
         }
-        runtime.prepare().map_err(|error| error.to_string())?;
+        runtime
+            .prepare_cancellable(&stop.download)
+            .map_err(|error| error.to_string())?;
         if stop.is_cancelled() {
             return Err("stopped".into());
         }

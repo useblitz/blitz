@@ -499,7 +499,12 @@ pub struct ManagedProgram {
 impl ManagedProgram {
     /// Download or verify the executable and ensure its profile exists. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
-        install(&self.package, &self.layers, &self.program)?;
+        install(
+            &self.package,
+            &self.layers,
+            &self.program,
+            &blitz_fetch::Cancel::new(),
+        )?;
         std::fs::create_dir_all(&self.profile).map_err(blitz_fetch::Error::Io)
     }
 }
@@ -509,6 +514,7 @@ fn install(
     package: &Package,
     layers: &[LayerSpec],
     program: &Path,
+    cancel: &blitz_fetch::Cancel,
 ) -> Result<(), blitz_fetch::Error> {
     let member = package
         .archive_member()
@@ -535,7 +541,7 @@ fn install(
             layers: &layers,
             entry: package.entry.as_deref(),
         });
-    blitz_fetch::install_executable(
+    blitz_fetch::install_executable_cancellable(
         program,
         blitz_fetch::Asset {
             url: &package.archive,
@@ -547,6 +553,7 @@ fn install(
         },
         member,
         runtime,
+        cancel,
     )
 }
 
@@ -569,7 +576,15 @@ impl ModelRuntime {
 
     /// Download or verify the runtime. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
-        install(&self.package, &[], &self.program)
+        self.prepare_cancellable(&blitz_fetch::Cancel::new())
+    }
+
+    /// Cancel a pending runtime download or wait for the installer lock.
+    pub fn prepare_cancellable(
+        &self,
+        cancel: &blitz_fetch::Cancel,
+    ) -> Result<(), blitz_fetch::Error> {
+        install(&self.package, &[], &self.program, cancel)
     }
 }
 
@@ -599,7 +614,12 @@ impl Tool {
 
     /// Download or verify the program. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
-        install(&self.package, &[], &self.program)
+        install(
+            &self.package,
+            &[],
+            &self.program,
+            &blitz_fetch::Cancel::new(),
+        )
     }
 
     /// Puts the program's folder first on the launch's `PATH`.

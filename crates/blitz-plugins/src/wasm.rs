@@ -354,6 +354,7 @@ pub fn plugin_data_dir(plugin_id: &str) -> Option<PathBuf> {
 
 fn safe_plugin_dir(plugin_id: &str) -> Option<&str> {
     (!plugin_id.is_empty()
+        && !matches!(plugin_id, "." | "..")
         && plugin_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
@@ -842,25 +843,23 @@ fn instantiate(
                     return -1;
                 };
                 let root = &caller.data().data_dir;
-                let Some((mut used_bytes, mut used_files)) = storage_usage(root) else {
-                    return -1;
-                };
-                match fs::symlink_metadata(&path) {
-                    Ok(meta) => {
-                        if is_link_or_reparse(&meta) || !meta.is_file() {
-                            return -1;
-                        }
-                        used_bytes = used_bytes.saturating_sub(meta.len());
-                        used_files = used_files.saturating_sub(1);
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => return -1,
-                }
+                // Allow existing installations over quota to shrink files in place.
                 let new_bytes = bytes.len() as u64;
-                if used_bytes.saturating_add(new_bytes) > MAX_PLUGIN_STORAGE_BYTES
-                    || used_files.saturating_add(1) > MAX_PLUGIN_STORAGE_FILES
-                {
-                    return -1;
+                let old = match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() && !is_link_or_reparse(&meta) => Some(meta.len()),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                    Err(_) => return -1,
+                    Ok(_) => return -1,
+                };
+                if old.is_none_or(|size| new_bytes > size) {
+                    let Some((used, files)) = storage_usage(root) else {
+                        return -1;
+                    };
+                    if used.saturating_sub(old.unwrap_or(0)) + new_bytes > MAX_PLUGIN_STORAGE_BYTES
+                        || (old.is_none() && files >= MAX_PLUGIN_STORAGE_FILES)
+                    {
+                        return -1;
+                    }
                 }
                 match fs::write(&path, &bytes) {
                     Ok(()) => i32::try_from(bytes.len()).unwrap_or(-1),
@@ -2042,6 +2041,10 @@ mod tests {
             MAX_STORAGE_WRITE as u64
         );
         assert!(!dir.join("c.bin").exists());
+        fs::write(dir.join("legacy.bin"), [1]).expect("legacy data");
+        fs::write(dir.join("c.bin"), [2, 3]).expect("legacy file");
+        host.notify("blitz_fill").expect("shrink existing file");
+        assert_eq!(fs::metadata(dir.join("c.bin")).expect("shrunk").len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

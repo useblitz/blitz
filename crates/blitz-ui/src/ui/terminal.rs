@@ -1080,13 +1080,11 @@ pub fn pane(
                         // Redraw the covered glyph in the background color.
                         let covered = frame.rows.get(row).and_then(|runs| {
                             runs.iter().find(|run| {
-                                run.col <= column
-                                    && column < run.col + run.width
-                                    && run.text.chars().count() == run.width
+                                run.col <= column && column < run.col + run.width && run.uniform()
                             })
                         });
                         if let Some(run) = covered
-                            && let Some(ch) = run.text.chars().nth(column - run.col)
+                            && let Some(ch) = run.slice(&(column..column + 1)).chars().next()
                             && !ch.is_whitespace()
                         {
                             let glyph = ch.to_string();

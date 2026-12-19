@@ -13,6 +13,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// The protocol version this build speaks. The server refuses any other.
 pub const VERSION: u32 = 4;
 
+/// Maximum outstanding export and text requests per client connection.
+pub const SLOW_BACKLOG: usize = 64;
+
 /// The largest message either side accepts, so a corrupt length cannot exhaust memory.
 const MAX_MESSAGE: usize = 64 << 20;
 

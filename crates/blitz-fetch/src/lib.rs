@@ -14,7 +14,7 @@ pub mod release;
 mod remote;
 mod runtime;
 
-pub use executable::{Layer, Runtime, install_executable};
+pub use executable::{Layer, Runtime, install_executable, install_executable_cancellable};
 pub use large::{Cancel, LargeFile};
 pub use runtime::{Parts, runtime_pin, runtime_sha256};
 
@@ -118,15 +118,23 @@ pub fn download(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
 
 /// Downloads a file without checking it, to learn a new pin. Only for maintainers.
 pub fn fetch_unverified(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
+    fetch_with_cancel(asset, &Cancel::new())
+}
+
+fn fetch_with_cancel(asset: &Asset<'_>, cancel: &Cancel) -> Result<Vec<u8>, Error> {
     if !asset.url.starts_with("https://") {
         return Err(Error::Network(format!("{} is not https", asset.url)));
     }
-    match asset.member {
-        None => remote::Http::new(asset.url).whole(),
-        Some(member) => {
-            let source = remote::Http::new(asset.url);
-            read_member(source, member)
-        }
+    let source = remote::Http::new(asset.url);
+    let _transfer = cancel.attach(&source.agent).ok_or(Error::Cancelled)?;
+    let result = match asset.member {
+        None => source.whole(),
+        Some(member) => read_member(source, member),
+    };
+    if cancel.is_cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        result
     }
 }
 

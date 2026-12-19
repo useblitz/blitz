@@ -389,10 +389,44 @@ fn dimensions(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-/// Queue a write for the PTY without blocking the parser or ending the session. A full queue
-/// means the program is not reading; dropping the write keeps memory bounded.
-fn enqueue_write(writer: &Sender<Vec<u8>>, bytes: Vec<u8>) -> bool {
-    writer.try_send(bytes).is_ok()
+/// Bound pending bytes instead of the number of keystrokes. A single wake covers all
+/// writes accumulated while the PTY is busy. Never hold the buffer lock during PTY I/O.
+struct PtyWriter {
+    pending: Arc<Mutex<Vec<u8>>>,
+    wake: Sender<()>,
+}
+
+impl PtyWriter {
+    fn new() -> (Self, Receiver<()>) {
+        let (wake, ready) = async_channel::bounded(1);
+        (
+            Self {
+                pending: Arc::default(),
+                wake,
+            },
+            ready,
+        )
+    }
+
+    fn enqueue(&self, bytes: Vec<u8>) -> bool {
+        const LIMIT: usize = 8 << 20;
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.wake.is_closed() || bytes.len() > LIMIT.saturating_sub(pending.len()) {
+            return false;
+        }
+        if pending.is_empty() {
+            *pending = bytes;
+        } else {
+            pending.extend_from_slice(&bytes);
+        }
+        !matches!(
+            self.wake.try_send(()),
+            Err(async_channel::TrySendError::Closed(_))
+        )
+    }
 }
 
 fn run(
@@ -468,11 +502,20 @@ fn run(
         let _ = output.send_end();
     });
     // The writer must never block the parser. ConPTY can request a response before the prompt.
-    let (writer, input) = async_channel::bounded::<Vec<u8>>(256);
+    let (writer, input) = PtyWriter::new();
     {
+        let pending = writer.pending.clone();
         let queue = queue.clone();
         thread::spawn(move || {
-            while let Ok(bytes) = input.recv_blocking() {
+            while input.recv_blocking().is_ok() {
+                let bytes = std::mem::take(
+                    &mut *pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                if bytes.is_empty() {
+                    continue;
+                }
                 if write.write_all(&bytes).and_then(|_| write.flush()).is_ok() {
                     diag::stage(id, Stage::PtyWritten);
                 } else {
@@ -518,14 +561,14 @@ fn run(
                             .set_options_from_terminal(&screen.term)
                             .encode_to_vec(&event, &mut bytes)?;
                         screen.term.scroll_viewport(ScrollViewport::Bottom);
-                        if !enqueue_write(&writer, bytes) {
+                        if !writer.enqueue(bytes) {
                             diag::session(id, Log::InputRejected);
                         }
                         work = true;
                     }
                     QueueItem::Control(Message::Input(bytes)) => {
                         screen.term.scroll_viewport(ScrollViewport::Bottom);
-                        if !enqueue_write(&writer, bytes) {
+                        if !writer.enqueue(bytes) {
                             diag::session(id, Log::InputRejected);
                         }
                         work = true;
@@ -553,7 +596,7 @@ fn run(
                         };
                         match bytes {
                             // A program too busy to read can miss a wheel step.
-                            Some(bytes) => drop(enqueue_write(&writer, bytes)),
+                            Some(bytes) => drop(writer.enqueue(bytes)),
                             None => screen
                                 .term
                                 .scroll_viewport(ScrollViewport::Delta(-(lines as isize))),
@@ -563,6 +606,7 @@ fn run(
                     QueueItem::Control(Message::Resize(cols, rows)) => {
                         let next = dimensions(cols, rows);
                         if (next.cols, next.rows) != (size.cols, size.rows) {
+                            screen.invalidate_search();
                             screen.term.resize(next.cols, next.rows, 8, 17)?;
                             if let Some(pty) = master.as_ref() {
                                 pty.resize(next)?;
@@ -592,7 +636,7 @@ fn run(
                 }
                 for event in screen.term.events() {
                     if let Event::PtyWrite(bytes) = event {
-                        let _ = enqueue_write(&writer, bytes);
+                        let _ = writer.enqueue(bytes);
                     }
                 }
             }
@@ -692,12 +736,16 @@ mod tests {
     }
 
     #[test]
-    fn a_saturated_writer_queue_drops_instead_of_failing() {
-        let (writer, input) = async_channel::bounded(1);
-        assert!(enqueue_write(&writer, vec![1]));
-        assert!(!enqueue_write(&writer, vec![2]));
-        assert_eq!(input.try_recv(), Ok(vec![1]));
-        assert!(enqueue_write(&writer, vec![3]));
+    fn a_busy_writer_batches_keystrokes_in_order_and_bounds_bytes() {
+        let (writer, input) = PtyWriter::new();
+        for i in 0..1024 {
+            assert!(writer.enqueue(vec![i as u8]));
+        }
+        assert!(!writer.enqueue(vec![0; 8 << 20]));
+        assert_eq!(input.try_recv(), Ok(()));
+        assert!(input.is_empty());
+        let bytes = writer.pending.lock().expect("pending input");
+        assert!(bytes.iter().copied().eq((0..1024).map(|i| i as u8)));
     }
 
     #[test]

@@ -109,8 +109,6 @@ enum Slow {
     },
 }
 
-const SLOW_BACKLOG: usize = 64;
-
 #[derive(Default)]
 struct State {
     sessions: HashMap<SessionId, Entry>,
@@ -247,7 +245,7 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
             }
         }
     });
-    let (slow, slow_rx) = mpsc::channel::<Slow>(SLOW_BACKLOG);
+    let (slow, slow_rx) = mpsc::channel::<Slow>(protocol::SLOW_BACKLOG);
     let slow_task = tokio::spawn(serve_slow(slow_rx, out.clone()));
     let mut views = HashMap::new();
     let mut read_buf = Vec::new();
