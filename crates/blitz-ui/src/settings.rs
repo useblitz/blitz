@@ -500,6 +500,8 @@ pub enum Target {
     Next,
     Skip,
     PluginInstall,
+    /// Opens the folder installed plugins live in.
+    PluginsFolder,
     /// Shows or hides a plugin's details, by catalog index.
     Plugin(usize),
     PluginSwitch(usize),
@@ -805,6 +807,7 @@ impl Blitz {
             }
             Target::File => self.open_settings_file(cx),
             Target::PluginInstall => {}
+            Target::PluginsFolder => self.open_plugins_folder(cx),
             Target::PluginSetting(plugin_index, setting_index) => {
                 let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
                 else {
@@ -966,7 +969,7 @@ impl Blitz {
             order.push(Target::Update);
         } else if self.settings.group == PLUGINS_GROUP && self.settings.query.text.trim().is_empty()
         {
-            order.push(Target::PluginInstall);
+            order.extend([Target::PluginInstall, Target::PluginsFolder]);
             for (index, plugin) in self.managed_plugins() {
                 order.extend([Target::Plugin(index), Target::PluginSwitch(index)]);
                 if self.settings.open_plugins.contains(&plugin.id) {
@@ -1007,7 +1010,9 @@ impl Blitz {
                 .settings
                 .scroll
                 .scroll_to_item(STEPS[0].1.len() + choice.map_or(2, |i| i + 3)),
+            // The message comes first, then the install field, the heading and the plugins.
             Target::PluginInstall => self.settings.scroll.scroll_to_item(1),
+            Target::PluginsFolder => self.settings.scroll.scroll_to_item(2),
             // The message comes first, then the Automatic updates row, then the check row.
             Target::Update => self.settings.scroll.scroll_to_item(2),
             Target::Plugin(i)
@@ -1017,7 +1022,7 @@ impl Blitz {
             | Target::PluginSettingReset(i, _)
             | Target::PluginRemove(i) => {
                 if let Some(row) = self.managed_plugins().position(|(index, _)| index == i) {
-                    self.settings.scroll.scroll_to_item(row + 2);
+                    self.settings.scroll.scroll_to_item(row + 3);
                 }
             }
             _ => {}
@@ -1084,6 +1089,25 @@ impl Blitz {
             }
         })
         .detach();
+    }
+
+    /// Opens the folder installed plugins live in with the system's file manager, creating it
+    /// first so the button works before any plugin is installed.
+    fn open_plugins_folder(&mut self, cx: &mut Context<Self>) {
+        let opened = blitz_plugins::install::plugins_dir()
+            .ok_or_else(|| "No data folder was found".to_owned())
+            .and_then(|dir| {
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                Ok(dir)
+            });
+        match opened {
+            Ok(dir) => cx.open_with_system(&dir),
+            Err(error) => {
+                let msg = self.format(Text::PluginsFolderFailed, &[("error", &error)]);
+                self.settings.plugin_status = Some((true, msg));
+                cx.notify();
+            }
+        }
     }
 
     /// Downloads and installs a plugin from a GitHub repository off the UI thread.

@@ -128,7 +128,8 @@ before that finishes start without it.
 More tool plugins, such as Starship, Oh My Posh, zoxide, fzf, bat and hollywood, are not part
 of Blitz. Install one under **Settings → Plugins** from its repository. Its settings then
 appear under its row, and plugins that hook a prompt or key bindings do so in PowerShell,
-Nushell and Xonsh.
+Nushell and Xonsh. **Plugins folder**, beside the Installed plugins heading, opens the folder
+installed plugins live in, where you can also place a plugin folder by hand.
 
 ## Search and links
 

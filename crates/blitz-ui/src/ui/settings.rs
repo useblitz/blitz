@@ -974,6 +974,50 @@ fn plugin_install(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
         .child(div().text_color(color).child(note))
 }
 
+/// The heading over the installed plugins, in the accent like the group headings of search
+/// results, with a bordered Plugins folder button at its end that opens the folder installed
+/// plugins live in. Element puts a section's action at the end of its heading, as Sessions
+/// does with its sign-out action; the button has the Updates page's settings-control style.
+fn plugins_heading(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
+    let p = app.palette();
+    let keyboard = app.settings.keyboard_navigation && app.settings.focus == Target::PluginsFolder;
+    let action = div()
+        .id("plugins-folder")
+        .flex_none()
+        .h(px(INPUT_HEIGHT))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(p.radius))
+        .border_1()
+        .border_color(p.border())
+        .text_color(p.fg())
+        .cursor_pointer()
+        .hover(move |d| d.bg(p.hover()))
+        .when(keyboard, |d| d.bg(p.hover()))
+        .on_click(cx.listener(|app, _: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            app.activate_setting(Target::PluginsFolder, w, cx);
+        }))
+        .child(app.tr(Text::PluginsFolder));
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .px(px(8.))
+        .pb(px(4.))
+        .child(
+            div()
+                .min_w_0()
+                .text_ellipsis()
+                .text_color(p.accent())
+                .child(app.tr(Text::InstalledPlugins)),
+        )
+        .child(action)
+}
+
 /// The Updates page below the updates toggle: one settings row naming the running version,
 /// with the last check's outcome as its muted line and a bordered button at its end, then
 /// the shipped changelog. The button reads Check now, stays disabled while a check or
@@ -1258,6 +1302,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         );
     if setup.is_none() && !searching && group == crate::settings::PLUGINS_GROUP {
         list = list.child(plugin_install(app, cx));
+        list = list.child(plugins_heading(app, cx));
         let plugins: Vec<_> = app
             .managed_plugins()
             .map(|(index, plugin)| (index, plugin.clone()))

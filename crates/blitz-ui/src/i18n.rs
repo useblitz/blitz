@@ -265,6 +265,9 @@ texts! {
     PluginInstalling => ("plugins.installing", "Installing…"),
     PluginInstalled => ("plugins.installed", "Installed {name}. Allow its permissions below."),
     PluginRemove => ("plugins.remove", "Remove"),
+    InstalledPlugins => ("plugins.installed_title", "Installed plugins"),
+    PluginsFolder => ("plugins.folder", "Plugins folder"),
+    PluginsFolderFailed => ("plugins.folder_failed", "The plugins folder could not be opened. {error}"),
     PluginSettingsNewTabs => (
         "plugins.settings_new_tabs",
         "Changes apply to new tabs.",

@@ -25,6 +25,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Apply bundled speed and resilience settings for common tools (Git, npm, Cargo, pip,
   uv, Yarn and pnpm) to new tabs, only for variables not already set. Turn the feature
   off with `terminal.tool_rulesets`.
+- Add an Installed plugins heading to Settings > Plugins with a Plugins folder button that
+  opens the folder installed plugins live in.
 
 ### Changed
 

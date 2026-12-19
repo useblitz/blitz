@@ -161,11 +161,17 @@ disclosure: any number of rows may be open, and Enter or Space toggles them.
 - **Install.** One text field with GitHub's mark in front takes `owner/repo` or a URL. Enter
   installs, and an Install button appears inside the field once it has text. The line below
   explains permissions, then shows the result.
+- **Installed plugins heading.** An accent heading like the search results' group headings
+  separates the field from the list, with a bordered Plugins folder button at its end that opens
+  the install folder in the file manager. Element puts a section's action at the end of its
+  heading, as `SettingsSubsection` does with Sessions' sign-out action, and Affect UI's
+  [Card](https://www.affectui.com/components/card) header pairs a title with an end action the
+  same way. The button has the Updates page's settings-control style, at input height.
 - **Only what can be managed.** The list holds plugins that run code and plugins the user
   installed. Themes, fonts, shells, sounds and languages that ship with Blitz are chosen in their
   own settings and are not repeated here. Nothing is labeled by origin.
-- **Keyboard.** Tab or the arrows visit the field, each row, its switch, and, when open, every
-  permission and Remove.
+- **Keyboard.** Tab or the arrows visit the field, the Plugins folder button, each row, its
+  switch, and, when open, every permission and Remove.
 - **Plugin settings.** A plugin may declare settings, shown after the permissions in the
   same nested rail: a toggle uses the settings switch, a choice the checked menu anchored
   under its control, and text the inline edit that commits on Enter or blur and cancels on
