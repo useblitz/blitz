@@ -7,8 +7,8 @@
 //! moment, or at once when a question is asked.
 
 use blitz_ai::{
-    Endpoint,
-    local::{Server, ServerConfig},
+    Cancel as AiCancel, Endpoint,
+    local::{Server, ServerConfig, StartError},
 };
 use blitz_plugins::{Catalog, Model, ModelRuntime};
 use std::{
@@ -34,10 +34,35 @@ pub(crate) enum Phase {
     Failed(String),
 }
 
+#[derive(Clone)]
+struct Stop {
+    download: blitz_fetch::Cancel,
+    loading: AiCancel,
+}
+
+impl Stop {
+    fn new() -> Self {
+        Self {
+            download: blitz_fetch::Cancel::new(),
+            loading: AiCancel::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.download.cancel();
+        self.loading.cancel();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.download.is_cancelled() || self.loading.is_cancelled()
+    }
+}
+
 #[derive(Default)]
 struct State {
     phase: Option<Phase>,
     server: Option<Server>,
+    stop: Option<Stop>,
     /// Bumped on every start and stop, so a stale preparation discards its result.
     generation: u64,
 }
@@ -103,9 +128,11 @@ impl Builtin {
         ) {
             return;
         }
+        let stop = Stop::new();
         let generation = {
             let mut state = self.lock();
             state.generation += 1;
+            state.stop = Some(stop.clone());
             state.phase = Some(Phase::Downloading {
                 done: 0,
                 total: model.0.spec.size,
@@ -116,11 +143,12 @@ impl Builtin {
         let spawned = std::thread::Builder::new()
             .name("blitz-model".into())
             .spawn(move || {
-                let result = this.prepare(&model, generation);
+                let result = this.prepare(&model, generation, &stop);
                 let mut state = this.lock();
                 if state.generation != generation {
                     return;
                 }
+                state.stop = None;
                 match result {
                     Ok(server) => {
                         state.server = Some(server);
@@ -130,18 +158,23 @@ impl Builtin {
                 }
             });
         if let Err(error) = spawned {
-            self.lock().phase = Some(Phase::Failed(error.to_string()));
+            let mut state = self.lock();
+            state.stop = None;
+            state.phase = Some(Phase::Failed(error.to_string()));
         }
     }
 
-    /// Stops the model and frees its memory. Downloads in progress finish unused.
+    /// Stops the model, frees its memory and cancels any download or model load in progress.
     pub fn stop(&self) {
-        let server = {
+        let (server, stop) = {
             let mut state = self.lock();
             state.generation += 1;
             state.phase = None;
-            state.server.take()
+            (state.server.take(), state.stop.take())
         };
+        if let Some(stop) = stop {
+            stop.cancel();
+        }
         drop(server);
     }
 
@@ -156,9 +189,20 @@ impl Builtin {
     }
 
     /// Blocks: installs the runtime, downloads the model and starts the server.
-    fn prepare(&self, model: &(Model, ModelRuntime), generation: u64) -> Result<Server, String> {
+    fn prepare(
+        &self,
+        model: &(Model, ModelRuntime),
+        generation: u64,
+        stop: &Stop,
+    ) -> Result<Server, String> {
         let (model, runtime) = model;
+        if stop.is_cancelled() {
+            return Err("stopped".into());
+        }
         runtime.prepare().map_err(|error| error.to_string())?;
+        if stop.is_cancelled() {
+            return Err("stopped".into());
+        }
         let store = blitz_fetch::Store::locate().ok_or("there is no data folder")?;
         let spec = &model.spec;
         let file = blitz_fetch::LargeFile {
@@ -168,15 +212,21 @@ impl Builtin {
         };
         let shown = std::cell::Cell::new(0);
         let path = store
-            .fetch_large(&model.plugin, spec.file_name(), &file, &|done, total| {
-                // Coarse steps keep the lock quiet during a fast download.
-                if done == total || done >= shown.get() + (8 << 20) {
-                    shown.set(done);
-                    self.set(generation, Phase::Downloading { done, total });
-                }
-            })
+            .fetch_large_cancellable(
+                &model.plugin,
+                spec.file_name(),
+                &file,
+                &|done, total| {
+                    // Coarse steps keep the lock quiet during a fast download.
+                    if done == total || done >= shown.get() + (8 << 20) {
+                        shown.set(done);
+                        self.set(generation, Phase::Downloading { done, total });
+                    }
+                },
+                &stop.download,
+            )
             .map_err(|error| error.to_string())?;
-        if !self.set(generation, Phase::Starting) {
+        if stop.is_cancelled() || !self.set(generation, Phase::Starting) {
             return Err("stopped".into());
         }
         let config = ServerConfig {
@@ -185,7 +235,11 @@ impl Builtin {
             context: spec.context,
             args: spec.args.clone(),
         };
-        Server::start(&config, LOAD_TIMEOUT).map_err(|error| error.to_string())
+        match Server::start_cancellable(&config, LOAD_TIMEOUT, &stop.loading) {
+            Ok(server) => Ok(server),
+            Err(StartError::Cancelled) => Err("stopped".into()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -210,5 +264,19 @@ mod tests {
         assert!(!builtin.set(generation, Phase::Ready));
         assert_eq!(builtin.phase(), Phase::Idle);
         assert!(builtin.endpoint().is_none());
+    }
+
+    #[test]
+    fn stopping_cancels_download_and_model_loading() {
+        let builtin = Builtin::new(&Catalog::default());
+        let stop = Stop::new();
+        let download = stop.download.clone();
+        let loading = stop.loading.clone();
+        builtin.lock().stop = Some(stop);
+        builtin.stop();
+        assert!(download.is_cancelled());
+        assert!(loading.is_cancelled());
+        assert_eq!(builtin.phase(), Phase::Idle);
+        assert!(builtin.lock().stop.is_none());
     }
 }

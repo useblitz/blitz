@@ -1,0 +1,20 @@
+id = "blitz.intel-one-mono"
+name = "Intel One Mono"
+version = "0.1.0"
+description = "Intel One Mono 1.5.0, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Intel One Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/intel/intel-one-mono/releases/download/V1.5.0/intel-one-mono-ttf.zip"
+files = [
+    { path = "intel-one-mono-ttf/IntelOneMono-Regular.ttf", sha256 = "4f7c53457806dd33fcb297f94313fd2c266bc912265a59ec55c93e4de57df3cd" },
+    { path = "intel-one-mono-ttf/IntelOneMono-Bold.ttf", sha256 = "dbc7aea81749bf871df972433e8ece09ca428d68bcdeb0a2bf2569c4f1f7bded" },
+    { path = "intel-one-mono-ttf/IntelOneMono-Italic.ttf", sha256 = "3da45bb3e32262a9f901a4ae6c098b46bfa4b453ad976ef592d85e3c0328974b" },
+    { path = "intel-one-mono-ttf/IntelOneMono-BoldItalic.ttf", sha256 = "3a9525a7b160abed3054a8f24b91b3de53fb31072000dd9a333a08b050edeaae" },
+]

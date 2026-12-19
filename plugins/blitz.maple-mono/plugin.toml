@@ -1,0 +1,20 @@
+id = "blitz.maple-mono"
+name = "Maple Mono"
+version = "0.1.0"
+description = "Maple Mono 7.9, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Maple Mono"
+kind = "monospace"
+license = "OFL-1.1"
+archive = "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMono-TTF.zip"
+files = [
+    { path = "MapleMono-Regular.ttf", sha256 = "369583f0b555f33bdb6fdbcc2a6840a7a61a1d72c008a57a665baa36d7d5adf6" },
+    { path = "MapleMono-Bold.ttf", sha256 = "e0623db6219886ce8906f440b9668acc7fab96b94e4036ac7a27809cd4bb72d7" },
+    { path = "MapleMono-Italic.ttf", sha256 = "fde2a23a7062923761ac0e3c718718c181bdb9865325430175819eb55a495e90" },
+    { path = "MapleMono-BoldItalic.ttf", sha256 = "c9d6a8f203c86409aa63eb2b5716bd854819e481a8bdbe0bba1f7a476e59080f" },
+]

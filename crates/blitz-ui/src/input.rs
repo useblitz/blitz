@@ -363,6 +363,9 @@ impl Blitz {
     }
 
     pub fn editor(&self) -> Option<&TextEdit> {
+        if let Some(menu) = self.menu.as_ref().filter(|menu| menu.typing()) {
+            return menu.tester.as_ref().map(|tester| &tester.edit);
+        }
         if let Some(query) = self.menu.as_ref().and_then(|menu| menu.query.as_ref()) {
             return Some(query);
         }
@@ -386,6 +389,13 @@ impl Blitz {
     pub fn editor_mut(&mut self) -> Option<&mut TextEdit> {
         let settings = self.editing_settings();
         let asking = self.ask().is_some();
+        if self.menu.as_ref().is_some_and(crate::menu::Menu::typing) {
+            return self
+                .menu
+                .as_mut()
+                .and_then(|menu| menu.tester.as_mut())
+                .map(|tester| &mut tester.edit);
+        }
         if let Some(query) = self.menu.as_mut().and_then(|menu| menu.query.as_mut()) {
             return Some(query);
         }
@@ -436,6 +446,9 @@ impl Blitz {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let cmd = cfg!(target_os = "macos") && m.platform;
+        if self.settings.preparing {
+            return true;
+        }
         if command_bar_key(key, m, cfg!(target_os = "macos"))
             && self.composition.is_empty()
             && self.editor().is_none_or(|edit| edit.marked.is_none())
@@ -474,6 +487,24 @@ impl Blitz {
             }
             return true;
         }
+        if let Some(menu) = &mut self.menu
+            && let Some(tester) = menu.tester.as_mut().filter(|tester| tester.typing)
+        {
+            if tester.edit.marked.is_some() {
+                return false;
+            }
+            match key {
+                // Escape and Tab hand the keys back to the menu; the specimen stays open.
+                "escape" | "tab" => tester.typing = false,
+                "enter" => {
+                    tester.edit.replace(None, "\n");
+                    w.notify_text_input_changed(&self.focus);
+                }
+                "up" | "down" => {}
+                _ => return self.edit_key(e, w, cx),
+            }
+            return true;
+        }
         if let Some(menu) = &mut self.menu {
             if let Some(query) = &menu.query {
                 if query.marked.is_some() {
@@ -489,7 +520,8 @@ impl Blitz {
                         }
                         "tab" => {
                             if let Some(current) = menu.bar_mode()
-                                && self.can_cycle_bar()
+                                && (self.can_cycle_bar()
+                                    || current == crate::menu::BarMode::PluginSearch)
                             {
                                 let next = if m.shift {
                                     current.prev()
@@ -513,6 +545,9 @@ impl Blitz {
                         && let Some(menu) = &mut self.menu
                     {
                         menu.filter();
+                    }
+                    if handled {
+                        self.bar_query_changed(cx);
                     }
                     return handled;
                 }
@@ -593,6 +628,9 @@ impl Blitz {
         if settings && self.editor().is_some_and(|edit| edit.marked.is_some()) {
             return false;
         }
+        if self.gated() && (global || ((m.control || cmd) && key == "f")) {
+            return true;
+        }
         if settings && global {
             self.commit_setting(cx);
         }
@@ -609,7 +647,13 @@ impl Blitz {
                 }
                 "escape" => {
                     if self.settings.draft.take().is_none() {
-                        self.settings.clear_search();
+                        if self.gated() {
+                            return true;
+                        } else if self.settings.setup.is_some() {
+                            self.activate_setting(Target::Skip, w, cx);
+                        } else {
+                            self.settings.clear_search();
+                        }
                     }
                 }
                 "enter" if self.settings.draft.is_some() => self.commit_setting(cx),
@@ -649,7 +693,7 @@ impl Blitz {
                         self.step_setting(field, key == "up", cx);
                     }
                 }
-                "enter" | "space" if self.editor().is_none() => self.activate_setting(focus, cx),
+                "enter" | "space" if self.editor().is_none() => self.activate_setting(focus, w, cx),
                 "up" | "down" if self.editor().is_none() => self.focus_next_setting(key == "up"),
                 // Let the platform deliver printable text to the input handler.
                 _ if self.editor().is_none() => return false,
@@ -901,7 +945,11 @@ impl EntityInputHandler for Blitz {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if self.menu.as_ref().is_some_and(|menu| menu.query.is_none()) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.query.is_none() && !menu.typing())
+        {
             return None;
         }
         let (range, reversed) = if let Some(edit) = self.editor() {
@@ -946,11 +994,18 @@ impl EntityInputHandler for Blitz {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.menu.as_ref().is_some_and(|menu| menu.query.is_none()) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.query.is_none() && !menu.typing())
+        {
             return;
         }
         self.composition.clear();
         if self.menu.is_none() && self.editing_settings() {
+            if self.settings.setup.is_some() && self.editor().is_none() {
+                return;
+            }
             self.settings.type_to_search(s);
         }
         if let Some(edit) = self.editor_mut() {
@@ -961,6 +1016,7 @@ impl EntityInputHandler for Blitz {
             if self.strip.active() == Some(SETTINGS) && self.settings.focus == Target::Search {
                 self.settings.scroll.set_offset(Point::default());
             }
+            self.bar_query_changed(cx);
             cx.notify();
         } else if let Some(id) = self
             .strip
@@ -981,10 +1037,17 @@ impl EntityInputHandler for Blitz {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.menu.as_ref().is_some_and(|menu| menu.query.is_none()) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.query.is_none() && !menu.typing())
+        {
             return;
         }
         if self.menu.is_none() && self.editing_settings() {
+            if self.settings.setup.is_some() && self.editor().is_none() {
+                return;
+            }
             self.settings.type_to_search(s);
         }
         if let Some(edit) = self.editor_mut() {
@@ -998,6 +1061,7 @@ impl EntityInputHandler for Blitz {
             if let Some(menu) = &mut self.menu {
                 menu.filter();
             }
+            self.bar_query_changed(cx);
         } else {
             if self.strip.active() != Some(SETTINGS) {
                 self.composition = s.into();

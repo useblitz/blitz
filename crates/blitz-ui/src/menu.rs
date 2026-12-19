@@ -10,6 +10,10 @@ pub(super) enum Command {
     OpenBar,
     Recall(TabId, usize),
     RecallDirectory(TabId, usize),
+    /// Switches the Command Bar to a plugin's search (an index into the catalog).
+    BarSearch(usize),
+    /// Inserts an `open` (file) or `cd` (folder) command for a bar-search hit.
+    RecallPath(TabId, usize, bool),
     /// Opens Ask AI, with the Command Bar's text as the question if set.
     Ask(bool),
     SearchScope(bool),
@@ -28,6 +32,8 @@ pub(super) enum Command {
     Restart,
     /// Installs the downloaded update and restarts.
     InstallUpdate,
+    /// Looks for a newer release now, ahead of the automatic schedule.
+    CheckForUpdates,
     DetachAll,
     Tint(TabId, bool, Option<u8>),
     ToggleGroup,
@@ -105,12 +111,17 @@ fn theme_section(label: &str) -> Option<&'static str> {
     [
         "Atom",
         "Blitz",
+        "Claude Code",
+        "DeepSeek Harness",
         "JetBrains",
+        "Mistral Vibe",
         "Neovim",
         "Sublime",
         "TextMate",
+        "Vim",
         "VS Code",
         "Xcode",
+        "Zed",
     ]
     .into_iter()
     .find(|&source| {
@@ -189,7 +200,21 @@ impl Item {
     }
 }
 
+/// Text the Type Tester starts with: a pangram, then the shapes that tell monospace fonts apart.
+pub(super) const SPECIMEN: &str =
+    "Sphinx of black quartz, judge my vow.\n0O 1lI 5S 8B {} [] () => != <= ~/.config";
+
+/// The font menu's Type Tester: a disclosure under the choices that opens to editable text set
+/// in the chosen font. Choosing a font keeps the menu open, so each choice can be tried here.
+pub(super) struct Tester {
+    pub edit: crate::TextEdit,
+    pub open: bool,
+    /// Keys go to the specimen instead of the menu's search.
+    pub typing: bool,
+}
+
 pub(super) struct Menu {
+    pub tester: Option<Tester>,
     pub bar: Option<bar::Bar>,
     pub query: Option<crate::TextEdit>,
     options: Vec<Item>,
@@ -259,7 +284,38 @@ impl Menu {
             .or_else(|| (!self.items.is_empty()).then_some(0));
     }
 
+    /// Whether keys go to the Type Tester.
+    pub fn typing(&self) -> bool {
+        self.tester.as_ref().is_some_and(|tester| tester.typing)
+    }
+
+    /// Opens or closes the Type Tester. Closing it gives the keys back to the search.
+    pub fn toggle_tester(&mut self) {
+        if let Some(tester) = &mut self.tester {
+            tester.open = !tester.open;
+            tester.typing = tester.open;
+        }
+    }
+
+    /// Moves the check to a chosen setting, for menus that stay open after a choice.
+    fn check(&mut self, command: Command) {
+        let Command::Setting(field, _) = command else {
+            return;
+        };
+        for item in self.items.iter_mut().chain(self.options.iter_mut()) {
+            if let Command::Setting(f, _) = item.command
+                && f == field
+            {
+                item.checked = item.command == command;
+            }
+        }
+    }
+
     pub fn filter(&mut self) {
+        // Typing into the Type Tester leaves the search and its results alone.
+        if self.typing() {
+            return;
+        }
         let Some(query) = &self.query else { return };
         let needle = query.text.trim().to_lowercase();
         if self.bar.is_some() {
@@ -284,6 +340,7 @@ impl Menu {
 
     fn at(position: Point<Pixels>, items: Vec<Item>) -> Self {
         Self {
+            tester: None,
             bar: None,
             query: None,
             options: Vec::new(),
@@ -525,20 +582,35 @@ impl Blitz {
         Menu::at(position, items)
     }
 
-    /// The top-left Blitz application menu: Settings, Plugins, Restart, and Detach.
-    pub fn app_menu(&self, position: Point<Pixels>) -> Menu {
+    /// The top-left Blitz application menu: Settings, Plugins, checking for updates,
+    /// Restart, and Detach. A ready update takes the check row over.
+    pub fn app_menu(&self, position: Point<Pixels>, cx: &Context<Self>) -> Menu {
         use super::ui::icons;
         let shortcut = if cfg!(target_os = "macos") {
             "Cmd+,"
         } else {
             "Ctrl+,"
         };
+        let updater = cx.global::<crate::update::Updater>();
+        let check = match updater.phase() {
+            crate::update::Phase::Ready { .. } => {
+                Item::new(Command::InstallUpdate, self.tr(Text::UpdateReady), "")
+                    .icon(Glyph::Mask(icons::UPDATE))
+            }
+            phase => Item::new(Command::CheckForUpdates, self.tr(Text::CheckForUpdates), "")
+                .icon(Glyph::Mask(icons::UPDATE))
+                .enabled(!matches!(
+                    phase,
+                    crate::update::Phase::Checking | crate::update::Phase::Downloading { .. }
+                )),
+        };
         let items = vec![
             Item::new(Command::OpenSettings, self.tr(Text::Settings), shortcut)
                 .icon(Glyph::Mask(icons::GEAR)),
             Item::new(Command::OpenPlugins, self.tr(Text::GroupPlugins), "")
                 .icon(Glyph::Mask(icons::PLUGINS)),
-            Item::new(Command::Restart, self.tr(Text::Restart), "").group(),
+            check.group(),
+            Item::new(Command::Restart, self.tr(Text::Restart), ""),
             Item::new(Command::DetachAll, self.tr(Text::DetachAll), ""),
         ];
         let mut menu = Menu::at(position, items);
@@ -625,8 +697,10 @@ impl Blitz {
 
     pub fn choices(&self, field: crate::settings::Field, position: Point<Pixels>) -> Menu {
         let current = self.settings.value(field, &self.config.settings);
-        let mut items: Vec<_> = field
-            .options(self)
+        let font = field == crate::settings::Field::Font;
+        let options = field.options(self);
+        let count = options.len();
+        let mut items: Vec<_> = options
             .into_iter()
             .enumerate()
             .map(|(i, label)| {
@@ -634,6 +708,9 @@ impl Blitz {
                 let mut item =
                     Item::new(Command::Setting(field, i), field.display(&label, self), "");
                 item.checked = checked;
+                // A font stays open to be tried in the Type Tester. "Custom font…" closes the
+                // menu to type a name.
+                item.keep_open = font && i + 1 < count;
                 if field == crate::settings::Field::Theme {
                     item.section = theme_section(&label);
                 }
@@ -641,7 +718,15 @@ impl Blitz {
             })
             .collect();
         items.sort_by_key(|item| item.section);
-        Menu::select(position, items)
+        let mut menu = Menu::select(position, items);
+        if font {
+            menu.tester = Some(Tester {
+                edit: crate::TextEdit::new(SPECIMEN.to_owned()),
+                open: false,
+                typing: false,
+            });
+        }
+        menu
     }
 
     /// The ready update: which version and what a restart does to running shells, then the
@@ -790,6 +875,9 @@ impl Blitz {
 
     pub fn execute(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
+        if self.gated() && !matches!(command, Setting(..)) {
+            return;
+        }
         match command {
             OpenBar => self.dispatch(Action::CommandBar(BarMode::Commands), w, cx),
             Recall(id, index) => {
@@ -799,6 +887,24 @@ impl Blitz {
                     && item.command == command
                 {
                     self.paste_text(&item.label);
+                }
+            }
+            BarSearch(index) => {
+                self.dispatch(Action::BarSearch(index), w, cx);
+            }
+            RecallPath(id, index, folder) => {
+                if let Some(menu) = self.menu.take()
+                    && self.strip.active() == Some(id)
+                    && let Some(item) = menu.options.get(index)
+                    && item.command == command
+                    && let Some(tab) = self.live.get(&id)
+                {
+                    let cmd = if folder {
+                        crate::history::cd_command(&tab.launch, &item.label)
+                    } else {
+                        crate::history::open_command(&tab.launch, &item.label)
+                    };
+                    self.paste_text(&cmd);
                 }
             }
             RecallDirectory(id, index) => {
@@ -841,6 +947,16 @@ impl Blitz {
             }
             // Every window takes part, so this one must not be mid-update.
             InstallUpdate => cx.defer(crate::update::restart),
+            CheckForUpdates => {
+                // Show the outcome even when there is no download to put in the ribbon.
+                cx.global::<crate::update::Updater>().check_now();
+                self.finish_rename();
+                self.composition.clear();
+                self.settings.select_group(crate::settings::UPDATES_GROUP);
+                self.settings.scroll.scroll_to_item(0);
+                self.select(crate::SETTINGS);
+                self.settings.focus = crate::settings::Target::Idle;
+            }
             DetachAll => {
                 self.persist();
                 cx.quit();
@@ -873,6 +989,7 @@ impl Blitz {
                 }
             }
             OpenSettings => {
+                self.settings.setup = None;
                 self.finish_rename();
                 self.composition.clear();
                 self.select(crate::SETTINGS);
@@ -887,7 +1004,12 @@ impl Blitz {
             }
             OpenPluginTab(index) => self.open_plugin_tab(index, w, cx),
             SettingsFile => self.open_settings_file(cx),
-            Setting(field, index) => self.choose_setting(field, index, cx),
+            Setting(field, index) => {
+                self.choose_setting(field, index, cx);
+                if let Some(menu) = &mut self.menu {
+                    menu.check(command);
+                }
+            }
             Category(group) => self.settings.select_group(group),
             Rename(id) => self.dispatch(Action::Rename(id), w, cx),
             Duplicate(id) => self.duplicate(id, w, cx),
@@ -975,6 +1097,41 @@ mod tests {
         assert!(admin_item("New admin shell".into(), false, false).is_none());
     }
     #[test]
+    fn a_kept_open_choice_moves_the_check_and_the_tester_keeps_the_search() {
+        use crate::settings::Field::Font;
+        let items = (0..3)
+            .map(|i| {
+                let mut item = Item::new(Command::Setting(Font, i), format!("Font {i}"), "");
+                item.checked = i == 0;
+                item
+            })
+            .collect();
+        let mut menu = Menu::at(Default::default(), items);
+        menu.query = Some(crate::TextEdit::new("Font".into()));
+        menu.options = menu.items.clone();
+        menu.tester = Some(Tester {
+            edit: crate::TextEdit::new(SPECIMEN.into()),
+            open: false,
+            typing: false,
+        });
+        menu.check(Command::Setting(Font, 2));
+        let checked: Vec<bool> = menu.items.iter().map(|item| item.checked).collect();
+        assert_eq!(checked, [false, false, true]);
+        assert!(menu.options[2].checked && !menu.options[0].checked);
+
+        menu.toggle_tester();
+        assert!(menu.typing());
+        menu.items.clear();
+        // Typing into the specimen does not refilter the choices.
+        menu.filter();
+        assert!(menu.items.is_empty());
+        menu.toggle_tester();
+        assert!(!menu.typing());
+        menu.filter();
+        assert_eq!(menu.items.len(), 3);
+    }
+
+    #[test]
     fn theme_rows_omit_redundant_sources_but_keep_blitz_names() {
         for (source, name, expected) in [
             ("Blitz", "Blitz Dark", "Blitz Dark"),
@@ -996,6 +1153,15 @@ mod tests {
             ("OS", "Ubuntu", "Ubuntu"),
             ("OS", "macOS Basic", "macOS Basic"),
             ("Xcode", "Xcode High Contrast Dark", "High Contrast Dark"),
+            ("Vim", "Vim Peachpuff", "Peachpuff"),
+            (
+                "Claude Code",
+                "Claude Code Dark Daltonized",
+                "Dark Daltonized",
+            ),
+            ("DeepSeek Harness", "DeepSeek Harness Light", "Light"),
+            ("Mistral Vibe", "Mistral Vibe Dark", "Dark"),
+            ("Zed", "Zed Gruvbox Dark Hard", "Gruvbox Dark Hard"),
         ] {
             let mut item = Item::new(Command::Setting(crate::settings::Field::Theme, 0), name, "");
             item.section = theme_section(name);

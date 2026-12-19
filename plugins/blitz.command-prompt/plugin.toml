@@ -10,6 +10,7 @@ os = ["windows"]
 [[contributes.shells]]
 id = "cmd"
 name = "Command Prompt"
+description = "The classic Windows shell, cmd.exe. Runs batch files and old instructions as written."
 icon = "cmd.png"
 program = ["${SystemRoot}\\System32\\cmd.exe", "cmd"]
 env = { PROMPT = "$E]9;9;$P$E\\$P$G" }

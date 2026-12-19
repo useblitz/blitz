@@ -24,7 +24,7 @@ Development has been verified on Windows. Feedback from macOS and Linux users is
 - **Find a command or its output.** Search shell history in the Command Bar, filter tabs
   by title, or search scrollback with plain text or regular expressions.
 - **Choose your shell.** Use a local shell or let Blitz download and verify a private copy
-  of PowerShell or Nushell on first use.
+  of PowerShell, Nushell or Xonsh on first use, plus opt-in tools such as hyperfine.
 - **Make it your own.** Change themes, fonts, and layout without restarting. Enable
   optional WebAssembly plugins such as SQLite Browser under **Settings → Plugins**.
 

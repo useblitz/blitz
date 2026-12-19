@@ -44,6 +44,9 @@ Xcode Dusk and Xcode Sunset. Also include TextMate Twilight and Mac Classic, Ato
 and One Light, JetBrains Darcula and IntelliJ Light, and Neovim Tokyo Night, Tokyo Night Storm
 and Tokyo Night Day. Include VS Code Dark+, Light+ and Dark Modern, and an OS section with Campbell, Ubuntu and
 macOS Basic.
+Include Vim Desert, Elflord, Peachpuff and Murphy, plus Zed's One, Ayu and Gruvbox variants.
+Include dark and light themes from Claude Code, DeepSeek Harness and Mistral Vibe, plus
+Claude Code's two Daltonized variants.
 Localize interface strings through language plugins, with German included.
 
 Show full-screen programs on the theme's background by default, with an opt-out.

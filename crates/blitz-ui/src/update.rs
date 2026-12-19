@@ -36,6 +36,10 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often the service looks at its schedule and the setting.
 pub(crate) const POLL: Duration = Duration::from_secs(5);
+/// The running release's version.
+pub(crate) const CURRENT: &str = env!("CARGO_PKG_VERSION");
+/// The changelog shipped with this build, so the Updates page works offline.
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 /// The programs a release replaces, by file name.
 fn programs() -> [String; 2] {
@@ -71,11 +75,27 @@ impl Manifest {
         if !newer(&self.version, current) {
             return None;
         }
-        let asset = self.assets.get(&platform())?;
-        let format = asset.url.ends_with(".zip") || asset.url.ends_with(".tar.gz");
-        let pinned =
-            asset.sha256.len() == 64 && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit());
-        (asset.url.starts_with(RELEASES) && format && pinned && asset.size > 0).then_some(asset)
+        let (major, minor, patch) = version(&self.version)?;
+        if self.version != format!("{major}.{minor}.{patch}") {
+            return None;
+        }
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            "macos-aarch64" | "linux-x86_64" => "tar.gz",
+            _ => return None,
+        };
+        let expected = format!(
+            "{RELEASES}v{}/blitz-{}-{platform}.{extension}",
+            self.version, self.version
+        );
+        let asset = self.assets.get(&platform)?;
+        let pinned = asset.sha256.len() == 64
+            && asset
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        (asset.url == expected && pinned && asset.size > 0).then_some(asset)
     }
 }
 
@@ -113,8 +133,14 @@ fn managed(install: &Path) -> bool {
 /// Where the update stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// Nothing to show: not checked yet, checking, up to date, or updates are off.
+    /// Nothing to show: not checked yet, or updates are off.
     Idle,
+    /// A release manifest is being read, before any download starts.
+    Checking,
+    /// The last check found no newer release.
+    UpToDate,
+    /// The last check could not finish, with the reason from the fetch layer.
+    Failed(String),
     /// A newer release downloads, in bytes of its archive.
     Downloading {
         version: String,
@@ -123,6 +149,78 @@ pub(crate) enum Phase {
     },
     /// The new programs are unpacked and replace the old ones on restart.
     Ready { version: String, keeps_shells: bool },
+}
+
+/// One version's notes from the changelog: its heading and, per section, its entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReleaseNote {
+    pub heading: String,
+    pub sections: Vec<(String, Vec<String>)>,
+}
+
+/// The embedded changelog, parsed once.
+pub(crate) fn changelog() -> &'static [ReleaseNote] {
+    static NOTES: std::sync::OnceLock<Vec<ReleaseNote>> = std::sync::OnceLock::new();
+    NOTES.get_or_init(|| parse_changelog(CHANGELOG))
+}
+
+/// Reads Keep a Changelog headings and bullets into plain display text. Wrapped bullet
+/// lines (indented in the file) join the entry they continue; prose outside lists is
+/// left out, as the page has no room for the changelog's introduction.
+fn parse_changelog(text: &str) -> Vec<ReleaseNote> {
+    let mut releases: Vec<ReleaseNote> = Vec::new();
+    for line in text.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            let heading = heading.replace(['[', ']'], "");
+            releases.push(ReleaseNote {
+                heading: heading.trim().to_owned(),
+                sections: Vec::new(),
+            });
+        } else if let Some(section) = line.strip_prefix("### ") {
+            if let Some(release) = releases.last_mut() {
+                release
+                    .sections
+                    .push((section.trim().to_owned(), Vec::new()));
+            }
+        } else if let Some(entry) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            if let Some((_, entries)) = releases
+                .last_mut()
+                .and_then(|release| release.sections.last_mut())
+            {
+                entries.push(plain(entry));
+            }
+        } else if line.starts_with(|c: char| c.is_whitespace())
+            && !line.trim().is_empty()
+            && let Some((_, entries)) = releases
+                .last_mut()
+                .and_then(|release| release.sections.last_mut())
+            && let Some(entry) = entries.last_mut()
+        {
+            entry.push(' ');
+            entry.push_str(&plain(line.trim()));
+        }
+    }
+    releases.retain(|release| !release.sections.is_empty());
+    releases
+}
+
+/// Markdown emphasis, code spans and links as the plain words they carry.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        let Some(mid) = rest[start..].find("](") else {
+            break;
+        };
+        let Some(end) = rest[start + mid..].find(')') else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(&rest[start + 1..start + mid]);
+        rest = &rest[start + mid + end + 1..];
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace('`', "")
 }
 
 #[derive(Default)]
@@ -204,6 +302,64 @@ impl Updater {
         }
     }
 
+    /// Whether this copy may update itself: release installs rather than package-manager
+    /// owned folders and development builds.
+    pub fn self_updates(&self) -> bool {
+        self.install.is_some()
+    }
+
+    /// Starts a check now, ahead of the schedule and whatever `ui.auto_update` says: asking
+    /// is not the background service. Returns whether one started. Copies that a package
+    /// manager owns, a check already running and a ready update all refuse, so asking twice
+    /// never downloads twice.
+    pub fn check_now(&self) -> bool {
+        let Some(install) = self.install.clone() else {
+            return false;
+        };
+        self.start(&install)
+    }
+
+    fn start(&self, install: &Path) -> bool {
+        {
+            let mut state = self.lock();
+            if state.busy || state.staged.is_some() {
+                return false;
+            }
+            state.busy = true;
+            state.checked = Some(Instant::now());
+            state.phase = Some(Phase::Checking);
+        }
+        let this = self.clone();
+        let install = install.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("blitz-update".into())
+            .spawn(move || {
+                let result = this.prepare(&install);
+                let mut state = this.lock();
+                state.busy = false;
+                match result {
+                    Ok(Some((staged, archive, phase))) => {
+                        state.staged = Some(staged);
+                        state.archive = Some(archive);
+                        state.phase = Some(phase);
+                    }
+                    Ok(None) => state.phase = Some(Phase::UpToDate),
+                    Err(error) => {
+                        // The schedule retries a failed automatic check at the next
+                        // interval; the Updates page shows the reason meanwhile.
+                        eprintln!("blitz: the update could not be prepared: {error}");
+                        state.phase = Some(Phase::Failed(error));
+                    }
+                }
+            });
+        if spawned.is_err() {
+            let mut state = self.lock();
+            state.busy = false;
+            state.phase = Some(Phase::Failed("the check could not start".into()));
+        }
+        true
+    }
+
     /// Starts a check when one is due and returns whether it did.
     pub fn tick(&self, enabled: bool) -> bool {
         let Some(install) = self.install.clone() else {
@@ -217,40 +373,7 @@ impl Updater {
                 && self.started.elapsed() >= FIRST_CHECK
                 && state.checked.is_none_or(|at| at.elapsed() >= INTERVAL)
         };
-        if !due {
-            return false;
-        }
-        {
-            let mut state = self.lock();
-            state.busy = true;
-            state.checked = Some(Instant::now());
-        }
-        let this = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("blitz-update".into())
-            .spawn(move || {
-                let result = this.prepare(&install);
-                let mut state = this.lock();
-                state.busy = false;
-                match result {
-                    Ok(Some((staged, archive, phase))) => {
-                        state.staged = Some(staged);
-                        state.archive = Some(archive);
-                        state.phase = Some(phase);
-                    }
-                    Ok(None) => state.phase = None,
-                    Err(error) => {
-                        // A failed check is retried at the next interval; the indicator only
-                        // reports downloads, so the reason goes to the log.
-                        eprintln!("blitz: the update could not be prepared: {error}");
-                        state.phase = None;
-                    }
-                }
-            });
-        if spawned.is_err() {
-            self.lock().busy = false;
-        }
-        true
+        due && self.start(&install)
     }
 
     /// Blocks: reads the manifest and, for a newer release, downloads and unpacks it. Returns
@@ -289,8 +412,15 @@ impl Updater {
             .map_err(|e| e.to_string())?;
         let programs = programs();
         let names: Vec<&str> = programs.iter().map(String::as_str).collect();
-        let staged =
-            Staged::unpack(&archive, &asset.url, install, &names).map_err(|e| e.to_string())?;
+        let staged = Staged::unpack(
+            &archive,
+            &asset.url,
+            install,
+            &names,
+            asset.size,
+            &asset.sha256,
+        )
+        .map_err(|e| e.to_string())?;
         let keeps_shells = manifest.protocol == blitz_ipc::protocol::VERSION;
         let phase = Phase::Ready {
             version,
@@ -398,11 +528,21 @@ mod tests {
         .expect("a manifest")
     }
 
+    fn archive_url(version: &str) -> String {
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            _ => "tar.gz",
+        };
+        format!("{RELEASES}v{version}/blitz-{version}-{platform}.{extension}")
+    }
+
     #[test]
     fn only_a_later_stable_release_from_this_project_is_offered() {
-        let url = format!("{RELEASES}v0.2.0/blitz-0.2.0-{}.zip", platform());
+        let url = archive_url("0.2.0");
         assert!(manifest("0.2.0", &url).newer_asset("0.1.0").is_some());
-        assert!(manifest("0.10.0", &url).newer_asset("0.9.3").is_some());
+        let newer = archive_url("0.10.0");
+        assert!(manifest("0.10.0", &newer).newer_asset("0.9.3").is_some());
         assert!(manifest("0.1.0", &url).newer_asset("0.1.0").is_none());
         assert!(manifest("0.0.9", &url).newer_asset("0.1.0").is_none());
         assert!(manifest("0.2.0-rc.1", &url).newer_asset("0.1.0").is_none());
@@ -410,6 +550,111 @@ mod tests {
         assert!(manifest("0.2.0", elsewhere).newer_asset("0.1.0").is_none());
         let unknown = format!("{RELEASES}v0.2.0/blitz.exe");
         assert!(manifest("0.2.0", &unknown).newer_asset("0.1.0").is_none());
+    }
+
+    #[test]
+    fn the_archive_url_must_match_the_release_workflow() {
+        let platform = platform();
+        let extension = match platform.as_str() {
+            "windows-x86_64" => "zip",
+            _ => "tar.gz",
+        };
+        let url = archive_url("0.2.0");
+        assert!(manifest("0.2.0", &url).newer_asset("0.1.0").is_some());
+        for url in [
+            format!("{RELEASES}v0.1.0/blitz-0.2.0-{platform}.{extension}"),
+            format!("{RELEASES}v0.2.0/blitz-0.3.0-{platform}.{extension}"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.zip"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.tar.gz"),
+            format!("{RELEASES}v0.2.0/blitz-0.2.0-other.{extension}"),
+            format!("{url}?download=1"),
+        ] {
+            if url == format!("{RELEASES}v0.2.0/blitz-0.2.0-{platform}.{extension}") {
+                continue;
+            }
+            assert!(
+                manifest("0.2.0", &url).newer_asset("0.1.0").is_none(),
+                "{url}"
+            );
+        }
+        let noncanonical = archive_url("v0.2.0");
+        assert!(
+            manifest("v0.2.0", &noncanonical)
+                .newer_asset("0.1.0")
+                .is_none()
+        );
+        let uppercase = "A".repeat(64);
+        let text = format!(
+            r#"{{"version":"0.2.0","protocol":4,"assets":{{"{platform}":{{"url":"{url}","sha256":"{uppercase}","size":10}}}}}}"#
+        );
+        let parsed: Manifest = serde_json::from_str(&text).expect("a manifest");
+        assert!(parsed.newer_asset("0.1.0").is_none());
+    }
+
+    fn updater(install: Option<PathBuf>) -> Updater {
+        Updater {
+            install,
+            started: Instant::now(),
+            state: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn a_copy_that_cannot_update_itself_refuses_a_manual_check() {
+        let updater = updater(None);
+        assert!(!updater.self_updates());
+        assert!(!updater.check_now());
+        assert_eq!(updater.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_second_manual_check_waits_for_the_first() {
+        let updater = updater(Some(PathBuf::from("install")));
+        updater.lock().busy = true;
+        assert!(!updater.check_now());
+        updater.lock().busy = false;
+    }
+
+    #[test]
+    fn the_changelog_reads_as_versions_sections_and_entries() {
+        let text = "# Changelog\n\nIntro ignored.\n\n## [0.2.0] - 2026-01-02\n\n### Added\n\n- First **bold** entry\n  wrapped here.\n- A `code` and [link](https://example.com) entry.\n\n### Fixed\n\n- Repair.\n\n## [0.1.0] - 2025-12-31\n\n- Entry without a section is dropped.\n";
+        let notes = parse_changelog(text);
+        assert_eq!(
+            notes,
+            [
+                ReleaseNote {
+                    heading: "0.2.0 - 2026-01-02".into(),
+                    sections: vec![
+                        (
+                            "Added".into(),
+                            vec![
+                                "First bold entry wrapped here.".into(),
+                                "A code and link entry.".into(),
+                            ],
+                        ),
+                        ("Fixed".into(), vec!["Repair.".into()]),
+                    ],
+                },
+                // A version with no sections has no entries to show.
+            ]
+        );
+    }
+
+    #[test]
+    fn the_shipped_changelog_has_notes_without_markup() {
+        let notes = changelog();
+        assert!(!notes.is_empty());
+        assert_eq!(notes[0].heading, "Unreleased");
+        for release in notes {
+            assert!(!release.heading.contains(['[', ']']));
+            for (_, entries) in &release.sections {
+                for entry in entries {
+                    assert!(!entry.contains("**"), "{entry}");
+                    assert!(!entry.contains('`'), "{entry}");
+                    assert!(!entry.contains("]("), "{entry}");
+                }
+            }
+        }
     }
 
     #[test]

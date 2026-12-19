@@ -31,6 +31,9 @@ pub enum Permission {
     Network,
     /// Read and write files in the plugin's private data directory.
     Filesystem,
+    /// Send a local window-message request to another application and read its
+    /// reply (for example Everything's search IPC).
+    LocalIpc,
 }
 
 impl Permission {
@@ -44,6 +47,7 @@ impl Permission {
                 | Self::MouseInput
                 | Self::Timers
                 | Self::Filesystem
+                | Self::LocalIpc
         )
     }
 
@@ -58,6 +62,7 @@ impl Permission {
             Self::TerminalWrite => "terminal_write",
             Self::Network => "network",
             Self::Filesystem => "filesystem",
+            Self::LocalIpc => "local_ipc",
         }
     }
 }
@@ -132,10 +137,26 @@ pub enum ManifestError {
         /// What is wrong.
         reason: String,
     },
+    /// A Command Bar search is declared incompletely or unsafely.
+    #[error("bar search `{id}`: {reason}")]
+    BarSearch {
+        /// The offending bar search id.
+        id: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// A language model is declared incompletely or unsafely.
     #[error("model `{id}`: {reason}")]
     Model {
         /// The offending model id.
+        id: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A command-line tool is declared incompletely or unsafely.
+    #[error("tool `{id}`: {reason}")]
+    Tool {
+        /// The offending tool id.
         id: String,
         /// What is wrong.
         reason: String,
@@ -198,12 +219,32 @@ pub struct Contributions {
     /// Custom non-terminal tabs backed by WebAssembly modules.
     #[serde(default)]
     pub tabs: Vec<TabSpec>,
+    /// Searches the Command Bar can run through a host-implemented source.
+    #[serde(default)]
+    pub bar_searches: Vec<BarSearchSpec>,
     /// Programs that serve language models on this computer.
     #[serde(default)]
     pub runtimes: Vec<RuntimeSpec>,
     /// Language models for Ask AI, run by a runtime.
     #[serde(default)]
     pub models: Vec<ModelSpec>,
+    /// Command-line programs put on `PATH` in every new tab, whatever the shell.
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
+}
+
+/// A command-line program installed privately and put on `PATH` for new tabs. Its id is the
+/// command: the program is stored as `<id>`, or `<id>.exe` on Windows.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSpec {
+    /// Kebab-case command name, unique within the plugin.
+    pub id: String,
+    /// Name shown while it downloads.
+    pub name: String,
+    /// One pinned release per supported platform. A package without `member` is the program
+    /// itself rather than an archive holding it.
+    pub packages: Vec<Package>,
 }
 
 /// A program that serves language models over an OpenAI-compatible API on the loopback
@@ -343,6 +384,24 @@ pub struct TabSpec {
     /// Optional periodic tick interval in milliseconds (requires the `timers` permission).
     #[serde(default)]
     pub tick_ms: Option<u32>,
+}
+
+/// A search the Command Bar offers next to its built-in commands and histories.
+/// The plugin's WebAssembly module answers it: Blitz calls its
+/// `blitz_bar_search` export with the typed query, and the module reports
+/// hits back. What a hit means is the plugin's own business.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BarSearchSpec {
+    /// Kebab-case id, unique within the plugin.
+    pub id: String,
+    /// Entry label in the Command Bar, such as `Search with Everything`.
+    pub name: String,
+    /// Optional icon path relative to the plugin directory, either an SVG or PNG.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Relative path to the WebAssembly module inside the plugin directory.
+    pub wasm: String,
 }
 
 /// A short percussive tab sound, synthesized locally.
@@ -485,6 +544,9 @@ pub struct ShellSpec {
     pub id: String,
     /// Name shown in the new-tab menu.
     pub name: String,
+    /// One sentence on what sets the shell apart, shown under its name in onboarding.
+    #[serde(default)]
+    pub description: String,
     /// Logo path relative to the plugin directory, either an SVG or PNG.
     #[serde(default)]
     pub icon: Option<String>,
@@ -497,6 +559,10 @@ pub struct ShellSpec {
     /// Managed executables, mutually exclusive with installed program candidates.
     #[serde(default)]
     pub packages: Vec<Package>,
+    /// Archives every package's runtime also unpacks, such as the Python packages of a shell
+    /// written in Python. Requires portable runtimes.
+    #[serde(default)]
+    pub layers: Vec<LayerSpec>,
     /// Arguments after the program.
     #[serde(default)]
     pub args: Vec<String>,
@@ -505,7 +571,7 @@ pub struct ShellSpec {
     pub env: BTreeMap<String, String>,
 }
 
-/// A pinned, platform-specific shell program in a release archive.
+/// A pinned, platform-specific program in a release archive, or downloaded as it is.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Package {
@@ -513,17 +579,66 @@ pub struct Package {
     pub os: Os,
     /// Target processor.
     pub arch: Arch,
-    /// HTTPS URL for a ZIP or gzip-compressed tar archive.
+    /// HTTPS URL for a ZIP or gzip-compressed tar archive, or of the program itself when
+    /// there is no `member`.
     pub archive: String,
-    /// SHA-256 of the entire release archive.
-    pub archive_sha256: String,
-    /// Exact path of the executable in the release.
-    pub member: String,
+    /// SHA-256 of the entire release archive. Absent exactly when `member` is.
+    #[serde(default)]
+    pub archive_sha256: Option<String>,
+    /// Exact path of the executable in the release. Only tools may omit it.
+    #[serde(default)]
+    pub member: Option<String>,
     /// Full file tree digest for a portable runtime with adjacent libraries.
     #[serde(default)]
     pub runtime_sha256: Option<String>,
+    /// For a portable shell runtime, a path that receives a copy of the member and is run
+    /// instead, so the program carries the shell's name, such as `python/xonsh.exe`.
+    #[serde(default)]
+    pub entry: Option<String>,
     /// SHA-256 of the uncompressed executable.
     pub sha256: String,
+}
+
+impl Package {
+    /// The archive's pin and the program's path in it, for a package that is an archive.
+    pub fn archive_member(&self) -> Option<(&str, &str)> {
+        Some((self.archive_sha256.as_deref()?, self.member.as_deref()?))
+    }
+
+    /// The program's path inside a portable runtime: its entry, or else its member.
+    pub fn program(&self) -> Option<&str> {
+        self.entry.as_deref().or(self.member.as_deref())
+    }
+
+    /// An HTTPS source with valid pins: an archive with its member, or a program as it is.
+    fn valid_source(&self) -> bool {
+        let source = match (&self.archive_sha256, &self.member) {
+            (Some(pin), Some(member)) => {
+                archive_format(&self.archive) && valid_pin(pin) && relative(member)
+            }
+            (None, None) => !self.archive.contains(['?', '#']),
+            _ => false,
+        };
+        source && self.archive.starts_with("https://") && valid_pin(&self.sha256)
+    }
+}
+
+/// One more archive unpacked into each of a shell's portable runtimes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerSpec {
+    /// HTTPS URL of a ZIP, Python wheel or gzip-compressed tar archive.
+    pub archive: String,
+    /// SHA-256 of the archive.
+    pub archive_sha256: String,
+    /// The folder of the runtime it is unpacked into, such as `site`.
+    pub into: String,
+}
+
+fn archive_format(url: &str) -> bool {
+    [".zip", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|ext| url.ends_with(ext))
 }
 
 fn valid_pin(hash: &str) -> bool {
@@ -594,27 +709,48 @@ impl Manifest {
                     os: package.os,
                     arch: Some(package.arch),
                 };
+                let name = if package.os == Os::Windows {
+                    format!("{}.exe", shell.id)
+                } else {
+                    shell.id.clone()
+                };
+                // A portable runtime runs its program in place, so the program carries the
+                // shell's name. It may sit in a folder, next to the files it needs.
+                let portable = |pin: &String| {
+                    valid_pin(pin)
+                        && package.program().is_some_and(|program| {
+                            !program.contains('\\')
+                                && program.rsplit('/').next() == Some(name.as_str())
+                        })
+                        && package.entry.as_deref().is_none_or(|entry| {
+                            relative(entry) && package.member.as_deref() != Some(entry)
+                        })
+                };
                 if !shell.program.is_empty()
                     || !self.supports(target)
                     || !shell.supports(package.os)
                     || !targets.insert((package.os, package.arch))
-                    || !package.archive.starts_with("https://")
-                    || !(package.archive.ends_with(".zip") || package.archive.ends_with(".tar.gz"))
-                    || !relative(&package.member)
-                    || !valid_pin(&package.archive_sha256)
-                    || !valid_pin(&package.sha256)
-                    || package.runtime_sha256.as_ref().is_some_and(|pin| {
-                        !valid_pin(pin)
-                            || package.member
-                                != if package.os == Os::Windows {
-                                    format!("{}.exe", shell.id)
-                                } else {
-                                    shell.id.clone()
-                                }
-                    })
+                    || package.member.is_none()
+                    || !package.valid_source()
+                    || !match &package.runtime_sha256 {
+                        Some(pin) => portable(pin),
+                        None => package.entry.is_none() && shell.layers.is_empty(),
+                    }
                 {
                     return Err(ManifestError::Package(shell.id.clone()));
                 }
+            }
+            if (!shell.layers.is_empty() && shell.packages.is_empty())
+                || !shell.layers.iter().all(|layer| {
+                    layer.archive.starts_with("https://")
+                        && (archive_format(&layer.archive) || layer.archive.ends_with(".whl"))
+                        && valid_pin(&layer.archive_sha256)
+                        && relative(&layer.into)
+                        && !layer.into.contains('\\')
+                        && !layer.into.ends_with('/')
+                })
+            {
+                return Err(ManifestError::Package(shell.id.clone()));
             }
             if let Some(&os) = shell
                 .os
@@ -705,6 +841,30 @@ impl Manifest {
                 }
             }
         }
+        let mut bar_search_ids = HashSet::new();
+        for search in &self.contributes.bar_searches {
+            let fail = |reason: &str| ManifestError::BarSearch {
+                id: search.id.clone(),
+                reason: reason.into(),
+            };
+            if !kebab(&search.id) {
+                return Err(fail("id must be kebab-case"));
+            }
+            if !bar_search_ids.insert(&search.id) {
+                return Err(fail("id is declared twice"));
+            }
+            if search.name.trim().is_empty() {
+                return Err(fail("name must not be empty"));
+            }
+            if let Some(icon) = &search.icon
+                && (!relative(icon) || !(icon.ends_with(".svg") || icon.ends_with(".png")))
+            {
+                return Err(ManifestError::Icon(icon.clone()));
+            }
+            if !relative(&search.wasm) || !search.wasm.to_ascii_lowercase().ends_with(".wasm") {
+                return Err(fail("wasm must be a relative .wasm file inside the plugin"));
+            }
+        }
         let mut runtime_ids = HashSet::new();
         for runtime in &self.contributes.runtimes {
             let fail = |reason: &str| ManifestError::Runtime {
@@ -723,17 +883,45 @@ impl Manifest {
                     os: package.os,
                     arch: Some(package.arch),
                 };
-                let program = package.member.rsplit('/').next().unwrap_or_default();
+                let member = package.member.as_deref().unwrap_or_default();
+                let program = member.rsplit('/').next().unwrap_or_default();
                 if !self.supports(target)
                     || !targets.insert((package.os, package.arch))
-                    || !package.archive.starts_with("https://")
-                    || !(package.archive.ends_with(".zip") || package.archive.ends_with(".tar.gz"))
-                    || !relative(&package.member)
-                    || package.member.contains('\\')
+                    || package.member.is_none()
+                    || package.entry.is_some()
+                    || !package.valid_source()
+                    || member.contains('\\')
                     || (package.os == Os::Windows) != program.ends_with(".exe")
-                    || !valid_pin(&package.archive_sha256)
-                    || !valid_pin(&package.sha256)
                     || !package.runtime_sha256.as_deref().is_some_and(valid_pin)
+                {
+                    return Err(fail("has invalid or ambiguous packages"));
+                }
+            }
+        }
+        let mut tool_ids = HashSet::new();
+        for tool in &self.contributes.tools {
+            let fail = |reason: &str| ManifestError::Tool {
+                id: tool.id.clone(),
+                reason: reason.into(),
+            };
+            if !kebab(&tool.id) || !tool_ids.insert(&tool.id) {
+                return Err(fail("id must be kebab-case and unique"));
+            }
+            if tool.name.trim().is_empty() || tool.packages.is_empty() {
+                return Err(fail("needs a name and at least one package"));
+            }
+            let mut targets = HashSet::new();
+            for package in &tool.packages {
+                let target = Platform {
+                    os: package.os,
+                    arch: Some(package.arch),
+                };
+                if !self.supports(target)
+                    || !targets.insert((package.os, package.arch))
+                    || !package.valid_source()
+                    || package.member.as_deref().is_some_and(|m| m.contains('\\'))
+                    || package.runtime_sha256.is_some()
+                    || package.entry.is_some()
                 {
                     return Err(fail("has invalid or ambiguous packages"));
                 }
@@ -955,6 +1143,95 @@ mod tests {
             "{ path = \"ttf/Mono.ttf\" }, { path = \"otf/mono.TTF\" }",
         );
         assert!(reason(twice).contains("twice"));
+    }
+
+    #[test]
+    fn tools_are_pinned_archives_or_programs_downloaded_as_they_are() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let tool = format!(
+            "[[contributes.tools]]\nid = \"eza\"\nname = \"eza\"\n\
+             [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
+             archive = \"https://example.com/eza.tgz\"\narchive_sha256 = \"{a}\"\n\
+             member = \"eza\"\nsha256 = \"{b}\"\n\
+             [[contributes.tools.packages]]\nos = \"linux\"\narch = \"aarch64\"\n\
+             archive = \"https://example.com/eza-arm64\"\nsha256 = \"{b}\""
+        );
+        let linux = "os = [\"linux\"]";
+        let plugin = Manifest::parse(&manifest(linux, &tool)).expect("valid");
+        let packages = &plugin.contributes.tools[0].packages;
+        assert_eq!(packages[0].archive_member(), Some((a.as_str(), "eza")));
+        assert_eq!(packages[1].archive_member(), None);
+        for (from, to) in [
+            ("id = \"eza\"", "id = \"Eza\""),
+            ("archive_sha256", "# archive_sha256"),
+            ("member = \"eza\"", "# member"),
+            ("member = \"eza\"", "member = \"../eza\""),
+            ("eza.tgz", "eza.7z"),
+            (
+                "https://example.com/eza-arm64",
+                "http://example.com/eza-arm64",
+            ),
+            (
+                "https://example.com/eza-arm64",
+                "https://example.com/eza?raw",
+            ),
+            (
+                "member = \"eza\"",
+                "member = \"eza\"\nruntime_sha256 = \"{a}\"",
+            ),
+            ("arch = \"aarch64\"", "arch = \"x86_64\""),
+        ] {
+            let text = manifest(linux, &tool.replace(from, to));
+            assert!(
+                matches!(Manifest::parse(&text), Err(ManifestError::Tool { .. })),
+                "{to}"
+            );
+        }
+        assert!(Manifest::parse(&manifest("os = [\"windows\"]", &tool)).is_err());
+    }
+
+    #[test]
+    fn a_portable_shell_runs_its_entry_and_unpacks_layers() {
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let shell = format!(
+            "[[contributes.shells]]\nid = \"xonsh\"\nname = \"Xonsh\"\n\
+             [[contributes.shells.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
+             archive = \"https://example.com/python.tar.gz\"\narchive_sha256 = \"{a}\"\n\
+             member = \"python/bin/python3.13\"\nentry = \"python/bin/xonsh\"\n\
+             sha256 = \"{b}\"\nruntime_sha256 = \"{c}\"\n\
+             [[contributes.shells.layers]]\n\
+             archive = \"https://example.com/xonsh-1-py3-none-any.whl\"\n\
+             archive_sha256 = \"{a}\"\ninto = \"site\""
+        );
+        let linux = "os = [\"linux\"]";
+        let plugin = Manifest::parse(&manifest(linux, &shell)).expect("valid");
+        let package = &plugin.contributes.shells[0].packages[0];
+        assert_eq!(package.program(), Some("python/bin/xonsh"));
+        for (from, to) in [
+            // The program must carry the shell's name, inside the runtime.
+            ("entry = \"python/bin/xonsh\"", ""),
+            ("python/bin/xonsh", "python/bin/python"),
+            ("python/bin/xonsh", "../xonsh"),
+            (
+                "entry = \"python/bin/xonsh\"",
+                "entry = \"python/bin/python3.13\"",
+            ),
+            // Entries and layers need a portable runtime.
+            ("runtime_sha256", "# runtime_sha256"),
+            ("into = \"site\"", "into = \"../site\""),
+            ("into = \"site\"", "into = \"site/\""),
+            ("xonsh-1-py3-none-any.whl", "xonsh.egg"),
+        ] {
+            let text = manifest(linux, &shell.replace(from, to));
+            assert!(
+                matches!(Manifest::parse(&text), Err(ManifestError::Package(_))),
+                "{to}"
+            );
+        }
+        let windows = shell
+            .replace("os = \"linux\"", "os = \"windows\"")
+            .replace("python/bin/xonsh", "python/xonsh.exe");
+        assert!(Manifest::parse(&manifest("os = [\"windows\"]", &windows)).is_ok());
     }
 
     #[test]

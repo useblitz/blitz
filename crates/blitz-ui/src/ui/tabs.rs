@@ -43,7 +43,6 @@ const TAB_INSET: f32 = 5.;
 pub const TAB_PAD: f32 = 10.;
 const TAB_GAP: f32 = 4.;
 const TAB_MIN: f32 = 140.;
-const TAB_MAX: f32 = 180.;
 /// Pinned tabs: pin, a short title and the close slot.
 const PINNED_WIDTH: f32 = 120.;
 /// Pinned tabs start closer to the edge, since the pin leads instead of text.
@@ -56,10 +55,47 @@ const DRAG_SPACE: f32 = 24.;
 const FADE: f32 = 16.;
 /// Element's 300 px sidebar narrowed for tab titles.
 const COLUMN_WIDTH: f32 = 220.;
+/// Line height for tab labels and the tab-shaped chrome that labels itself like they do.
+pub(super) const TAB_LINE_HEIGHT: f32 = 16.;
+
+/// The metrics tabs draw with, shared by the other tab-shaped chrome, such as the ribbon's
+/// download track, so the two cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TabMetrics {
+    /// The configured maximum horizontal tab width (`ui.tab_width`). Ribbon tabs shrink from
+    /// it toward `TAB_MIN` when crowded; a standalone tab-shaped surface takes it as-is, so
+    /// its width never shifts as its label changes.
+    pub(super) width: f32,
+    /// Tab height in either orientation (`ui.tab_height`).
+    pub(super) height: f32,
+    /// Control corner radius (`ui.border_radius`), as tabs draw it.
+    pub(super) radius: f32,
+    /// Interface text size (`ui.font_size`), as tab labels draw it.
+    pub(super) font_size: f32,
+}
+
+impl TabMetrics {
+    pub(super) fn from_app(app: &Blitz) -> Self {
+        let ui = &app.config.settings.ui;
+        let palette = app.palette();
+        Self {
+            width: ui.tab_width,
+            height: ui.tab_height,
+            radius: palette.radius,
+            font_size: palette.font_size,
+        }
+    }
+
+    /// The tab radius on a surface of the given height: the tab radius itself, capped at
+    /// half the height so a thin track stays a pill and a zero radius stays square.
+    pub(super) fn radius_at(self, height: f32) -> f32 {
+        self.radius.min(height / 2.).max(0.)
+    }
+}
 
 /// Keep the settings categories and controls reachable at the minimum window width.
 pub(super) fn column_width(app: &Blitz, window: &Window) -> f32 {
-    if !app.config.settings.ui.vertical_tabs {
+    if !app.config.settings.ui.vertical_tabs || app.gated() {
         0.
     } else if app.strip.active() == Some(crate::SETTINGS) {
         (f32::from(window.viewport_size().width) - 264.).clamp(96., COLUMN_WIDTH)
@@ -222,7 +258,7 @@ impl DragTab {
             .border_color(self.border)
             .font_family(theme::UI_FONT)
             .text_size(px(self.font_size))
-            .line_height(px(16.))
+            .line_height(px(TAB_LINE_HEIGHT))
             .text_color(fg)
             .children(
                 self.leading
@@ -450,31 +486,49 @@ fn controls_width() -> f32 {
 }
 
 pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> AnyElement {
-    let ribbon_height = app.config.settings.ui.tab_height + 10.;
+    let metrics = TabMetrics::from_app(app);
+    let ribbon_height = metrics.height + 10.;
     let maximized = window.is_maximized();
     let viewport = f32::from(window.viewport_size().width);
-    let vertical = app.config.settings.ui.vertical_tabs;
+    // Onboarding has no tabs: the ribbon keeps only the drag area and window controls.
+    let gated = app.gated();
+    let vertical = app.config.settings.ui.vertical_tabs && !gated;
     let compact =
         vertical && viewport - column_width(app, window) - controls_width() - DRAG_SPACE < 160.;
+    let download = if compact || app.settings.preparing {
+        None
+    } else {
+        super::download::view(app, window, cx)
+    };
+    let download_width = if download.is_some() {
+        metrics.width + super::download::RIBBON_GAP
+    } else {
+        0.
+    };
     let lead = if cfg!(target_os = "macos") && !vertical {
         78.
     } else {
         0.
     };
-    let tabs = (!vertical && app.restored).then(|| {
+    let tabs = (!vertical && !gated && app.restored).then(|| {
         let logo_w = BUTTON + TAB_GAP;
-        let avail =
-            (viewport - lead - controls_width() - 2. * BUTTON - logo_w - DRAG_SPACE).max(0.);
+        let avail = (viewport
+            - lead
+            - download_width
+            - controls_width()
+            - 2. * BUTTON
+            - logo_w
+            - DRAG_SPACE)
+            .max(0.);
         let tabs = app.tabs();
         // Keep at least one minimum-width result beside the field.
-        let limit = (avail - 2. * GUTTER - TAB_MIN.min(app.config.settings.ui.tab_width) - TAB_GAP)
-            .max(BUTTON);
+        let limit = (avail - 2. * GUTTER - TAB_MIN.min(metrics.width) - TAB_GAP).max(BUTTON);
         let logo = logo_button(app, cx);
         let (search, width) = tab_search(app, limit, window, cx);
         let origin = lead + GUTTER + logo_w + width;
         let room = (avail - GUTTER - width).max(0.);
         let mut layout = Layout::across(
-            app.config.settings.ui.tab_width,
+            metrics.width,
             &tabs,
             room,
             origin,
@@ -483,7 +537,7 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
         if tabs.is_empty() && app.tab_search.query().is_some() {
             layout.view = room.min(90.);
         }
-        layout.tab_height = app.config.settings.ui.tab_height;
+        layout.tab_height = metrics.height;
         app.ui.tabs.app_menu_anchor = (lead + GUTTER, (ribbon_height + BUTTON) / 2.);
         app.ui.tabs.split = (origin + layout.view, (ribbon_height + BUTTON) / 2.);
         let strip = strip(app, &tabs, layout, window, cx);
@@ -533,15 +587,15 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
         } else {
             lead
         }))
-        .text_size(px(app.config.settings.ui.font_size))
-        .line_height(px(16.))
+        .text_size(px(metrics.font_size))
+        .line_height(px(TAB_LINE_HEIGHT))
         .children(tabs)
         .child(space)
-        .when(!compact, |bar| {
-            bar.children(super::download::view(app, window, cx))
+        .children(download)
+        .when(!gated, |bar| {
+            bar.children(update_ready(app, compact, cx))
+                .children(settings_warning(app, compact, cx))
         })
-        .children(update_ready(app, compact, cx))
-        .children(settings_warning(app, compact, cx))
         .when(cfg!(target_os = "windows"), |d| {
             d.child(window_controls(app.palette(), maximized))
         })
@@ -551,13 +605,14 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
 /// The vertical tabs: rows down the left, the split button under the last one, and empty
 /// space below where a double-click opens a tab, as on the ribbon.
 pub fn column(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Option<AnyElement> {
-    if !app.config.settings.ui.vertical_tabs || !app.restored {
+    if !app.config.settings.ui.vertical_tabs || !app.restored || app.gated() {
         return None;
     }
+    let metrics = TabMetrics::from_app(app);
     let height = f32::from(window.viewport_size().height);
     let tabs = app.tabs();
     let mut layout = Layout::down(
-        app.config.settings.ui.tab_height,
+        metrics.height,
         &tabs,
         height,
         cfg!(target_os = "macos"),
@@ -590,8 +645,8 @@ pub fn column(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
             .flex()
             .flex_col()
             .pt(px(top))
-            .text_size(px(app.config.settings.ui.font_size))
-            .line_height(px(16.))
+            .text_size(px(metrics.font_size))
+            .line_height(px(TAB_LINE_HEIGHT))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, event: &MouseDownEvent, window, cx| {
@@ -1615,6 +1670,11 @@ fn tab_element(
 
     let elevated = tab.elevated;
     let collapsed = tab.collapsed;
+    let settings_icon = if tab.icon.is_some() {
+        icons::LOGO
+    } else {
+        icons::GEAR
+    };
     let tab_icon = tab.icon.clone();
     let drag_icon = tab_icon.clone();
     let mut element = div()
@@ -1676,7 +1736,7 @@ fn tab_element(
                         title: drag_title.clone(),
                         collapsed,
                         leading: if id == crate::SETTINGS {
-                            Some(Cow::Borrowed(icons::GEAR))
+                            Some(Cow::Borrowed(settings_icon))
                         } else if let Some(custom) = drag_icon.clone() {
                             Some(custom)
                         } else {
@@ -1729,7 +1789,7 @@ fn tab_element(
         );
 
     if id == crate::SETTINGS {
-        element = element.child(icon(icons::GEAR, icons::SIZE, text).opacity(label));
+        element = element.child(icon(settings_icon, icons::SIZE, text).opacity(label));
     } else if let Some(custom) = tab_icon {
         element = element.child(icons::icon_cow(custom, icons::SIZE, text).opacity(label));
     } else if pinned {
@@ -2076,6 +2136,7 @@ pub fn dragging(state: &RibbonState) -> bool {
 
 /// Shows the gap a tab dragged in from another window would take in this strip.
 pub fn preview_incoming(app: &mut Blitz, id: TabId, pinned: bool, position: gpui::Point<Pixels>) {
+    let fallback_width = TabMetrics::from_app(app).width;
     let state = &mut app.ui.tabs;
     let layout = &state.layout;
     let scroll = state.scroll.map(|s| s.target()).unwrap_or_default();
@@ -2086,7 +2147,9 @@ pub fn preview_incoming(app: &mut Blitz, id: TabId, pinned: bool, position: gpui
         Axis::Across => state
             .incoming
             .filter(|tab| tab.id == id)
-            .map_or(if pinned { PINNED_WIDTH } else { TAB_MAX }, |tab| tab.len),
+            .map_or(if pinned { PINNED_WIDTH } else { fallback_width }, |tab| {
+                tab.len
+            }),
     };
     state.incoming = Some(Incoming {
         id,
@@ -2452,6 +2515,8 @@ fn snap_back(app: &mut Blitz, press: &Press, cx: &mut Context<Blitz>) {
 
 #[cfg(test)]
 mod tests {
+    const TAB_MAX: f32 = 180.;
+
     use super::*;
 
     fn tabs(n: usize) -> Vec<crate::Tab> {

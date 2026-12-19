@@ -11,6 +11,7 @@ arch = ["x86_64", "aarch64"]
 [[contributes.shells]]
 id = "nu"
 name = "Nushell"
+description = "A modern shell where commands pass tables, not text. Friendly errors, the same on every system."
 # Nushell logo from Wikimedia Commons: https://upload.wikimedia.org/wikipedia/commons/7/7d/Logo_of_nushell_shell.svg
 icon = "nu.svg"
 args = ["--config-home", "${profile}"]

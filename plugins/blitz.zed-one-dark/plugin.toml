@@ -1,0 +1,44 @@
+id = "blitz.zed-one-dark"
+name = "Zed One Dark"
+version = "0.1.0"
+description = "A unified Zed One Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#282c34"
+foreground = "#abb2bf"
+active_text = "#dce0e5"
+muted = "#a9afbc"
+border = "#40444d"
+hover = "#30343c"
+active = "#383c45"
+accent = "#74ade8"
+danger = "#d07277"
+warning = "#dec184"
+
+[contributes.theme.terminal]
+foreground = "#abb2bf"
+cursor = "#74ade8"
+black = "#282c34"
+white = "#abb2bf"
+
+[contributes.theme.syntax]
+keyword = "#e06c75"
+string = "#98c379"
+function = "#e5c07b"
+variable = "#61afef"
+constant = "#c678dd"
+type_name = "#56b6c2"
+comment = "#6e778c"
+
+[contributes.theme.bright]
+red = "#ea858b"
+green = "#aad581"
+yellow = "#ffd885"
+blue = "#85c1ff"
+magenta = "#d398eb"
+cyan = "#6ed5de"
+white = "#fafafa"

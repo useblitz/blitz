@@ -22,8 +22,8 @@ warning = "#e0af68"
 [contributes.theme.terminal]
 foreground = "#c0caf5"
 cursor = "#c0caf5"
-black = "#0e0f15"
-white = "#b3bce4"
+black = "#15161e"
+white = "#a9b1d6"
 
 [contributes.theme.syntax]
 keyword = "#f7768e"
@@ -35,10 +35,10 @@ type_name = "#7dcfff"
 comment = "#8993bf"
 
 [contributes.theme.bright]
-red = "#f994a7"
-green = "#b3d98b"
-yellow = "#e7c189"
-blue = "#97b6f9"
-magenta = "#cab0f9"
-cyan = "#9adaff"
-white = "#dce1f9"
+red = "#ff899d"
+green = "#9fe044"
+yellow = "#faba4a"
+blue = "#8db0ff"
+magenta = "#c7a9ff"
+cyan = "#a4daff"
+white = "#c0caf5"

@@ -1,0 +1,44 @@
+id = "blitz.vim-murphy"
+name = "Vim Murphy"
+version = "0.1.0"
+description = "A unified Vim Murphy theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#000000"
+foreground = "#87ff87"
+active_text = "#87ff87"
+muted = "#58a658"
+border = "#182e18"
+hover = "#080f08"
+active = "#101f10"
+accent = "#87afff"
+danger = "#ffa700"
+warning = "#ffd7af"
+
+[contributes.theme.terminal]
+foreground = "#87ff87"
+cursor = "#87ff87"
+black = "#303030"
+white = "#bcbcbc"
+
+[contributes.theme.syntax]
+keyword = "#ffa700"
+string = "#0e6f0e"
+function = "#ffd7af"
+variable = "#87afff"
+constant = "#ffafaf"
+type_name = "#00afaf"
+comment = "#4e604e"
+
+[contributes.theme.bright]
+red = "#ff0000"
+green = "#00875f"
+yellow = "#ffff00"
+blue = "#005fff"
+magenta = "#ff00ff"
+cyan = "#00ffff"
+white = "#ffffff"

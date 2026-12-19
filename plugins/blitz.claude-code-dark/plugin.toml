@@ -1,0 +1,44 @@
+id = "blitz.claude-code-dark"
+name = "Claude Code Dark"
+version = "0.1.0"
+description = "A unified Claude Code Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#181818"
+foreground = "#ffffff"
+active_text = "#ffffff"
+muted = "#999999"
+border = "#505050"
+hover = "#262626"
+active = "#343434"
+accent = "#d77757"
+danger = "#ff6b80"
+warning = "#ffc107"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#ffffff"
+black = "#0d0d0d"
+white = "#dadada"
+
+[contributes.theme.syntax]
+keyword = "#ff6b80"
+string = "#4eba65"
+function = "#ffc107"
+variable = "#93a5ff"
+constant = "#af87ff"
+type_name = "#00cccc"
+comment = "#999999"
+
+[contributes.theme.bright]
+red = "#ff8c9c"
+green = "#75c987"
+yellow = "#ffdf39"
+blue = "#b1c3ff"
+magenta = "#c1a1ff"
+cyan = "#38d7d7"
+white = "#ffffff"

@@ -115,7 +115,11 @@ impl Cell {
 impl Run {
     /// True when every cell holds exactly one character.
     pub fn uniform(&self) -> bool {
-        self.text.chars().count() == self.width
+        if self.text.is_ascii() {
+            self.text.len() == self.width
+        } else {
+            self.text.chars().count() == self.width
+        }
     }
 
     /// The text of the run's cells that fall in `cols`.
@@ -127,16 +131,28 @@ impl Run {
         if start >= end {
             return "";
         }
-        if !self.uniform() {
+        if self.text.is_ascii() {
+            if self.text.len() != self.width {
+                return &self.text;
+            }
+            return &self.text[start - self.col..end - self.col];
+        }
+        let mut count = 0;
+        let mut start_byte = self.text.len();
+        let mut end_byte = self.text.len();
+        for (byte, _) in self.text.char_indices() {
+            if count == start - self.col {
+                start_byte = byte;
+            }
+            if count == end - self.col {
+                end_byte = byte;
+            }
+            count += 1;
+        }
+        if count != self.width {
             return &self.text;
         }
-        let offset = |col: usize| {
-            self.text
-                .char_indices()
-                .nth(col - self.col)
-                .map_or(self.text.len(), |(i, _)| i)
-        };
-        &self.text[offset(start)..offset(end)]
+        &self.text[start_byte..end_byte]
     }
 }
 
@@ -223,29 +239,76 @@ impl Frame {
         let Some(runs) = self.rows.get(cell.row) else {
             return (cell.col, cell.col);
         };
-        let width = runs.last().map_or(0, |run| run.col + run.width);
-        let mut word = vec![false; width];
+        let mut start: Option<usize> = None;
+        let mut end = 0usize;
+        let mut next = 0usize;
         for run in runs {
+            if run.col > next
+                && let Some(first) = start
+            {
+                if (first..=end).contains(&cell.col) {
+                    return (first, end);
+                }
+                start = None;
+            }
+            next = run.col;
+            let width = run.col + run.width;
             if run.uniform() {
                 for (i, ch) in run.text.chars().enumerate() {
-                    word[run.col + i] = !ch.is_whitespace() && !DELIMITERS.contains(ch);
+                    let col = run.col + i;
+                    if col > next
+                        && let Some(first) = start
+                    {
+                        if (first..=end).contains(&cell.col) {
+                            return (first, end);
+                        }
+                        start = None;
+                    }
+                    if ch.is_whitespace() || DELIMITERS.contains(ch) {
+                        if let Some(first) = start {
+                            if (first..=end).contains(&cell.col) {
+                                return (first, end);
+                            }
+                            start = None;
+                        }
+                        if col == cell.col {
+                            return (cell.col, cell.col);
+                        }
+                    } else {
+                        if start.is_none() {
+                            start = Some(col);
+                        }
+                        end = col;
+                    }
+                    next = col + 1;
                 }
             } else {
-                word[run.col..run.col + run.width].fill(!run.text.trim().is_empty());
+                let word = !run.text.trim().is_empty() && width > run.col;
+                if word {
+                    if start.is_none() {
+                        start = Some(run.col);
+                    }
+                    end = width - 1;
+                } else {
+                    if let Some(first) = start {
+                        if (first..=end).contains(&cell.col) {
+                            return (first, end);
+                        }
+                        start = None;
+                    }
+                    if (run.col..width).contains(&cell.col) {
+                        return (cell.col, cell.col);
+                    }
+                }
+                next = width;
             }
         }
-        if !word.get(cell.col).copied().unwrap_or(false) {
-            return (cell.col, cell.col);
+        if let Some(first) = start
+            && (first..=end).contains(&cell.col)
+        {
+            return (first, end);
         }
-        let mut start = cell.col;
-        while start > 0 && word[start - 1] {
-            start -= 1;
-        }
-        let mut end = cell.col;
-        while end + 1 < width && word[end + 1] {
-            end += 1;
-        }
-        (start, end)
+        (cell.col, cell.col)
     }
 }
 
@@ -343,5 +406,52 @@ mod tests {
         assert_eq!(covered.canvas(10, canvas), canvas);
         assert_eq!(frame(&[&[(10, 2)]]).canvas(10, canvas), Some((None, 2)));
         assert_eq!(frame(&[&[(4, 2)]]).canvas(10, canvas), None);
+    }
+
+    fn run(col: usize, width: usize, text: &str) -> Run {
+        Run {
+            col,
+            width,
+            text: text.into(),
+            fg: None,
+            bg: None,
+            fg_source: None,
+            bg_source: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        }
+    }
+
+    fn row(runs: Vec<Run>) -> Frame {
+        Frame {
+            rows: vec![runs],
+            ..Frame::default()
+        }
+    }
+
+    #[test]
+    fn runs_slice_ascii_and_wide_text() {
+        let ascii = run(2, 4, "abcd");
+        assert_eq!(ascii.slice(&(0..10)), "abcd");
+        assert_eq!(ascii.slice(&(3..5)), "bc");
+        let wide = run(1, 2, "界");
+        assert_eq!(wide.slice(&(0..5)), "界");
+    }
+
+    #[test]
+    fn words_stop_at_delimiters_gaps_and_blank_wide_cells() {
+        let f = row(vec![run(0, 7, "foo;bar")]);
+        assert_eq!(f.word_at(Cell::new(1, 0)), (0, 2));
+        assert_eq!(f.word_at(Cell::new(4, 0)), (4, 6));
+
+        let gapped = row(vec![run(0, 2, "ab"), run(4, 2, "cd")]);
+        assert_eq!(gapped.word_at(Cell::new(1, 0)), (0, 1));
+        assert_eq!(gapped.word_at(Cell::new(2, 0)), (2, 2));
+        assert_eq!(gapped.word_at(Cell::new(5, 0)), (4, 5));
+
+        let wide = row(vec![run(1, 2, "界"), run(3, 1, " ")]);
+        assert_eq!(wide.word_at(Cell::new(2, 0)), (1, 2));
+        assert_eq!(wide.word_at(Cell::new(3, 0)), (3, 3));
     }
 }

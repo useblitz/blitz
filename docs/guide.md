@@ -42,10 +42,16 @@ frontend must support its IPC version. A reboot or replacing a running server en
 ## Updates
 
 Blitz installed from a release archive updates itself. A while after it starts, and every six
-hours after that, it looks for a newer release on GitHub. A new version downloads in the
-background, showing in the tab bar like other downloads, and is checked against the SHA-256 its
-release lists. **Restart to update** then appears in the tab bar; it opens a note that says what
-the restart does, and nothing is replaced until you choose it there.
+hours after that, it looks for a newer release on GitHub. **Settings > Updates** shows the
+running version, the outcome of the last check and the changelog shipped with this build;
+**Check for updates** there, or the row of the same name in the Blitz menu at the top left,
+checks immediately. The menu opens Updates so you can see the result.
+Manual checks work with automatic updates off, while
+a copy a package manager owns only lists its changelog and says why it cannot check. A new
+version downloads in the background, showing in the tab bar like other downloads, and is
+checked against the SHA-256 its release lists. **Restart to update** then appears in the tab
+bar; it opens a note that says what the restart does, and nothing is replaced until you
+choose it there.
 
 Running shells usually keep going through the restart. When a release changes how Blitz talks to
 its session server, the note says so: the restart ends the shells like closing the window
@@ -82,10 +88,10 @@ the operating systems it supports. "System default" is
 PowerShell 7 if installed, then Windows PowerShell, or `$SHELL` elsewhere. Set `BLITZ_SHELL`
 to an executable path to override it.
 
-Choose **PowerShell** or **Nushell** in the chevron menu, then open a tab with **+**.
+Choose **PowerShell**, **Nushell** or **Xonsh** in the chevron menu, then open a tab with **+**.
 Blitz downloads and verifies a private copy on first use. Later launches work offline.
-The tab shows a spinner during setup. Neither shell needs administrator access, a system
-installation or a PATH change. Both support Windows, macOS and Linux on x64 and ARM64.
+The tab shows a spinner during setup. None of them needs administrator access, a system
+installation or a PATH change. All support Windows, macOS and Linux on x64 and ARM64.
 
 - [PowerShell 7.7.1](https://github.com/PowerShell/PowerShell/releases/tag/v7.7.1) includes
   the portable runtime and modules. It skips system startup profiles and uses
@@ -94,10 +100,30 @@ installation or a PATH change. Both support Windows, macOS and Linux on x64 and 
 - [Nushell 0.117.0](https://github.com/nushell/nushell/releases/tag/0.117.0) installs its
   main executable and keeps configuration, history and the plugin registry in
   `profiles/blitz.nushell/nu`.
+- [Xonsh 0.25.0](https://github.com/xonsh/xonsh/releases/tag/0.25.0) runs on a private
+  Python 3.13 that ignores any installed Python and its packages. Its configuration (`rc.xsh`),
+  history and cached bytecode live in `profiles/blitz.xonsh/xonsh`. The first start compiles
+  xonsh and takes a little longer. On Linux the runtime needs a case-sensitive file system.
 
 Profile paths are relative to the Blitz data directory. On Windows this defaults to
 `%LOCALAPPDATA%\Blitz`. Set `BLITZ_DATA_DIR` to change the data root. A shell still has your
 normal user permissions and inherits the session server's environment.
+
+### Tools
+
+Enable a tool plugin under **Settings → Plugins** to put its program on `PATH` in every new
+tab, whichever shell it runs. Blitz downloads and verifies it in the background; tabs opened
+before that finishes start without it.
+
+- [hyperfine 2.0.0](https://github.com/sharkdp/hyperfine) benchmarks commands.
+- [eza 0.23.5](https://github.com/eza-community/eza) lists files with colors, icons and Git
+  status. It is available on Windows x64 and Linux, because eza publishes no other builds.
+- [direnv 2.38.2](https://github.com/direnv/direnv) loads and unloads environment variables
+  per directory. It needs its hook in your shell profile, for example
+  `direnv hook pwsh | Out-String | Invoke-Expression` in PowerShell; see
+  [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
+- [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
+  its changes before committing them. It is available on Linux only.
 
 ## Search and links
 
@@ -175,6 +201,19 @@ administrator tabs are unsupported. Search covers up to 500 distinct recent line
 Directory history remembers up to 500 distinct folders reported by non-elevated shells in
 `directories.json` under the Blitz data directory, newest first.
 
+Plugins can add their own searches to the Command Bar as WebAssembly modules: Blitz calls
+the module's `blitz_bar_search` export with the typed query and shows the hits it reports;
+what a hit means is the plugin's own logic. The Everything plugin is the first such plugin:
+install it under **Settings → Plugins**, grant its **Local IPC** permission there, and
+**Search with Everything** joins the commands list whenever a terminal tab is active.
+Choosing it switches the bar to Everything search, which asks the running Everything
+instance as you type and lists every matching file and folder in Everything's order.
+Choosing a file inserts an `open` command for its full path, and a folder a
+shell-appropriate `cd` command, at the cursor without pressing Enter — the same insertion
+as directory history. Tab returns to Commands. Everything must be running; if it is
+elevated ("Run as administrator") while Blitz is not, Windows blocks the search and the
+results come back empty.
+
 ## Ask AI
 
 Ask AI turns a description into a command, or explains output you select. It is off by default.
@@ -219,7 +258,9 @@ cannot tell what is typed, for example after you move the cursor within the line
 Blitz bundles **Snake** and **SQLite Browser**. Both are off by default. Turn either one on
 in **Settings → Plugins** to add it to the new-tab menu. Plugin tabs restore with the rest
 of the window layout and keep their state in a private folder under the Blitz data directory
-(`plugin-data/<plugin-id>`).
+(`plugin-data/<plugin-id>`). Each plugin can store up to 16 MiB across 256 files. If an
+existing folder exceeds either limit, Blitz leaves its files in place and refuses writes
+until usage falls within both limits.
 
 **SQLite Browser** reads SQLite 3 files directly, without `sqlite3`. Open it from the new-tab
 menu, press **o** or click **[ Open database ]**, and choose a `.db` file up to 8 MiB. Click or
@@ -240,6 +281,18 @@ storage, and a native file picker. Terminal read/write and network calls remain 
 
 ## Settings
 
+On a fresh profile, onboarding opens before the first shell. Choose a language,
+theme, font and shell on the welcome page. Nushell is chosen to start with; each shell says in
+a sentence what sets it apart. Review history preferences and optional AI help
+on the next two pages. AI starts off. Use **Back** and **Next** to revisit choices.
+
+**Finish** prepares the selected shell, fonts and any built-in AI model. The first terminal
+opens with your chosen shell once preparation succeeds. If a download fails, retry with
+**Finish** or go back and change the choice. Closing the window during setup leaves it
+pending for the next launch.
+
+Every onboarding choice can be changed later in Settings.
+
 Press **Ctrl+,** (**Cmd+,** on macOS) or choose **Settings** from the new-tab menu.
 Switch categories using the tabs below the heading. With the category strip focused,
 **Left** and **Right** switch tabs. In narrow panes, choose a category from the dropdown.
@@ -249,6 +302,10 @@ Start typing to search Appearance, Text and Terminal by name, description or TOM
 category. Press **Tab** to move between controls and **Enter** to edit or choose a value.
 Use **Up** and **Down** to step numeric values. **Enter** commits a field and **Escape**
 cancels the edit. Changed settings have a **Reset** button.
+
+The font menu stays open as you pick fonts. Open **Type tester** at its bottom to try the
+chosen font on text you type. **Enter** starts a new line and **Escape** or **Tab** returns to
+the font search.
 
 The tab saves changes to `settings.toml` and preserves comments. Use the code icon beside
 search to edit the file in your system editor.
@@ -325,7 +382,14 @@ Choose one `ui.theme` for the whole window. **Blitz Dark** is the default. Also 
 **Blitz Light**, **Sublime Monokai**, **Sublime Mariana**, **Sublime Breakers**,
 **Sublime Sixteen**, **Sublime Celeste**, **TextMate Twilight**, **TextMate Mac Classic**,
 **Atom One Dark**, **Atom One Light**, **JetBrains Darcula**, **JetBrains IntelliJ Light**,
+**Claude Code Dark**, **Claude Code Light**, **Claude Code Dark Daltonized**,
+**Claude Code Light Daltonized**, **DeepSeek Harness Dark**, **DeepSeek Harness Light**,
+**Mistral Vibe Dark**, **Mistral Vibe Light**,
 **Neovim Tokyo Night**, **Neovim Tokyo Night Storm**, **Neovim Tokyo Night Day**,
+**Vim Desert**, **Vim Elflord**, **Vim Peachpuff**, **Vim Murphy**,
+**Zed One Dark**, **Zed One Light**, **Zed Ayu Dark**, **Zed Ayu Light**, **Zed Ayu Mirage**,
+**Zed Gruvbox Dark**, **Zed Gruvbox Dark Hard**, **Zed Gruvbox Dark Soft**,
+**Zed Gruvbox Light**, **Zed Gruvbox Light Hard**, **Zed Gruvbox Light Soft**,
 **VS Code Dark+**, **VS Code Light+**, **VS Code Dark Modern**, the OS defaults
 **Campbell**, **Ubuntu** and **macOS Basic**, and the
 Xcode presets: **Xcode Dark**, **Xcode Light**, **Xcode Midnight**, **Xcode Bare**,

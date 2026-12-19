@@ -50,6 +50,10 @@ fn key(family: &str) -> String {
 }
 
 impl Fonts {
+    pub fn is_downloading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Registers the bundled fonts, and the downloaded ones the settings use if they are
     /// already stored, so a restart draws them from the first frame.
     pub fn new(catalog: Vec<Font>, settings: &Settings, cx: &App) -> Self {
@@ -119,6 +123,17 @@ impl Fonts {
             .collect();
     }
 
+    /// The family that draws `family` in the Type Tester, and whether it is that family rather
+    /// than Geist Mono standing in until it is downloaded.
+    pub fn specimen(&self, family: &str) -> (SharedString, bool) {
+        self.available
+            .get(&key(family))
+            .cloned()
+            .map_or((SharedString::new_static(DEFAULT_FONT), false), |f| {
+                (f, true)
+            })
+    }
+
     /// The terminal's families: the chosen one, or Geist Mono while it is unavailable, then
     /// the fallbacks that can be drawn, without repeats.
     pub fn terminal(&self, settings: &Settings) -> Vec<SharedString> {
@@ -151,7 +166,10 @@ impl Fonts {
         wanted(settings)
             .filter_map(|(setting, family)| {
                 let lower = key(family);
-                if self.available.contains_key(&lower) || self.pending.contains_key(&lower) {
+                if self.available.contains_key(&lower)
+                    || self.pending.contains_key(&lower)
+                    || (!self.failed.contains_key(&lower) && self.download(family).is_some())
+                {
                     return None;
                 }
                 let fallback = (setting == "terminal.font_family").then(|| DEFAULT_FONT.to_owned());
@@ -233,6 +251,11 @@ fn fetch(store: &Store, font: &Font) -> Result<Vec<Vec<u8>>, FontNotice> {
 impl Blitz {
     /// Starts downloading the plugin fonts the settings name that are not available yet.
     pub(crate) fn fetch_fonts(&mut self, cx: &mut Context<Self>) {
+        if (self.settings.setup.is_some() || (self.config.first_run && !self.restored))
+            && !self.settings.preparing
+        {
+            return;
+        }
         let settings = &self.config.settings;
         let fonts = &mut self.fonts;
         let mut started = Vec::new();

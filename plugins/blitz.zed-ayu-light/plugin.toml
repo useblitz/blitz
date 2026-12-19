@@ -1,0 +1,44 @@
+id = "blitz.zed-ayu-light"
+name = "Zed Ayu Light"
+version = "0.1.0"
+description = "A unified Zed Ayu Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fcfcfc"
+foreground = "#5c6166"
+active_text = "#5c6166"
+muted = "#71757a"
+border = "#dfe0e1"
+hover = "#f2f3f3"
+active = "#e9e9ea"
+accent = "#3e98d8"
+danger = "#e07070"
+warning = "#ae8b56"
+
+[contributes.theme.terminal]
+foreground = "#5c6166"
+cursor = "#3b9ee5"
+black = "#5c6166"
+white = "#8c9093"
+
+[contributes.theme.syntax]
+keyword = "#e07070"
+string = "#7b9f1d"
+function = "#ae8b56"
+variable = "#3e98d8"
+constant = "#579bb2"
+type_name = "#529e87"
+comment = "#3e98d8"
+
+[contributes.theme.bright]
+red = "#a5898a"
+green = "#8c9778"
+yellow = "#9d8f7e"
+blue = "#8092a5"
+magenta = "#7e919a"
+cyan = "#7c948e"
+white = "#8d9094"

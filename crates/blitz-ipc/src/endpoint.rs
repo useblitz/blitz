@@ -3,8 +3,9 @@
 //! The endpoint is a directory private to the user. The server writes a fresh random token
 //! there each time it starts, and every connection must present it. On Windows the server
 //! listens on a named pipe that refuses remote clients and whose name is derived from the
-//! directory. Elsewhere it listens on a Unix socket inside the directory, which is created
-//! with mode 0700.
+//! directory; the directory and token carry protected ACLs for the user, SYSTEM and
+//! Administrators. Elsewhere it listens on a Unix socket inside a directory owned by the
+//! user with mode 0700, and refuses links in the directory, socket and token paths.
 
 use std::{
     fs, io,
@@ -105,24 +106,60 @@ impl Endpoint {
     }
 
     /// Creates the directory, private to the user, and refuses one that others can enter.
+    #[cfg(unix)]
     fn prepare(&self) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.dir)?;
-            let mode = fs::metadata(&self.dir)?.permissions().mode();
-            if mode & 0o077 != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("{} is open to other users", self.dir.display()),
-                ));
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::symlink_metadata(&self.dir) {
+            Ok(meta) => self.verify_unix_dir(&meta),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&self.dir)?;
+                let meta = fs::symlink_metadata(&self.dir)?;
+                self.verify_unix_dir(&meta)
             }
-            Ok(())
+            Err(err) => Err(err),
         }
-        #[cfg(not(unix))]
+    }
+
+    #[cfg(unix)]
+    fn verify_unix_dir(&self, meta: &fs::Metadata) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is a link", self.dir.display()),
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a folder", self.dir.display()),
+            ));
+        }
+        if meta.uid() != crate::unix::effective_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is not owned by this user", self.dir.display()),
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is open to other users", self.dir.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn prepare(&self) -> io::Result<()> {
+        crate::win::prepare_directory(&self.dir)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn prepare(&self) -> io::Result<()> {
         fs::create_dir_all(&self.dir)
     }
 
@@ -130,20 +167,54 @@ impl Endpoint {
     fn issue_token(&self) -> io::Result<String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|err| io::Error::other(err.to_string()))?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let partial = self.dir.join("token.partial");
+        let token = hex(&bytes);
+        let mut suffix = [0u8; 8];
+        getrandom::fill(&mut suffix).map_err(|err| io::Error::other(err.to_string()))?;
+        let partial = self.dir.join(format!("token.partial-{}", hex(&suffix)));
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        io::Write::write_all(&mut options.open(&partial)?, token.as_bytes())?;
-        fs::rename(&partial, self.token_path())?;
+        let written = (|| -> io::Result<()> {
+            let mut file = options.open(&partial)?;
+            #[cfg(windows)]
+            crate::win::secure_file(&partial)?;
+            io::Write::write_all(&mut file, token.as_bytes())
+        })();
+        if let Err(err) = written {
+            let _ = fs::remove_file(&partial);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&partial, self.token_path()) {
+            let _ = fs::remove_file(&partial);
+            return Err(err);
+        }
+        #[cfg(windows)]
+        crate::win::verify_private_file(&self.token_path())?;
         Ok(token)
     }
 
     /// The token of the server now running, as the client presents it.
     pub(crate) fn read_token(&self) -> io::Result<String> {
-        Ok(fs::read_to_string(self.token_path())?.trim().to_owned())
+        let path = self.token_path();
+        let bytes = {
+            #[cfg(unix)]
+            {
+                read_private_file(&path)?
+            }
+            #[cfg(windows)]
+            {
+                crate::win::verify_private_file(&path)?;
+                fs::read(&path)?
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                fs::read(&path)?
+            }
+        };
+        let token = String::from_utf8(bytes)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        Ok(token.trim().to_owned())
     }
 
     /// Starts listening and issues the token. Fails with [`io::ErrorKind::AddrInUse`] when
@@ -190,7 +261,22 @@ impl Endpoint {
         }
         #[cfg(unix)]
         {
-            let stream = tokio::net::UnixStream::connect(self.address()).await?;
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            let path = self.address();
+            let meta = fs::symlink_metadata(&path)?;
+            if !meta.file_type().is_socket() || meta.uid() != crate::unix::effective_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} is not this user's socket", path.display()),
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} is open to other users", path.display()),
+                ));
+            }
+            let stream = tokio::net::UnixStream::connect(&path).await?;
             Ok(Box::new(stream))
         }
     }
@@ -248,17 +334,53 @@ impl Listener {
 
     #[cfg(unix)]
     fn bind(endpoint: &Endpoint, _elevated: bool) -> io::Result<Self> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
         let path = endpoint.address();
-        if path.exists() {
-            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "a session server is running",
-                ));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("{} is a link", path.display()),
+                    ));
+                }
+                if !meta.file_type().is_socket() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{} is not a socket", path.display()),
+                    ));
+                }
+                if meta.uid() != crate::unix::effective_uid() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("{} is not owned by this user", path.display()),
+                    ));
+                }
+                if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "a session server is running",
+                    ));
+                }
+                fs::remove_file(&path)?;
             }
-            fs::remove_file(&path)?;
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
         let socket = tokio::net::UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_socket()
+            || meta.uid() != crate::unix::effective_uid()
+            || meta.permissions().mode() & 0o077 != 0
+        {
+            let _ = fs::remove_file(&path);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is not a private socket", path.display()),
+            ));
+        }
         Ok(Self {
             gate: Gate(std::sync::Arc::from("")),
             socket,
@@ -315,6 +437,36 @@ fn default_dir() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
     let uid = fs::metadata(home)?.uid();
     Ok(std::env::temp_dir().join(format!("blitz-server-{uid}")))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Reads a token file only if it is a regular, private file owned by this user.
+#[cfg(unix)]
+fn read_private_file(path: &Path) -> io::Result<Vec<u8>> {
+    use std::{
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(crate::unix::O_NOFOLLOW);
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file()
+        || meta.uid() != crate::unix::effective_uid()
+        || meta.mode() & 0o077 != 0
+        || meta.nlink() != 1
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a private token", path.display()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// A stable 64-bit FNV-1a hash, so every build derives the same pipe name.
@@ -383,9 +535,159 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn custom_endpoint_directory_and_token_are_private() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("blitz-ipc-acl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("custom-server");
+        // A custom path that already exists must still be restricted to the user.
+        fs::create_dir_all(&dir)?;
+        let endpoint = Endpoint::new(&dir);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _guard = runtime.enter();
+        let listener = endpoint.bind()?;
+        crate::win::verify_private_directory(&dir)?;
+        crate::win::verify_private_file(&endpoint.token_path())?;
+        assert_eq!(endpoint.read_token()?.len(), 64);
+        drop(listener);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_path_that_is_a_file_is_refused() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("blitz-ipc-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let path = root.join("server");
+        fs::write(&path, b"not a directory")?;
+        let err = Endpoint::new(&path)
+            .bind()
+            .err()
+            .expect("file path refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_endpoint_directory_and_files_are_private() -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("blitz-ipc-unix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let open = root.join("open");
+        fs::create_dir(&open)?;
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755))?;
+        let err = Endpoint::new(&open)
+            .bind()
+            .err()
+            .expect("an open directory is refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let private = root.join("private");
+        let endpoint = Endpoint::new(&private);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _guard = runtime.enter();
+        let listener = endpoint.bind()?;
+        let dir_meta = fs::symlink_metadata(&private)?;
+        assert_eq!(dir_meta.mode() & 0o777, 0o700);
+        assert_eq!(dir_meta.uid(), crate::unix::effective_uid());
+        let token_meta = fs::symlink_metadata(endpoint.token_path())?;
+        assert!(token_meta.file_type().is_file());
+        assert_eq!(token_meta.mode() & 0o077, 0);
+        let socket_meta = fs::symlink_metadata(endpoint.address())?;
+        assert_eq!(socket_meta.mode() & 0o077, 0);
+        assert_eq!(endpoint.read_token()?.len(), 64);
+        drop(listener);
+
+        let target = root.join("target");
+        fs::create_dir(&target)?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+        let link = root.join("link");
+        symlink(&target, &link)?;
+        let err = Endpoint::new(&link)
+            .bind()
+            .err()
+            .expect("a linked directory is refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_endpoint_refuses_token_and_socket_links() -> io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("blitz-ipc-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let endpoint = Endpoint::new(&dir);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _guard = runtime.enter();
+        let listener = endpoint.bind()?;
+        let token = endpoint.read_token()?;
+        let hard = dir.join("hard-token");
+        fs::hard_link(endpoint.token_path(), &hard)?;
+        assert!(
+            endpoint.read_token().is_err(),
+            "a hard-linked token is refused"
+        );
+        fs::remove_file(&hard)?;
+        assert_eq!(endpoint.read_token()?, token);
+        let other = dir.join("other-token");
+        fs::write(&other, &token)?;
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o600))?;
+        fs::remove_file(endpoint.token_path())?;
+        symlink(&other, endpoint.token_path())?;
+        assert!(endpoint.read_token().is_err(), "a linked token is refused");
+        drop(listener);
+
+        let target = dir.join("socket-target");
+        fs::write(&target, b"keep")?;
+        symlink(&target, endpoint.address())?;
+        let err = runtime
+            .block_on(endpoint.connect())
+            .err()
+            .expect("a linked socket is not connected");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = Endpoint::new(&dir)
+            .bind()
+            .err()
+            .expect("a linked socket is refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&target)?, b"keep");
+        fs::remove_file(endpoint.address())?;
+
+        fs::remove_file(endpoint.token_path())?;
+        fs::write(endpoint.address(), b"keep")?;
+        let err = runtime
+            .block_on(endpoint.connect())
+            .err()
+            .expect("a non-socket is not connected");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = Endpoint::new(&dir)
+            .bind()
+            .err()
+            .expect("a non-socket is refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(endpoint.address())?, b"keep");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     #[test]
     fn only_the_issued_token_is_admitted() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("blitz-ipc-token-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let endpoint = Endpoint::new(&dir);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -185,7 +185,9 @@ fn is_path_key(key: &str) -> bool {
     }
 }
 
-fn prepend_path(env: &mut Vec<(String, String)>, dir: &Path) {
+/// Puts `dir` first on the `PATH` in `env`, starting from Blitz's own `PATH` when `env` has
+/// none, and removes later copies of it.
+pub(crate) fn prepend_path(env: &mut Vec<(String, String)>, dir: &Path) {
     if let Some((_, existing)) = env.iter_mut().find(|(k, _)| is_path_key(k)) {
         if let Some(joined) = join_front(dir, OsStr::new(existing)) {
             *existing = joined;

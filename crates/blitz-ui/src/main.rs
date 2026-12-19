@@ -12,9 +12,11 @@ mod i18n;
 mod input;
 mod line;
 mod menu;
+mod onboarding;
 mod selection;
 mod settings;
 mod title;
+mod tools;
 mod ui;
 mod update;
 mod workspace;
@@ -273,6 +275,8 @@ enum Action {
     /// Opens Ask AI, asking a question right away if given.
     Ask(Option<String>),
     CommandBar(menu::BarMode),
+    /// Opens a plugin's Command Bar search (an index into the catalog).
+    BarSearch(usize),
     SearchTabs,
     SearchOutput,
     ToggleGroupTabs(TabId),
@@ -343,6 +347,8 @@ struct Blitz {
     live: HashMap<TabId, LiveTab>,
     /// Open non-terminal tabs contributed by WebAssembly plugins.
     plugin_tabs: HashMap<TabId, PluginTabRuntime>,
+    /// Compiled Command Bar search programs by search id, rebuilt on reload.
+    search_programs: HashMap<String, wasm::BarSearchProgram>,
     /// The grid of a pane alone in the window, which new tabs start at.
     grid: (u16, u16),
     rename: Option<(TabId, TextEdit)>,
@@ -381,6 +387,12 @@ struct Blitz {
     checking_close: bool,
     /// Managed shells being verified or downloaded, by tab and shell name.
     installing: Vec<(TabId, String)>,
+    /// Plugin tools being verified or downloaded, by name.
+    tool_downloads: Vec<String>,
+    /// Tools verified, or being verified, in this window, by id.
+    tools_checked: std::collections::HashSet<String>,
+    /// Whether the idle check for the built-in model has been started.
+    watching_idle: bool,
 }
 
 /// How many closed tabs can be reopened.
@@ -482,6 +494,7 @@ impl Blitz {
             collapsed: Vec::new(),
             live: HashMap::new(),
             plugin_tabs: HashMap::new(),
+            search_programs: HashMap::new(),
             grid: (100, 30),
             rename: None,
             tab_search: TabSearch::default(),
@@ -509,13 +522,16 @@ impl Blitz {
             restored: false,
             checking_close: false,
             installing: Vec::new(),
+            tool_downloads: Vec::new(),
+            tools_checked: Default::default(),
+            watching_idle: false,
         }
     }
 
     fn setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.watch_settings(w, cx);
         self.fetch_fonts(cx);
-        self.watch_idle(cx);
+        self.prepare_tools(cx);
         // Focus loss interrupts a drag before its mouse-up arrives.
         cx.observe_window_activation(w, |app, window, cx| {
             if !window.is_window_active() && ui::pressing_tab(app) {
@@ -592,9 +608,12 @@ impl Blitz {
                     app.select(id);
                 }
                 if app.strip.order().is_empty() {
-                    let launch = app.launch();
-                    let id = app.open(None, launch, app.grid, w, cx);
-                    app.select(id);
+                    if app.config.first_run {
+                        app.select(SETTINGS);
+                        app.settings.setup_step(0);
+                    } else {
+                        app.new_terminal_tab(w, cx);
+                    }
                 }
                 ui::begin_restore(app);
                 app.restored = true;
@@ -924,12 +943,13 @@ impl Blitz {
         launch
     }
 
-    /// Applies launch-time shell helpers enabled by current settings.
+    /// Applies launch-time shell helpers enabled by current settings, and plugin tools.
     fn spawn_launch(&self, base: &Launch) -> Launch {
         let mut launch = base.clone();
         if self.config.settings.terminal.open_command {
             blitz_plugins::open_command::apply(&mut launch, self.open_bin.as_deref());
         }
+        self.apply_tools(&mut launch);
         launch
     }
 
@@ -958,6 +978,8 @@ impl Blitz {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> TabId {
+        // Retries a tool whose download failed; tools already checked cost nothing.
+        self.prepare_tools(cx);
         // Duplicated and reopened tabs keep their own launch even after the menu choice changes.
         let managed = self
             .shells
@@ -965,16 +987,45 @@ impl Blitz {
             .iter()
             .find(|shell| shell.launch.program == launch.program && shell.managed.is_some())
             .and_then(|shell| shell.managed.clone());
-        let (session, source, history) = if let Some(program) = managed {
-            (None, FrameSource::Install(program), history)
-        } else {
-            let spawn = self.spawn_launch(&launch);
-            let (session, updates) = self.client.restore(spawn, grid, history);
-            (Some(session), FrameSource::Connected(updates), None)
+        let Some(program) = managed else {
+            return self.open_prepared(name, launch, grid, history, w, cx);
         };
-        let id = self.add(name, (launch, grid), session, source, w, cx);
+        let id = self.add(
+            name,
+            (launch, grid),
+            None,
+            FrameSource::Install(program),
+            w,
+            cx,
+        );
         if let Some(tab) = self.live.get_mut(&id) {
             tab.history = history;
+            tab.line = ai::fresh_line();
+        }
+        id
+    }
+
+    /// The launch is a system shell or its managed package has already been verified.
+    fn open_prepared(
+        &mut self,
+        name: Option<String>,
+        launch: Launch,
+        grid: (u16, u16),
+        history: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TabId {
+        let spawn = self.spawn_launch(&launch);
+        let (session, updates) = self.client.restore(spawn, grid, history);
+        let id = self.add(
+            name,
+            (launch, grid),
+            Some(session),
+            FrameSource::Connected(updates),
+            w,
+            cx,
+        );
+        if let Some(tab) = self.live.get_mut(&id) {
             tab.line = ai::fresh_line();
         }
         id
@@ -1470,21 +1521,20 @@ impl Blitz {
         let record_cwd = self.config.settings.terminal.history
             && !tab.elevated
             && cwd_changed.then(|| frame.cwd.clone()).flatten().is_some();
-        let changed =
-            tab.frame.title != frame.title || cwd_changed || tab.frame.error != frame.error;
-        if visible || !tab.activity || changed {
-            cx.notify();
-        }
         // ConPTY can send a title and an empty grid before a shell is interactive.
         // Once the first output arrives, clearing the screen must not restart the spinner.
-        if tab.loading
-            && (frame.ended
-                || frame.error.is_some()
-                || frame.rows.iter().any(|row| !row.is_empty()))
-        {
-            tab.loading = false;
+        let loading = tab.loading && !frame_ends_loading(&frame);
+        let changed = tab.frame.title != frame.title
+            || cwd_changed
+            || tab.frame.error != frame.error
+            || tab.loading != loading;
+        tab.loading = loading;
+        let activity = tab_activity(visible, loading);
+        let changed = changed || tab.activity != activity;
+        tab.activity = activity;
+        if visible || changed {
+            cx.notify();
         }
-        tab.activity = !visible && !tab.loading;
         // Rows keep their place in the history until it is cleared, or drops its oldest part.
         let moved = match (tab.frame.view, frame.view) {
             (Some(old), Some(new)) => new.total < old.total,
@@ -1543,8 +1593,14 @@ impl Blitz {
                     return Tab {
                         collapsed: false,
                         id,
-                        title: self.tr(Text::Settings).to_string(),
-                        icon: None,
+                        title: self
+                            .tr(if self.settings.setup.is_some() {
+                                Text::Onboarding
+                            } else {
+                                Text::Settings
+                            })
+                            .to_string(),
+                        icon: self.settings.setup.map(|_| Cow::Borrowed(ui::icons::LOGO)),
                         loading: false,
                         group_tint: None,
                         tint: None,
@@ -2008,6 +2064,7 @@ impl Blitz {
     pub(crate) fn reload_plugins(&mut self, cx: &mut Context<Self>) {
         let catalog = Catalog::load_all(|id| self.config.prefs.plugin_enabled(id));
         self.ui.plugin_switches.clear();
+        self.search_programs.clear();
         self.logos = catalog
             .shells
             .iter()
@@ -2047,6 +2104,7 @@ impl Blitz {
                 return;
             }
             if id == SETTINGS {
+                self.settings.setup = None;
                 self.settings.clear_search();
             }
             if focused {
@@ -2307,6 +2365,19 @@ impl Blitz {
     }
 
     fn dispatch(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.gated()
+            && !matches!(
+                action,
+                Action::Hover(_)
+                    | Action::Choose(_)
+                    | Action::Cancel
+                    | Action::Commit
+                    | Action::Exited(_)
+                    | Action::Resize(..)
+            )
+        {
+            return;
+        }
         // A divider drag saves once its panes take their new size, not on every move.
         let quiet = matches!(
             action,
@@ -2361,7 +2432,13 @@ impl Blitz {
                 self.ai.dismiss();
                 self.finish_rename();
                 self.composition.clear();
-                self.open_bar(mode, w, cx);
+                self.open_bar(mode, None, w, cx);
+            }
+            Action::BarSearch(provider) => {
+                self.ai.dismiss();
+                self.finish_rename();
+                self.composition.clear();
+                self.open_bar(menu::BarMode::PluginSearch, Some(provider), w, cx);
             }
             Action::Hover(i) => {
                 if let Some(menu) = &mut self.menu {
@@ -2430,7 +2507,7 @@ impl Blitz {
                     Action::NewAdmin => self.admin(w, cx),
                     Action::AppMenu => {
                         let anchor = ui::app_menu_anchor(self);
-                        self.menu = Some(self.app_menu(anchor));
+                        self.menu = Some(self.app_menu(anchor, cx));
                     }
                     Action::NewTabMenu(keyboard) => {
                         let anchor = ui::new_tab_anchor(self);
@@ -2568,8 +2645,27 @@ impl Render for Blitz {
         self.collapsed
             .retain(|members| self.panes.members(members[0]) == *members);
         self.sync_find(0);
+        if !self.watching_idle
+            && self.restored
+            && self.settings.setup.is_none()
+            && (self.config.settings.ai.mode == blitz_settings::AiMode::Builtin
+                || cx.global::<builtin::Builtin>().phase() != builtin::Phase::Idle)
+        {
+            self.watching_idle = true;
+            self.watch_idle(cx);
+        }
         ui::render(self, w, cx)
     }
+}
+
+/// Whether `frame` ends the startup spinner.
+fn frame_ends_loading(frame: &Frame) -> bool {
+    frame.ended || frame.error.is_some() || frame.rows.iter().any(|row| !row.is_empty())
+}
+
+/// Whether a background tab shows unseen activity.
+fn tab_activity(visible: bool, loading: bool) -> bool {
+    !visible && !loading
 }
 
 /// Connects to the session server, starting the one installed beside this executable when
@@ -2708,4 +2804,55 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_ends_on_output_error_or_exit_not_on_an_empty_grid() {
+        assert!(!frame_ends_loading(&Frame::default()));
+        let titled = Frame {
+            title: "shell".into(),
+            ..Frame::default()
+        };
+        assert!(!frame_ends_loading(&titled));
+        let failed = Frame {
+            error: Some("failed".into()),
+            ..Frame::default()
+        };
+        assert!(frame_ends_loading(&failed));
+        let ended = Frame {
+            ended: true,
+            ..Frame::default()
+        };
+        assert!(frame_ends_loading(&ended));
+        let mut output = Frame {
+            rows: vec![vec![]],
+            ..Frame::default()
+        };
+        assert!(!frame_ends_loading(&output));
+        output.rows = vec![vec![blitz_core::Run {
+            col: 0,
+            width: 1,
+            text: "x".into(),
+            fg: None,
+            bg: None,
+            fg_source: None,
+            bg_source: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        }]];
+        assert!(frame_ends_loading(&output));
+    }
+
+    #[test]
+    fn hidden_tabs_only_show_activity_once_loading_finishes() {
+        assert!(!tab_activity(false, true));
+        assert!(tab_activity(false, false));
+        assert!(!tab_activity(true, false));
+        assert!(!tab_activity(true, true));
+    }
 }

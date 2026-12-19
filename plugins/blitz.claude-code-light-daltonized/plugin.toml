@@ -1,0 +1,44 @@
+id = "blitz.claude-code-light-daltonized"
+name = "Claude Code Light Daltonized"
+version = "0.1.0"
+description = "A unified Claude Code Light Daltonized theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#666666"
+border = "#afafaf"
+hover = "#f0f0f0"
+active = "#e0e0e0"
+accent = "#ff9933"
+danger = "#cc0000"
+warning = "#a56300"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#000000"
+white = "#737373"
+
+[contributes.theme.syntax]
+keyword = "#cc0000"
+string = "#006699"
+function = "#a56300"
+variable = "#3366ff"
+constant = "#8700ff"
+type_name = "#008383"
+comment = "#666666"
+
+[contributes.theme.bright]
+red = "#9f0000"
+green = "#005077"
+yellow = "#814d00"
+blue = "#2850c7"
+magenta = "#6900c7"
+cyan = "#006666"
+white = "#57575e"

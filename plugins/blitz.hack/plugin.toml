@@ -1,0 +1,20 @@
+id = "blitz.hack"
+name = "Hack"
+version = "0.1.0"
+description = "Hack 3.003, downloaded from its release the first time it is chosen."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[[contributes.fonts]]
+family = "Hack"
+kind = "monospace"
+license = "MIT"
+archive = "https://github.com/source-foundry/Hack/releases/download/v3.003/Hack-v3.003-ttf.zip"
+files = [
+    { path = "ttf/Hack-Regular.ttf", sha256 = "15f55cc0c85a2988d2b4b3a8cdb5d77fdfbaf319e1bb5309d725db9818fb7125" },
+    { path = "ttf/Hack-Bold.ttf", sha256 = "5bbf531eff7f8a0c2559c9a0656718e2828a012a9b1f60b5f54006d59a4de8d4" },
+    { path = "ttf/Hack-Italic.ttf", sha256 = "096fb67a2b85f3c866e9cb3e965b27c2c10b977315f4d3d7f095674be35091c1" },
+    { path = "ttf/Hack-BoldItalic.ttf", sha256 = "64f74a079700b7dfe128551a1e28875d5ba980971e55f5e0f0596e37bdc6a6bc" },
+]

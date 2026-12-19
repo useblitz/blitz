@@ -1,0 +1,44 @@
+id = "blitz.deepseek-harness-light"
+name = "DeepSeek Harness Light"
+version = "0.1.0"
+description = "A unified DeepSeek Harness Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#0f1115"
+active_text = "#0f1115"
+muted = "#61666b"
+border = "#d6d6d6"
+hover = "#f2f3f4"
+active = "#e9eaed"
+accent = "#4176e6"
+danger = "#e51313"
+warning = "#a36523"
+
+[contributes.theme.terminal]
+foreground = "#0f1115"
+cursor = "#0f1115"
+black = "#0f1115"
+white = "#61666b"
+
+[contributes.theme.syntax]
+keyword = "#cc3168"
+string = "#28803a"
+function = "#bf4b0e"
+variable = "#1b72c1"
+constant = "#6741d9"
+type_name = "#1971c2"
+comment = "#6b7178"
+
+[contributes.theme.bright]
+red = "#a42b59"
+green = "#246935"
+yellow = "#9a4012"
+blue = "#1a5e9e"
+magenta = "#5538b1"
+cyan = "#195d9f"
+white = "#545557"

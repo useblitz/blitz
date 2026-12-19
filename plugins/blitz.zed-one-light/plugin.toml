@@ -1,0 +1,44 @@
+id = "blitz.zed-one-light"
+name = "Zed One Light"
+version = "0.1.0"
+description = "A unified Zed One Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fafafa"
+foreground = "#2a2c33"
+active_text = "#242529"
+muted = "#58585a"
+border = "#d5d5d6"
+hover = "#eeeeee"
+active = "#e1e1e2"
+accent = "#5c78e2"
+danger = "#d36151"
+warning = "#a48819"
+
+[contributes.theme.terminal]
+foreground = "#2a2c33"
+cursor = "#5c78e2"
+black = "#000000"
+white = "#909092"
+
+[contributes.theme.syntax]
+keyword = "#de3e35"
+string = "#3f953a"
+function = "#a08d66"
+variable = "#2f5af3"
+constant = "#950095"
+type_name = "#0997b3"
+comment = "#000000"
+
+[contributes.theme.bright]
+red = "#de3e35"
+green = "#3f953a"
+yellow = "#a08d66"
+blue = "#2f5af3"
+magenta = "#a00095"
+cyan = "#119fb5"
+white = "#8a8b8f"

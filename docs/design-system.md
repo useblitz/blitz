@@ -36,15 +36,44 @@ in `~/.local/share/applications/` and the SVG in
 
 Blitz Dark uses values from Element's `tokens.css` and its bundled Element Dark theme.
 Blitz Light keeps the same geometry. Sublime Monokai, Sublime Mariana, Sublime Breakers,
-Sublime Sixteen and Sublime Celeste are original interpretations of
-[historical Sublime Text schemes](https://www.sublimetext.com/3dev).
-Xcode Dark, Light, Midnight and the other Xcode presets adapt Xcode editor colors to Blitz
-chrome and ANSI roles. Xcode's Presentation Large variants share Presentation's colors and
+Sublime Sixteen and Sublime Celeste follow the editor roles in the
+[Sublime Text build 4107 mirror](https://github.com/twolfson/sublime-files).
+Sixteen is a light scheme. Monokai uses yellow strings and green function names.
+The [Xcode presets](https://github.com/lijiaxin2333/zed-xcode-themes/tree/main/vendor/xcode)
+use the editor's syntax roles, with translucent colors composited over the editor background.
+Blitz adjusts low-contrast syntax colors toward the foreground. Where Xcode uses the same
+color for several identifiers, the corresponding ANSI slots also share that color.
+Xcode's Presentation Large variants share Presentation's colors and
 differ only in font size, which themes do not cover. Printing stays monochrome.
 TextMate, Atom, JetBrains, Neovim and VS Code themes reinterpret their editor palettes for Blitz.
 The syntax colors follow ANSI slots, with darker accents on light backgrounds and lighter
 comments on dark backgrounds for terminal readability.
 No editor assets or scheme files are bundled.
+
+The [Vim schemes](https://github.com/vim/vim/tree/master/runtime/colors) supply Normal, Cursor
+and terminal ANSI colors. Hans Fugal created Desert, Ron Aaron created Elflord and Murphy,
+and David Nečas created Peachpuff.
+
+The [Zed themes](https://github.com/zed-industries/zed/tree/main/assets/themes) supply terminal
+colors, text accents and player cursors. They build on GitHub's One, Ike Ku's Ayu and
+morhetz's Gruvbox. Blitz blends foreground into background for control states and adjusts
+low-contrast ANSI text toward the foreground.
+
+The coding agent themes adapt application colors to Blitz's fixed ANSI slots. The
+[Mistral Vibe registry](https://github.com/mistralai/mistral-vibe/blob/main/vibe/cli-rust/src/ui/theme/registry.rs)
+supplies the backgrounds, text, orange accents and status colors. Vibe's
+[syntax tints](https://github.com/mistralai/mistral-vibe/blob/main/vibe/cli-rust/src/ui/theme/syntax.rs)
+guide the syntax palette. The
+[DeepSeek Harness interface](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-theme/src/styles/design-platform.css)
+supplies neutral, blue and status colors. DeepSeek's
+[Shiki styles](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-theme/src/styles/shiki.css)
+guide syntax highlighting. Blitz fills missing ANSI slots from each application's own colors.
+
+[Claude Code](https://code.claude.com/docs/en/commands) supplies accent, text and status colors
+from version 2.1.50. Its highlighter relies on terminal colors, so Blitz maps status colors
+to ANSI slots. Blitz uses neutral backgrounds and darkens some light-theme colors for
+contrast. The Daltonized variants use blue for success. Claude Code's ANSI modes inherit the
+terminal palette, so they have no separate Blitz presets.
 
 Each theme follows the [Blitz Dark manifest](../plugins/blitz.dark/plugin.toml). All four
 groups are required and colors use `#RRGGBB`. The UI background also fills the terminal.
@@ -113,7 +142,8 @@ client-side resizing exists.
 
 The top-left Blitz logo button follows Element's 26 px icon trigger without its hover fill: the
 mark itself takes the selected tab's label color while hovered or open. It opens Blitz's menu panel
-directly below it with Settings, Plugins (jumping to the Plugins category in Settings), Restart
+directly below it with Settings, Plugins (jumping to the Plugins category in Settings), Check for
+updates (or Restart to update while one is ready), Restart
 Blitz, and Quit and keep shells running. In vertical tabs mode it sits beside the search button at
 the top of the column.
 
@@ -148,6 +178,27 @@ ASCII on the terminal background, with its walls along the window's edges. SQLit
 the same grid for a flat sidebar, a table header and a bottom SQL bar, with bold and underline
 style bits, selection and border roles, and no nested cards. Pointer clicks choose tables, rows
 and cells; the wheel scrolls rows; the keyboard keeps every action reachable.
+
+### Updates settings tab and changelog
+
+Element has no updates page and Affect UI has no changelog pattern; the closest precedents are
+Element's category strip with flat settings rows and its `PluginsPage.tsx` list, which the
+Plugins category already follows, and the conventional application-menu **Check for updates**
+row. The Updates category therefore reuses the strip, the switch row for **Automatic updates**
+(moved here from General) and one settings row with the same spacing as the rows above it:
+**Blitz** and the running version as its title, the last check's outcome as its muted line,
+and a bordered button at input height in the control column. It reads **Check now**, stays
+muted and disabled while a check or download runs (the muted line says which), and becomes
+**Restart to update** with an accent border, text and Radix Update icon once an update is
+ready. Below it the changelog shipped with the build sits under an accent group heading like
+those of search results; each version is a row with its date muted at the end over a hairline,
+followed by its sections and their entries as flat lines, so it reads offline and at release
+speed. The notes use a 20 px line height with 6 px between entries and 28 px between
+versions, since entries wrap far more than setting descriptions. In menus the Update glyph is
+drawn at 13 px, since its arrows reach the edges of the box and would otherwise look heavier
+than the glyphs beside it. Copies that cannot update themselves keep the current version and
+changelog and say why there is no check button. Keyboard Tab reaches the check
+row after the toggle, and Enter or Space runs it, restarting into a ready update instead.
 
 Adaptation: Element's window controls have no red close because it reads as OS chrome, and
 Blitz keeps that. Affect's Icon Button was checked; Element's 26 px square, muted until
@@ -384,7 +435,9 @@ is tight. In the live component, Tab moved between buttons and Space selected on
 uses the single Tab stop and immediate arrow selection of Affect's
 [Segmented Control](https://www.affectui.com/components/segmented-control). Left and Right
 wrap. The neutral selection fill uses the ribbon's glide and respects reduced motion.
-Below 254 px of form width a checked menu replaces the strip. Below 440 px controls stack
+Each category is as wide as its translated label plus 10 px a side, so every language gets
+even padding. When the strip no longer fits the form, a checked menu replaces it. Below
+440 px controls stack
 under their labels. The vertical tab column can shrink while Settings is active.
 
 Row padding accounts for the title's 24 px Reset target and the font's leading so the
@@ -416,6 +469,19 @@ child values when the switch is off. Hidden rows and their reset buttons take no
 and receive no keyboard focus. A search matching a hidden child should show its parent
 switch. Use the same visible rows for rendering, Tab order and scrolling.
 
+### Quick setup
+
+The closest Element patterns are the Settings form and the shell picker described here.
+Reuse their rows, checked choices, shell logos and keyboard focus styles. Each shell card
+shows its name and, below it in the muted color, the manifest's one-sentence description;
+System default has its own. A new profile starts with Nushell chosen. Onboarding
+runs only on first launch and shows no tabs: the ribbon keeps only its drag area and window
+controls. Settings has no entry back into it. Adapt Affect UI's [Stepper Form](https://www.affectui.com/components/stepper-form)
+with persistent choices and focus on the first control. Use a single heading without a step
+counter. Keep the actions outside the scrolling rows without a divider. Tab follows the
+visible controls and then the actions. Enter activates the focused control. Steps change
+without animation. First launch offers no skip or new tab until preparation finishes.
+
 ### Searchable selects
 
 Keep Element's checked menu for up to five options. With six or more, adapt Affect UI's
@@ -430,6 +496,21 @@ control. Show a pointer over buttons and enabled menu rows, including checked op
 
 Search matches words in any order and forgives missing separators and letters, with the closest
 name selected. A chosen model shows without its organization, while the list keeps full IDs.
+
+### Type Tester
+
+Settings shows no font preview card. The terminal font menu ends in a Type Tester row instead,
+after the new-tab menu's shell disclosure: a rule, the row and a chevron that turns as it
+opens. It unfolds with the same symmetric 200 ms ease, and reduced motion skips the ease.
+Choosing a font keeps the menu open and moves the check, so each choice can be tried. "Custom
+font…" still closes it to type a name. The specimen is a 104 px box with the nested radius
+and a 1 px border, set like the terminal: its font, weight, line height and color, with the
+size capped at 20 px. A pangram comes first, then the shapes that tell monospace fonts apart.
+Opening the row or clicking the box gives it the keys. The border turns to the accent and a
+caret in the accent marks the cursor, or the selection takes the accent at 34%. Enter breaks
+the line. Escape or Tab hands the keys back to the search. While a font waits for its
+download, the box shows Geist Mono and a muted line says so. Element has no font tester; the
+closest pattern is its disclosure rows.
 
 ### Glass and tab sounds
 
@@ -566,16 +647,24 @@ With reduced motion, the light stands still and Frost's layers keep three fixed 
 
 ### Downloads
 
-Element has no download status. Everything `blitz-fetch` fetches for longer than 400 ms (fonts,
-managed shells, the built-in model, a Blitz update) shows as a 200 × 20 px pill in the place of
-Element's `SettingsWarning`, muted and inert. The width is fixed, so the ribbon never shifts as a
-label changes. The label is centered and short, "Downloading Nanbeige4.3 3B", and ends in an
-ellipsis when it does not fit; the bar shows how far it got. Its fill is slanted stripes in the
-accent at 22% over a 10% tint, moving 16 px/s like a construction barrier, after Bootstrap's
-striped progress bar. Without a known size the stripes fill the pill. With one, they fill only
-the part done. The fill is rounded with the pill's radius at both ends and clipped to its
-outline, so no stripe crosses a corner. Reduced motion stops the stripes; progress still advances
-once a second.
+Element has no download status. After 400 ms, show one track in the ribbon where Element
+places its SettingsWarning, 12 px clear of the window controls or buttons after it. It is
+dressed as a tab from the shared tab metrics (`TabMetrics` in `tabs.rs`): the maximum tab
+width and tab height from settings, the control radius (`ui.border_radius`) and the chrome
+text size (`ui.font_size`) at the tab line height, with the active tab's text color.
+The width is the configured maximum, so the track never shifts as its label changes, even
+while real tabs shrink in a crowd.
+Onboarding ends with the Blitz mark at 32 px, then a tab-width track 6 px high
+with one centered status line under it, naming the downloads or the starting model. The
+gate shares the tab font size and line height, and caps the same tab radius at half its
+height, so pill ends become square when the radius is zero. Long lists wrap rather than
+end in an ellipsis. No heading or percentage. The track shows from the start, fills by
+the average share once every size is known, and stays striped across while a size is
+unknown. The group sits 40 px above center. In the ribbon, stack concurrent transfers
+in horizontal bands inside the same track, clipped to the outer tab corners. Keep
+partial fills square at the advancing edge. Use Bootstrap-style slanted stripes in the
+accent at 22% over a 10% tint, moving 16 px/s. With no known size, fill the band.
+Reduced motion stops the stripes while progress continues.
 
 ### Split panes
 

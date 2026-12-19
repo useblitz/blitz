@@ -42,9 +42,13 @@ impl From<LoadError> for ConfigError {
     }
 }
 
+/// The shell a new profile starts with, from the bundled Nushell plugin.
+const DEFAULT_SHELL: &str = "blitz.nushell/nu";
+
 /// The effective settings, what could not be applied, and where the files live.
 #[derive(Clone)]
 pub(crate) struct Config {
+    pub first_run: bool,
     pub settings: Settings,
     /// Values that fell back to defaults or were ignored.
     pub problems: Vec<blitz_settings::Problem>,
@@ -63,7 +67,24 @@ impl Config {
         let dir = blitz_settings::config_dir();
         let settings_path = dir.as_ref().map(|dir| dir.join("settings.toml"));
         let prefs_path = dir.as_ref().map(|dir| dir.join("prefs.json"));
+        let fresh = settings_path
+            .iter()
+            .chain(&prefs_path)
+            .all(|path| matches!(path.try_exists(), Ok(false)))
+            && settings_path.is_some();
+        // settings.toml is created before the first window. Remember interrupted setup.
+        let first_run = dir.as_ref().is_some_and(|dir| {
+            let marker = dir.join("onboarding.pending");
+            if fresh
+                && let Err(err) =
+                    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&marker, []))
+            {
+                eprintln!("blitz: could not mark onboarding pending: {err}");
+            }
+            fresh || marker.exists()
+        });
         let mut config = Self {
+            first_run,
             settings: Settings::default(),
             problems: Vec::new(),
             error: None,
@@ -71,6 +92,16 @@ impl Config {
             settings_path,
             prefs_path,
         };
+        // A new profile starts with Nushell; onboarding offers the others. Saved now, so an
+        // interrupted onboarding comes back with the same choice.
+        if fresh {
+            config.prefs.shell = Some(DEFAULT_SHELL.to_owned());
+            if let Some(path) = &config.prefs_path
+                && let Err(err) = config.prefs.save(path)
+            {
+                eprintln!("blitz: could not save {}: {err}", path.display());
+            }
+        }
         if let Some(path) = &config.settings_path {
             if let Err(err) = blitz_settings::create(path) {
                 eprintln!("blitz: could not create {}: {err}", path.display());

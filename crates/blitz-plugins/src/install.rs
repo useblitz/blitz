@@ -5,7 +5,7 @@
 //! it explicitly references are extracted, with strict path and size limits.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -18,6 +18,9 @@ use crate::{Manifest, ManifestError};
 
 /// Maximum total extracted size of an installed plugin (16 MiB).
 const MAX_PLUGIN_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum entries an installed plugin archive may contain.
+const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = 4096;
 
 /// Metadata stored alongside an installed plugin.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -200,6 +203,24 @@ pub fn install_github(input: &str) -> Result<InstalledPlugin, InstallError> {
     })
 }
 
+fn archive_path(raw_name: &str) -> String {
+    let raw_name = raw_name.replace('\\', "/");
+    // GitHub zip archives wrap all files in a single `<repo>-<ref>/` directory.
+    match raw_name.split_once('/') {
+        Some((_, rest)) if !rest.is_empty() => rest.to_owned(),
+        _ => raw_name,
+    }
+}
+
+fn safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with(['/', '\\'])
+        && !path.contains([':', '\0'])
+        && path
+            .split(['/', '\\'])
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// Validates and installs a plugin from a ZIP archive into `dest_root/<plugin-id>/`.
 pub fn install_from_zip(
     bytes: &[u8],
@@ -208,9 +229,14 @@ pub fn install_from_zip(
 ) -> Result<InstalledPlugin, InstallError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|err| InstallError::Archive(err.to_string()))?;
+    if archive.len() > MAX_PLUGIN_ARCHIVE_ENTRIES {
+        return Err(InstallError::Archive(format!(
+            "plugin archive has more than {MAX_PLUGIN_ARCHIVE_ENTRIES} entries"
+        )));
+    }
 
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut total = 0u64;
+    // Find and read the manifest first, so unreferenced archive members are never read.
+    let mut manifest_bytes: Option<Vec<u8>> = None;
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
@@ -220,59 +246,121 @@ pub fn install_from_zip(
         }
         let raw_name = entry
             .name()
-            .map_err(|err| InstallError::Archive(err.to_string()))?
-            .replace('\\', "/");
-        // GitHub zip archives wrap all files in a single `<repo>-<ref>/` directory.
-        let rel = match raw_name.split_once('/') {
-            Some((_, rest)) if !rest.is_empty() => rest.to_owned(),
-            _ => raw_name,
-        };
-        if rel.starts_with('/') || rel.split('/').any(|p| p == "..") {
+            .map_err(|err| InstallError::Archive(err.to_string()))?;
+        if archive_path(&raw_name) != "plugin.toml" {
             continue;
         }
-        let size = entry.size();
-        total = total.saturating_add(size);
-        if total > MAX_PLUGIN_BYTES {
+        if manifest_bytes.is_some() {
+            return Err(InstallError::Archive(
+                "plugin archive has more than one plugin.toml".into(),
+            ));
+        }
+        if entry.is_symlink() {
+            return Err(InstallError::Archive("links are not supported".into()));
+        }
+        if entry.size() > MAX_PLUGIN_BYTES {
             return Err(InstallError::Archive(
                 "plugin archive exceeds the 16 MiB safety limit".into(),
             ));
         }
-        let mut buf = Vec::with_capacity(size.min(MAX_PLUGIN_BYTES) as usize);
+        let mut buf = Vec::with_capacity(entry.size().min(MAX_PLUGIN_BYTES) as usize);
         entry
-            .take(MAX_PLUGIN_BYTES)
+            .take(MAX_PLUGIN_BYTES + 1)
             .read_to_end(&mut buf)
             .map_err(|err| InstallError::Archive(err.to_string()))?;
-        files.insert(rel, buf);
+        if buf.len() as u64 > MAX_PLUGIN_BYTES {
+            return Err(InstallError::Archive(
+                "plugin archive exceeds the 16 MiB safety limit".into(),
+            ));
+        }
+        manifest_bytes = Some(buf);
     }
-
-    let manifest_bytes = files
-        .get("plugin.toml")
-        .ok_or_else(|| InstallError::MissingFile("plugin.toml".into()))?;
-    let manifest_text = std::str::from_utf8(manifest_bytes)
+    let manifest_bytes =
+        manifest_bytes.ok_or_else(|| InstallError::MissingFile("plugin.toml".into()))?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
         .map_err(|err| InstallError::Archive(format!("plugin.toml is not UTF-8: {err}")))?;
     let manifest = Manifest::parse(manifest_text)?;
 
-    let mut wanted = vec!["plugin.toml".to_owned()];
+    let mut wanted = BTreeSet::new();
+    wanted.insert("plugin.toml".to_owned());
     for tab in &manifest.contributes.tabs {
-        wanted.push(tab.wasm.replace('\\', "/"));
+        wanted.insert(tab.wasm.replace('\\', "/"));
         if let Some(icon) = &tab.icon {
-            wanted.push(icon.replace('\\', "/"));
+            wanted.insert(icon.replace('\\', "/"));
         }
     }
     for shell in &manifest.contributes.shells {
         if let Some(icon) = &shell.icon {
-            wanted.push(icon.replace('\\', "/"));
+            wanted.insert(icon.replace('\\', "/"));
+        }
+    }
+    for search in &manifest.contributes.bar_searches {
+        wanted.insert(search.wasm.replace('\\', "/"));
+        if let Some(icon) = &search.icon {
+            wanted.insert(icon.replace('\\', "/"));
         }
     }
     for font in &manifest.contributes.fonts {
         if font.archive.is_none() {
             for file in &font.files {
-                wanted.push(file.path.replace('\\', "/"));
+                wanted.insert(file.path.replace('\\', "/"));
             }
         }
     }
     if let Some(loc) = &manifest.contributes.localization {
-        wanted.push(loc.strings.replace('\\', "/"));
+        wanted.insert(loc.strings.replace('\\', "/"));
+    }
+    for path in &wanted {
+        if !safe_relative_path(path) {
+            return Err(InstallError::Archive(format!(
+                "unsafe plugin path `{path}`"
+            )));
+        }
+    }
+
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut total = manifest_bytes.len() as u64;
+    files.insert("plugin.toml".to_owned(), manifest_bytes);
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|err| InstallError::Archive(err.to_string()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let raw_name = entry
+            .name()
+            .map_err(|err| InstallError::Archive(err.to_string()))?;
+        let rel = archive_path(&raw_name);
+        if rel == "plugin.toml" || !wanted.contains(&rel) {
+            continue;
+        }
+        if files.contains_key(&rel) {
+            return Err(InstallError::Archive(format!(
+                "plugin archive contains `{rel}` twice"
+            )));
+        }
+        if entry.is_symlink() {
+            return Err(InstallError::Archive("links are not supported".into()));
+        }
+        let remaining = MAX_PLUGIN_BYTES - total;
+        if entry.size() > remaining {
+            return Err(InstallError::Archive(
+                "plugin archive exceeds the 16 MiB safety limit".into(),
+            ));
+        }
+        let mut buf = Vec::with_capacity(entry.size().min(remaining) as usize);
+        entry
+            .take(remaining + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| InstallError::Archive(err.to_string()))?;
+        if buf.len() as u64 > remaining {
+            return Err(InstallError::Archive(
+                "plugin archive exceeds the 16 MiB safety limit".into(),
+            ));
+        }
+        total += buf.len() as u64;
+        files.insert(rel, buf);
     }
 
     for path in &wanted {
@@ -416,6 +504,132 @@ wasm = "demo.wasm"
         );
         uninstall_in(&dir, "example.demo").expect("uninstalled");
         assert!(!installed.dir.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_extracts_bar_search_icons_as_referenced_files() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("everything-main/plugin.toml", opts)
+                .expect("zip");
+            zip.write_all(
+                br#"id = "blitz.everything"
+name = "Everything"
+version = "0.1.0"
+permissions = ["local_ipc"]
+[compatibility]
+os = ["windows"]
+[[contributes.bar_searches]]
+id = "search"
+name = "Search with Everything"
+icon = "everything.svg"
+wasm = "everything-search.wasm"
+"#,
+            )
+            .expect("write");
+            zip.start_file("everything-main/everything-search.wasm", opts)
+                .expect("zip");
+            zip.write_all(b"\0asm\x01\0\0\0").expect("write");
+            zip.start_file("everything-main/everything.svg", opts)
+                .expect("zip");
+            zip.write_all(b"<svg/>").expect("write");
+            zip.start_file("everything-main/README.md", opts)
+                .expect("zip");
+            zip.write_all(b"docs").expect("write");
+            zip.finish().expect("finish");
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blitz-install-bar-search-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let installed =
+            install_from_zip(&cursor.into_inner(), "example/everything", &dir).expect("installed");
+        assert_eq!(installed.manifest.id, "blitz.everything");
+        assert!(installed.dir.join("everything.svg").is_file());
+        assert!(installed.dir.join("everything-search.wasm").is_file());
+        assert!(!installed.dir.join("README.md").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const DEMO_MANIFEST: &str = r#"id = "example.demo"
+name = "Demo"
+version = "0.1.0"
+permissions = ["custom_tabs"]
+[compatibility]
+os = ["windows", "macos", "linux"]
+[[contributes.tabs]]
+id = "demo"
+name = "Demo"
+wasm = "demo.wasm"
+"#;
+
+    #[test]
+    fn ignored_archive_files_are_not_read_or_counted() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let stored = zip::write::SimpleFileOptions::default();
+            let deflated = stored
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(true);
+            zip.start_file("demo-main/plugin.toml", stored)
+                .expect("zip");
+            zip.write_all(DEMO_MANIFEST.as_bytes()).expect("write");
+            zip.start_file("demo-main/demo.wasm", stored).expect("zip");
+            zip.write_all(b"\0asm\x01\0\0\0").expect("write");
+            zip.start_file("demo-main/ignored.bin", deflated)
+                .expect("zip");
+            zip.write_all(&vec![0u8; 17 * 1024 * 1024]).expect("write");
+            zip.finish().expect("finish");
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blitz-install-ignored-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let installed =
+            install_from_zip(&cursor.into_inner(), "example/demo", &dir).expect("installed");
+        assert!(installed.dir.join("demo.wasm").is_file());
+        assert!(!installed.dir.join("ignored.bin").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn referenced_archive_files_must_fit_the_extraction_limit() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let stored = zip::write::SimpleFileOptions::default();
+            let deflated = stored
+                .compression_method(zip::CompressionMethod::Deflated)
+                .large_file(true);
+            zip.start_file("demo-main/plugin.toml", stored)
+                .expect("zip");
+            zip.write_all(
+                DEMO_MANIFEST
+                    .replace(
+                        "wasm = \"demo.wasm\"",
+                        "icon = \"demo.svg\"\nwasm = \"demo.wasm\"",
+                    )
+                    .as_bytes(),
+            )
+            .expect("write");
+            let big = vec![0u8; 8 * 1024 * 1024];
+            zip.start_file("demo-main/demo.wasm", deflated)
+                .expect("zip");
+            zip.write_all(&big).expect("write");
+            zip.start_file("demo-main/demo.svg", deflated).expect("zip");
+            zip.write_all(&big).expect("write");
+            zip.finish().expect("finish");
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blitz-install-bounds-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let result = install_from_zip(&cursor.into_inner(), "example/demo", &dir);
+        assert!(
+            matches!(result, Err(InstallError::Archive(_))),
+            "{result:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

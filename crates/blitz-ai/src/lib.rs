@@ -12,7 +12,14 @@ pub mod local;
 pub use answer::Answer;
 
 use serde_json::{Value, json};
-use std::{io::Read, time::Duration};
+use std::{
+    io::Read,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 /// Where OpenRouter serves its API.
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
@@ -56,6 +63,91 @@ pub enum Error {
     /// The reply was not a chat completion.
     #[error("the reply could not be read")]
     Unreadable,
+    /// The request was cancelled.
+    #[error("the request was cancelled")]
+    Cancelled,
+}
+
+/// A signal that stops in-progress requests that registered with it.
+#[derive(Clone)]
+pub struct Cancel {
+    inner: Arc<CancelInner>,
+}
+
+struct CancelInner {
+    cancelled: AtomicBool,
+    agents: Mutex<Vec<(u64, ureq::Agent)>>,
+}
+
+impl Default for Cancel {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(CancelInner {
+                cancelled: AtomicBool::new(false),
+                agents: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+}
+
+static NEXT_AGENT: AtomicU64 = AtomicU64::new(1);
+
+impl Cancel {
+    /// A new signal that has not been cancelled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stops the request, interrupting a connection in flight. Safe to call more than once.
+    pub fn cancel(&self) {
+        self.inner.cancelled.store(true, Ordering::SeqCst);
+        let agents = {
+            let mut agents = self.lock_agents();
+            std::mem::take(&mut *agents)
+        };
+        for (_, agent) in agents {
+            agent.shutdown();
+        }
+    }
+
+    /// Whether the signal has been cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn lock_agents(&self) -> MutexGuard<'_, Vec<(u64, ureq::Agent)>> {
+        self.inner
+            .agents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn attach(&self, agent: &ureq::Agent) -> Option<Attachment<'_>> {
+        let mut agents = self.lock_agents();
+        if self.is_cancelled() {
+            drop(agents);
+            agent.clone().shutdown();
+            return None;
+        }
+        let id = NEXT_AGENT.fetch_add(1, Ordering::Relaxed);
+        agents.push((id, agent.clone()));
+        Some(Attachment { cancel: self, id })
+    }
+
+    fn detach(&self, id: u64) {
+        self.lock_agents().retain(|(other, _)| *other != id);
+    }
+}
+
+struct Attachment<'a> {
+    cancel: &'a Cancel,
+    id: u64,
+}
+
+impl Drop for Attachment<'_> {
+    fn drop(&mut self) {
+        self.cancel.detach(self.id);
+    }
 }
 
 /// A server that speaks the OpenAI-compatible protocol.
@@ -63,6 +155,7 @@ pub enum Error {
 pub struct Endpoint {
     base: String,
     key: Option<String>,
+    agent: ureq::Agent,
 }
 
 // Written by hand so a key can never reach a log.
@@ -98,23 +191,26 @@ impl Endpoint {
         if !path.contains('/') {
             base.push_str("/v1");
         }
-        Self { base, key: None }
+        Self::new(base, None)
     }
 
     /// A server Blitz started on this computer, which only answers requests with its key.
     pub fn loopback(port: u16, key: String) -> Self {
-        Self {
-            base: format!("http://127.0.0.1:{port}/v1"),
-            key: Some(key),
-        }
+        Self::new(format!("http://127.0.0.1:{port}/v1"), Some(key))
     }
 
     /// OpenRouter with the user's key. Listing models needs none.
     pub fn openrouter(key: Option<String>) -> Self {
-        Self {
-            base: OPENROUTER.into(),
-            key,
-        }
+        Self::new(OPENROUTER.into(), key)
+    }
+
+    fn new(base: String, key: Option<String>) -> Self {
+        let agent = agent_for(&base, key.as_deref());
+        Self { base, key, agent }
+    }
+
+    fn fresh_agent(&self) -> ureq::Agent {
+        agent_for(&self.base, self.key.as_deref())
     }
 
     /// The host requests go to.
@@ -124,84 +220,81 @@ impl Endpoint {
 
     /// Whether requests stay on this computer.
     pub fn on_this_computer(&self) -> bool {
-        let host = self.host();
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+        on_this_computer(&self.base)
     }
 
-    fn agent(&self, timeout: Duration) -> ureq::Agent {
-        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        let tls = if cfg!(any(target_os = "macos", windows)) {
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-        } else {
-            TlsConfig::builder().provider(TlsProvider::Rustls)
-        };
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls.build())
-            .http_status_as_error(false)
-            // A redirect could carry the question to a host the user did not choose.
-            .max_redirects(0)
-            // A key never crosses the network in the clear. Loopback traffic stays inside.
-            .https_only(self.key.is_some() && !self.on_this_computer())
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(timeout));
-        // A system proxy cannot reach this computer's own servers.
-        let config = if self.on_this_computer() {
-            config.proxy(None)
-        } else {
-            config
-        };
-        config.build().into()
-    }
-
-    fn send(
+    fn send_with(
         &self,
+        agent: &ureq::Agent,
         path: &str,
         body: Option<&Value>,
         timeout: Duration,
+        cancel: Option<&Cancel>,
     ) -> Result<(u16, Vec<u8>), Error> {
+        if is_cancelled(cancel) {
+            return Err(Error::Cancelled);
+        }
         let url = format!("{}/{path}", self.base);
-        let agent = self.agent(timeout);
         let bearer = self.key.as_ref().map(|key| format!("Bearer {key}"));
         let response = match body {
             Some(body) => {
-                let mut request = agent.post(&url).header("Content-Type", "application/json");
+                let mut request = agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build()
+                    .header("Content-Type", "application/json");
                 if let Some(bearer) = &bearer {
                     request = request.header("Authorization", bearer);
                 }
                 request.send(body.to_string())
             }
             None => {
-                let mut request = agent.get(&url);
+                let mut request = agent
+                    .get(&url)
+                    .config()
+                    .timeout_global(Some(timeout))
+                    .build();
                 if let Some(bearer) = &bearer {
                     request = request.header("Authorization", bearer);
                 }
                 request.call()
             }
         }
-        .map_err(transport)?;
+        .map_err(|err| transport_or_cancelled(err, cancel))?;
+        if is_cancelled(cancel) {
+            return Err(Error::Cancelled);
+        }
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
-        response
+        if let Err(err) = response
             .into_body()
             .with_config()
             .limit(MAX_RESPONSE)
             .reader()
             .read_to_end(&mut bytes)
-            .map_err(|err| match err.kind() {
+        {
+            if is_cancelled(cancel) {
+                return Err(Error::Cancelled);
+            }
+            return Err(match err.kind() {
                 std::io::ErrorKind::TimedOut => Error::TimedOut,
                 _ => Error::Unreadable,
-            })?;
+            });
+        }
+        if is_cancelled(cancel) {
+            return Err(Error::Cancelled);
+        }
         Ok((status, bytes))
     }
 
-    /// The models the server offers, by ID.
-    pub fn models(&self) -> Result<Vec<String>, Error> {
-        let (status, bytes) = self.send("models", None, Duration::from_secs(20))?;
+    fn models_with(
+        &self,
+        agent: &ureq::Agent,
+        cancel: Option<&Cancel>,
+    ) -> Result<Vec<String>, Error> {
+        let (status, bytes) =
+            self.send_with(agent, "models", None, Duration::from_secs(20), cancel)?;
         let reply = checked(status, &bytes)?;
         let list = reply["data"].as_array().ok_or(Error::Unreadable)?;
         Ok(list
@@ -212,10 +305,26 @@ impl Endpoint {
             .collect())
     }
 
-    /// Asks one question. [`FIRST_MODEL`] resolves to the first model that can chat.
-    pub fn ask(&self, model: &str, question: &Question) -> Result<Answer, Error> {
+    /// The models the server offers, by ID.
+    pub fn models(&self) -> Result<Vec<String>, Error> {
+        self.models_with(&self.agent, None)
+    }
+
+    /// Like [`Self::models`], stopping promptly when `cancel` is cancelled.
+    pub fn models_cancellable(&self, cancel: &Cancel) -> Result<Vec<String>, Error> {
+        let _attachment = cancel.attach(&self.agent).ok_or(Error::Cancelled)?;
+        self.models_with(&self.agent, Some(cancel))
+    }
+
+    fn ask_with(
+        &self,
+        agent: &ureq::Agent,
+        model: &str,
+        question: &Question,
+        cancel: Option<&Cancel>,
+    ) -> Result<Answer, Error> {
         let model = if model == FIRST_MODEL {
-            first_chat_model(self.models()?).ok_or(Error::NoModel)?
+            first_chat_model(self.models_with(agent, cancel)?).ok_or(Error::NoModel)?
         } else {
             model.to_owned()
         };
@@ -226,13 +335,35 @@ impl Endpoint {
             "stream": false,
         });
         // A local server may first load the model from disk.
-        let (status, bytes) =
-            self.send("chat/completions", Some(&body), Duration::from_secs(180))?;
+        let (status, bytes) = self.send_with(
+            agent,
+            "chat/completions",
+            Some(&body),
+            Duration::from_secs(180),
+            cancel,
+        )?;
         let reply = checked(status, &bytes)?;
         let text = reply["choices"][0]["message"]["content"]
             .as_str()
             .ok_or(Error::Unreadable)?;
         Answer::parse(text).ok_or(Error::Unreadable)
+    }
+
+    /// Asks one question. [`FIRST_MODEL`] resolves to the first model that can chat.
+    pub fn ask(&self, model: &str, question: &Question) -> Result<Answer, Error> {
+        self.ask_with(&self.agent, model, question, None)
+    }
+
+    /// Like [`Self::ask`], stopping promptly when `cancel` is cancelled.
+    pub fn ask_cancellable(
+        &self,
+        model: &str,
+        question: &Question,
+        cancel: &Cancel,
+    ) -> Result<Answer, Error> {
+        let agent = self.fresh_agent();
+        let _attachment = cancel.attach(&agent).ok_or(Error::Cancelled)?;
+        self.ask_with(&agent, model, question, Some(cancel))
     }
 }
 
@@ -241,6 +372,49 @@ fn first_chat_model(models: Vec<String>) -> Option<String> {
     models
         .into_iter()
         .find(|id| !id.to_lowercase().contains("embed"))
+}
+
+fn on_this_computer(base: &str) -> bool {
+    let host = host(base);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn agent_for(base: &str, key: Option<&str>) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let tls = if cfg!(any(target_os = "macos", windows)) {
+        TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+    } else {
+        TlsConfig::builder().provider(TlsProvider::Rustls)
+    };
+    let local = on_this_computer(base);
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls.build())
+        .http_status_as_error(false)
+        // A redirect could carry the question to a host the user did not choose.
+        .max_redirects(0)
+        // A key never crosses the network in the clear. Loopback traffic stays inside.
+        .https_only(key.is_some() && !local)
+        .timeout_connect(Some(Duration::from_secs(10)));
+    // A system proxy cannot reach this computer's own servers.
+    let config = if local { config.proxy(None) } else { config };
+    config.build().into()
+}
+
+fn is_cancelled(cancel: Option<&Cancel>) -> bool {
+    cancel.is_some_and(Cancel::is_cancelled)
+}
+
+fn transport_or_cancelled(err: ureq::Error, cancel: Option<&Cancel>) -> Error {
+    if is_cancelled(cancel) {
+        Error::Cancelled
+    } else {
+        transport(err)
+    }
 }
 
 fn transport(err: ureq::Error) -> Error {
@@ -382,6 +556,123 @@ mod tests {
 
     fn completion(content: &str) -> String {
         json!({"choices": [{"message": {"role": "assistant", "content": content}}]}).to_string()
+    }
+
+    #[test]
+    fn model_polls_reuse_one_connection() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        listener.set_nonblocking(true).expect("nonblocking");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let (accepted_server, done_server) = (accepted.clone(), done.clone());
+        let server = std::thread::spawn(move || {
+            let body = r#"{"data":[{"id":"qwen3"}]}"#;
+            let mut handlers = Vec::new();
+            while !done_server.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepted_server.fetch_add(1, Ordering::SeqCst);
+                        handlers.push(std::thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let mut reader = BufReader::new(&stream);
+                            loop {
+                                let mut line = String::new();
+                                match reader.read_line(&mut line) {
+                                    Ok(0) | Err(_) => break,
+                                    _ => {}
+                                }
+                                if line == "\r\n" || line == "\n" {
+                                    let response = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
+                                         Connection: keep-alive\r\n\r\n{body}",
+                                        body.len()
+                                    );
+                                    if (&stream).write_all(response.as_bytes()).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for handler in handlers {
+                let _ = handler.join();
+            }
+        });
+        let endpoint = Endpoint::local(&url);
+        assert_eq!(endpoint.models().expect("models"), vec!["qwen3".to_owned()]);
+        assert_eq!(endpoint.models().expect("models"), vec!["qwen3".to_owned()]);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        drop(endpoint);
+        done.store(true, Ordering::SeqCst);
+        server.join().expect("the server");
+    }
+
+    #[test]
+    fn a_cancelled_question_interrupts_its_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        let (started, ready) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .expect("a timeout");
+            let mut reader = BufReader::new(&stream);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    _ => {}
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            started.send(()).expect("started");
+            let mut buffer = [0u8; 64];
+            while matches!(reader.read(&mut buffer), Ok(read) if read > 0) {}
+        });
+        let cancel = Cancel::new();
+        let worker = {
+            let cancel = cancel.clone();
+            let url = url.clone();
+            std::thread::spawn(move || {
+                Endpoint::local(&url).ask_cancellable("m", &Question::default(), &cancel)
+            })
+        };
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request to start");
+        cancel.cancel();
+        let result = worker.join().expect("the worker");
+        assert!(matches!(result, Err(Error::Cancelled)));
+        server.join().expect("the server");
+    }
+
+    #[test]
+    fn a_cancelled_request_does_not_connect() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let endpoint = Endpoint::local("127.0.0.1:9");
+        assert!(matches!(
+            endpoint.ask_cancellable("m", &Question::default(), &cancel),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            endpoint.models_cancellable(&cancel),
+            Err(Error::Cancelled)
+        ));
     }
 
     #[test]

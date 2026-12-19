@@ -1,0 +1,44 @@
+id = "blitz.zed-ayu-dark"
+name = "Zed Ayu Dark"
+version = "0.1.0"
+description = "A unified Zed Ayu Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#0d1016"
+foreground = "#bfbdb6"
+active_text = "#bfbdb6"
+muted = "#8a8986"
+border = "#2d2f33"
+hover = "#181a20"
+active = "#222529"
+accent = "#5ac1fe"
+danger = "#ef7177"
+warning = "#feb454"
+
+[contributes.theme.terminal]
+foreground = "#bfbdb6"
+cursor = "#5ac1fe"
+black = "#0d1016"
+white = "#bfbdb6"
+
+[contributes.theme.syntax]
+keyword = "#ef7177"
+string = "#aad84c"
+function = "#feb454"
+variable = "#5ac1fe"
+constant = "#39bae5"
+type_name = "#95e5cb"
+comment = "#646565"
+
+[contributes.theme.bright]
+red = "#8f5054"
+green = "#567627"
+yellow = "#92582b"
+blue = "#2f668e"
+magenta = "#386981"
+cyan = "#4c806f"
+white = "#fafafa"

@@ -11,6 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -201,6 +202,16 @@ mod motion_tests {
         assert!(!loading_logo(true, Duration::from_millis(299)));
         assert!(loading_logo(true, LOADING_LOGO_DELAY));
     }
+
+    #[test]
+    fn loading_mark_schedules_one_delayed_redraw() {
+        assert_eq!(
+            loading_delay(true, Duration::from_millis(100)),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(loading_delay(true, LOADING_LOGO_DELAY), None);
+        assert_eq!(loading_delay(false, Duration::ZERO), None);
+    }
 }
 
 /// Where a pane's grid was painted last, for pointer hit testing.
@@ -254,12 +265,28 @@ impl Metrics {
     }
 }
 
-/// Which of the terminal's fonts draws each character, learned as characters appear.
+/// Which of the terminal's fonts draws each character, learned as characters appear, and the
+/// caches that keep repeated frames from redoing the same work.
 #[derive(Default)]
 pub struct Coverage {
     families: Vec<SharedString>,
     generation: u64,
     fonts: HashMap<char, usize>,
+    canvases: HashMap<TabId, CanvasCache>,
+    pointers: HashMap<TabId, PointerCache>,
+    loading: HashMap<TabId, Instant>,
+}
+
+struct CanvasCache {
+    frame: Weak<blitz_core::Frame>,
+    columns: u16,
+    previous: Option<blitz_core::Background>,
+    result: Option<blitz_core::Background>,
+}
+
+struct PointerCache {
+    frame: Weak<blitz_core::Frame>,
+    cell: blitz_core::Cell,
 }
 
 /// Glyph coverage shared with the painter.
@@ -273,6 +300,13 @@ impl Coverage {
             self.generation = generation;
             self.fonts.clear();
         }
+    }
+
+    /// Drops per-pane caches for tabs that no longer exist.
+    fn retain(&mut self, live: impl Fn(TabId) -> bool) {
+        self.canvases.retain(|&id, _| live(id));
+        self.pointers.retain(|&id, _| live(id));
+        self.loading.retain(|&id, _| live(id));
     }
 
     /// The first font that has `ch`, or the primary one, whose platform fallback then applies.
@@ -312,14 +346,24 @@ fn has_glyph(window: &Window, font: &gpui::Font, size: Pixels, ch: char) -> bool
             .all(|run| run.font_id == id && run.glyphs.iter().all(|glyph| glyph.id.0 != 0))
 }
 
-/// Splits `text` where the drawing font changes: byte lengths, each with its font index.
+/// Splits `text` where the drawing font changes into `out`: byte lengths, each with its font
+/// index. Reuses the caller's buffer and takes the common single-font and ASCII paths without
+/// walking every character.
 fn segments(
     text: &str,
     coverage: &mut Coverage,
     window: &Window,
     size: Pixels,
-) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> = Vec::new();
+    out: &mut Vec<(usize, usize)>,
+) {
+    out.clear();
+    if text.is_empty() {
+        return;
+    }
+    if text.is_ascii() || coverage.families.len() < 2 {
+        out.push((text.len(), 0));
+        return;
+    }
     for ch in text.chars() {
         let font = coverage.font_for(ch, window, size);
         match out.last_mut() {
@@ -327,7 +371,6 @@ fn segments(
             _ => out.push((ch.len_utf8(), font)),
         }
     }
-    out
 }
 
 /// Clamp drags past the edge to the nearest grid cell.
@@ -346,8 +389,8 @@ fn cell_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<blitz_core
     Some(blitz_core::Cell::new(col, row))
 }
 
-/// The link under the pointer, which may name a path that does not exist.
-fn link_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<links::Link> {
+/// The grid cell under a position, or None in the pane's padding.
+fn grid_cell_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<blitz_core::Cell> {
     let painted = app.ui.cells.borrow().get(&id).copied()?;
     let (columns, rows) = painted.grid;
     let grid = size(
@@ -357,9 +400,42 @@ fn link_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<links::Lin
     if !Bounds::new(painted.origin, grid).contains(&position) {
         return None;
     }
+    cell_at(app, id, position)
+}
+
+/// The link under the pointer, which may name a path that does not exist.
+fn link_at(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<links::Link> {
+    let cell = grid_cell_at(app, id, position)?;
     let tab = app.live.get(&id)?;
     let cwd = tab.frame.cwd.as_deref().or(tab.launch.cwd.as_deref());
-    links::find(&tab.frame, cell_at(app, id, position)?, cwd)
+    links::find(&tab.frame, cell, cwd)
+}
+
+/// Whether the pointer entered a new cell on a new frame for this pane.
+fn pointer_moved(app: &mut Blitz, id: TabId, cell: blitz_core::Cell) -> bool {
+    let Some(frame) = app.live.get(&id).map(|tab| tab.frame.clone()) else {
+        return true;
+    };
+    let coverage = app.ui.coverage.clone();
+    let mut cache = coverage.borrow_mut();
+    let same = cache.pointers.get(&id).is_some_and(|last| {
+        last.cell == cell
+            && last
+                .frame
+                .upgrade()
+                .is_some_and(|known| Arc::ptr_eq(&known, &frame))
+    });
+    if same {
+        return false;
+    }
+    cache.pointers.insert(
+        id,
+        PointerCache {
+            frame: Arc::downgrade(&frame),
+            cell,
+        },
+    );
+    true
 }
 
 /// A pointer held past the rows of the pane whose text it selects.
@@ -516,6 +592,11 @@ fn loading_logo(empty: bool, elapsed: Duration) -> bool {
     empty && elapsed >= LOADING_LOGO_DELAY
 }
 
+/// How long an empty loading pane still has to wait before its mark shows.
+fn loading_delay(empty: bool, elapsed: Duration) -> Option<Duration> {
+    (empty && elapsed < LOADING_LOGO_DELAY).then(|| LOADING_LOGO_DELAY - elapsed)
+}
+
 /// A run's type style, copied out so the painter never names the session's run type.
 #[derive(Clone, Copy)]
 struct Face {
@@ -531,6 +612,37 @@ impl Face {
             italic,
             underline,
         }
+    }
+}
+
+fn text_run(
+    family: SharedString,
+    len: usize,
+    face: Face,
+    fg: Hsla,
+    weight: FontWeight,
+    features: &gpui::FontFeatures,
+) -> TextRun {
+    let mut mono = font(family);
+    mono.features = features.clone();
+    mono.weight = weight;
+    if face.bold {
+        mono.weight = FontWeight::BOLD;
+    }
+    if face.italic {
+        mono.style = FontStyle::Italic;
+    }
+    TextRun {
+        len,
+        font: mono,
+        color: fg,
+        background_color: None,
+        underline: face.underline.then_some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(fg),
+            wavy: false,
+        }),
+        strikethrough: None,
     }
 }
 
@@ -554,16 +666,47 @@ pub fn pane(
             _ => value.map(|c| rgb(c).into()).unwrap_or(default),
         }
     };
+    let coverage = app.ui.coverage.clone();
+    coverage
+        .borrow_mut()
+        .retain(|tab| app.live.contains_key(&tab));
     let Some(tab) = app.live.get(&id) else {
         return div().into_any_element();
     };
     let canvas_bg = if app.config.settings.terminal.program_background {
+        coverage.borrow_mut().canvases.remove(&id);
         app.ui.canvases.remove(&id);
         None
     } else {
-        let found = tab
-            .frame
-            .canvas(usize::from(tab.grid.0), app.ui.canvases.get(&id).copied());
+        let previous = app.ui.canvases.get(&id).copied();
+        let columns = tab.grid.0;
+        let mut cache = coverage.borrow_mut();
+        let found = match cache.canvases.get(&id) {
+            Some(entry)
+                if entry.columns == columns
+                    && entry.previous == previous
+                    && entry
+                        .frame
+                        .upgrade()
+                        .is_some_and(|frame| Arc::ptr_eq(&frame, &tab.frame)) =>
+            {
+                entry.result
+            }
+            _ => {
+                let result = tab.frame.canvas(usize::from(columns), previous);
+                cache.canvases.insert(
+                    id,
+                    CanvasCache {
+                        frame: Arc::downgrade(&tab.frame),
+                        columns,
+                        previous,
+                        result,
+                    },
+                );
+                result
+            }
+        };
+        drop(cache);
         match found {
             Some(found) => app.ui.canvases.insert(id, found),
             None => app.ui.canvases.remove(&id),
@@ -625,7 +768,8 @@ pub fn pane(
     let owns_caret = focused && app.rename.is_none();
     let error = frame.error.clone();
     let empty = loading && error.is_none() && frame.rows.iter().all(|row| row.is_empty());
-    let starting = loading_logo(empty, opened.elapsed());
+    let elapsed = opened.elapsed();
+    let starting = loading_logo(empty, elapsed);
     // The first attached frame may be an empty grid. Wait for actual content so a slow
     // shell doesn't spend its reveal on the loading mark.
     let mut opacity = if dim { DIM } else { 1. };
@@ -648,8 +792,32 @@ pub fn pane(
             }
         }
     }
-    if empty && !starting {
-        window.request_animation_frame();
+    if let Some(wait) = loading_delay(empty, elapsed) {
+        let schedule = {
+            let mut cache = coverage.borrow_mut();
+            if let std::collections::hash_map::Entry::Vacant(slot) = cache.loading.entry(id) {
+                slot.insert(opened + LOADING_LOGO_DELAY);
+                true
+            } else {
+                false
+            }
+        };
+        if schedule {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = view.update(cx, |app, cx| {
+                    app.ui.coverage.borrow_mut().loading.remove(&id);
+                    if app
+                        .live
+                        .get(&id)
+                        .is_some_and(|tab| tab.loading && tab.opened == opened)
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
     let cells = app.ui.cells.clone();
     let selected = app
@@ -684,7 +852,6 @@ pub fn pane(
     let smoothing = app.config.settings.terminal.anti_aliasing;
     let families = app.fonts.terminal(&app.config.settings);
     let primary = families[0].clone();
-    let coverage = app.ui.coverage.clone();
     coverage.borrow_mut().reset(&families, app.fonts.generation);
 
     let surface = canvas(
@@ -796,42 +963,52 @@ pub fn pane(
                     AntiAliasing::Subpixel => TextRenderingMode::Subpixel,
                     AntiAliasing::Grayscale => TextRenderingMode::Grayscale,
                 });
+                let mut segments_buf: Vec<(usize, usize)> = Vec::new();
+                let mut styles: Vec<TextRun> = Vec::new();
                 let mut paint =
                     |window: &mut Window, pos, text: &str, width: usize, face: Face, fg: Hsla| {
                         let size = px(metrics.font);
-                        let styles: Vec<_> = segments(text, &mut coverage, window, size)
-                            .into_iter()
-                            .map(|(len, index)| {
-                                let mut mono = font(coverage.families[index].clone());
-                                mono.features = features.clone();
-                                mono.weight = weight;
-                                if face.bold {
-                                    mono.weight = FontWeight::BOLD;
-                                }
-                                if face.italic {
-                                    mono.style = FontStyle::Italic;
-                                }
-                                TextRun {
+                        let ascii = text.is_ascii();
+                        let uniform = if ascii {
+                            text.len() == width
+                        } else {
+                            text.chars().count() == width
+                        };
+                        let shaped = if ascii || coverage.families.len() < 2 {
+                            let run = text_run(
+                                coverage.families[0].clone(),
+                                text.len(),
+                                face,
+                                fg,
+                                weight,
+                                &features,
+                            );
+                            window.text_system().shape_line(
+                                SharedString::from(text),
+                                size,
+                                std::slice::from_ref(&run),
+                                uniform.then_some(cell_px),
+                            )
+                        } else {
+                            segments(text, &mut coverage, window, size, &mut segments_buf);
+                            styles.clear();
+                            for &(len, index) in &segments_buf {
+                                styles.push(text_run(
+                                    coverage.families[index].clone(),
                                     len,
-                                    font: mono,
-                                    color: fg,
-                                    background_color: None,
-                                    underline: face.underline.then_some(UnderlineStyle {
-                                        thickness: px(1.),
-                                        color: Some(fg),
-                                        wavy: false,
-                                    }),
-                                    strikethrough: None,
-                                }
-                            })
-                            .collect();
-                        let uniform = text.chars().count() == width;
-                        let shaped = window.text_system().shape_line(
-                            SharedString::from(text.to_owned()),
-                            size,
-                            &styles,
-                            uniform.then_some(cell_px),
-                        );
+                                    face,
+                                    fg,
+                                    weight,
+                                    &features,
+                                ));
+                            }
+                            window.text_system().shape_line(
+                                SharedString::from(text),
+                                size,
+                                &styles,
+                                uniform.then_some(cell_px),
+                            )
+                        };
                         shaped
                             .paint(pos, line, TextAlign::Left, None, window, cx)
                             .ok();
@@ -963,13 +1140,40 @@ pub fn pane(
         }))
         .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
             let idle = event.pressed_button.is_none() && app.menu.is_none();
-            let link = idle.then(|| link_at(app, id, event.position)).flatten();
+            if !idle {
+                app.ui.coverage.borrow_mut().pointers.remove(&id);
+                links::hover(app, id, None, cx);
+                return;
+            }
+            let Some(cell) = grid_cell_at(app, id, event.position) else {
+                app.ui.coverage.borrow_mut().pointers.remove(&id);
+                links::hover(app, id, None, cx);
+                return;
+            };
+            let covered = app.live.get(&id).is_some_and(|tab| {
+                app.ui
+                    .link
+                    .as_ref()
+                    .is_some_and(|hover| hover.covers(id, &tab.frame, cell))
+            });
+            if covered {
+                return;
+            }
+            if app.ui.link.as_ref().is_none_or(|hover| hover.within(id))
+                && !pointer_moved(app, id, cell)
+            {
+                return;
+            }
+            let link = link_at(app, id, event.position);
             links::hover(app, id, link, cx);
         }))
         .on_hover(cx.listener(move |app, inside: &bool, _, cx| {
-            // The pane being entered may have marked its own link already.
-            if !inside && app.ui.link.as_ref().is_some_and(|link| link.within(id)) {
-                links::hover(app, id, None, cx);
+            if !*inside {
+                app.ui.coverage.borrow_mut().pointers.remove(&id);
+                // The pane being entered may have marked its own link already.
+                if app.ui.link.as_ref().is_some_and(|link| link.within(id)) {
+                    links::hover(app, id, None, cx);
+                }
             }
         }))
         .on_mouse_down(

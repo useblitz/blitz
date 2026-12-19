@@ -1,0 +1,44 @@
+id = "blitz.zed-gruvbox-dark"
+name = "Zed Gruvbox Dark"
+version = "0.1.0"
+description = "A unified Zed Gruvbox Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#282828"
+foreground = "#ebdbb2"
+active_text = "#fbf1c7"
+muted = "#c5b597"
+border = "#4b4841"
+hover = "#343330"
+active = "#3f3d39"
+accent = "#83a598"
+danger = "#fb4a35"
+warning = "#f9bd2f"
+
+[contributes.theme.terminal]
+foreground = "#ebdbb2"
+cursor = "#83a598"
+black = "#282828"
+white = "#a89984"
+
+[contributes.theme.syntax]
+keyword = "#d13f33"
+string = "#98971a"
+function = "#d79921"
+variable = "#458588"
+constant = "#b16286"
+type_name = "#689d6a"
+comment = "#928374"
+
+[contributes.theme.bright]
+red = "#fb4934"
+green = "#b8bb26"
+yellow = "#fabd2f"
+blue = "#83a598"
+magenta = "#d3869b"
+cyan = "#8ec07c"
+white = "#fbf1c7"

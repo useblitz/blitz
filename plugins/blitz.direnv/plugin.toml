@@ -1,0 +1,51 @@
+id = "blitz.direnv"
+name = "direnv"
+version = "2.38.2"
+license = "MIT OR Apache-2.0"
+description = "Loads a folder's .envrc when you enter it, once hooked into your shell."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Official releases from https://github.com/direnv/direnv, MIT. Each release asset is the
+# program itself, pinned by the digest GitHub records for it.
+[[contributes.tools]]
+id = "direnv"
+name = "direnv"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.windows-amd64.exe"
+sha256 = "62a6a16a3473b8e03c2cdc4e2099655bd4284f6da92122b96d78cdce724d4064"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.windows-arm64.exe"
+sha256 = "d764268f5090ef9fb3b0219c410feaaa00dc514454e47b40d179d207e7190d35"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "x86_64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.darwin-amd64"
+sha256 = "91ad9ce96e156065ba2c751a7392ee748fa8e49b063e14d7203df6e957c212f9"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.darwin-arm64"
+sha256 = "30443c413e74614a53deb90234e9c97661b1041a0f4aca601ceb482a578ae8b6"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.linux-amd64"
+sha256 = "148820a187930d36ca6a204504e5cdb30d8396cd1a97e64c3b3f10d793c11247"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.linux-arm64"
+sha256 = "ec2a32dbe2f19dd085bd9315a1b4ea88b55ec288aa7eabe8723490baf466cb23"

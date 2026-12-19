@@ -26,8 +26,18 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Bundled plugins that stay off until switched on: tabs most people never open, and tools
+    /// that would otherwise download on every first start.
     fn opt_in(plugin_id: &str) -> bool {
-        matches!(plugin_id, "blitz.snake" | "blitz.sqlite-browser")
+        matches!(
+            plugin_id,
+            "blitz.snake"
+                | "blitz.sqlite-browser"
+                | "blitz.hyperfine"
+                | "blitz.eza"
+                | "blitz.direnv"
+                | "blitz.try"
+        )
     }
 
     /// Whether `plugin_id` is currently enabled.
@@ -104,12 +114,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_tabs_require_individual_opt_in() {
+    fn bundled_tabs_and_tools_require_individual_opt_in() {
         let mut prefs: Prefs = serde_json::from_str(r#"{"disabled_plugins":["third.party"]}"#)
             .expect("existing preferences");
         assert!(!prefs.plugin_enabled("third.party"));
         assert!(prefs.plugin_enabled("blitz.nushell"));
-        for id in ["blitz.snake", "blitz.sqlite-browser"] {
+        assert!(prefs.plugin_enabled("blitz.xonsh"));
+        for id in [
+            "blitz.snake",
+            "blitz.sqlite-browser",
+            "blitz.hyperfine",
+            "blitz.eza",
+            "blitz.direnv",
+            "blitz.try",
+        ] {
             assert!(!Prefs::default().plugin_enabled(id));
             assert!(!prefs.plugin_enabled(id));
             prefs.set_plugin_enabled(id, true);

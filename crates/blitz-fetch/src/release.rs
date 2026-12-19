@@ -15,7 +15,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Error, MAX_FILE, agent, executable::extract};
+use crate::{
+    Error, MAX_FILE, agent,
+    executable::{extract, valid_program},
+    sha256, verify,
+};
 
 /// The folder beside the installed programs that holds an unpacked update.
 const STAGE: &str = ".blitz-update";
@@ -46,32 +50,48 @@ pub fn fetch_manifest(url: &str) -> Result<Vec<u8>, Error> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Staged {
     install: PathBuf,
-    programs: Vec<String>,
+    programs: Vec<(String, String)>,
 }
 
 impl Staged {
     /// Unpacks `programs`, file names at the root of the verified `archive`, into a folder
     /// beside them in `install`. `url` names the archive's format by its extension, `.zip` or
-    /// `.tar.gz`. Fails early, with nothing installed, when `install` cannot be written.
+    /// `.tar.gz`. `size` and `sha256` are the trusted manifest's values: the archive is checked
+    /// against them immediately before extraction, including a cached copy. Fails early, with
+    /// nothing installed, when `install` cannot be written.
     pub fn unpack(
         archive: &Path,
         url: &str,
         install: &Path,
         programs: &[&str],
+        size: u64,
+        checksum: &str,
     ) -> Result<Self, Error> {
-        let size = archive.metadata().map_err(Error::Io)?.len();
-        if size > MAX_FILE {
+        let actual_size = archive.metadata().map_err(Error::Io)?.len();
+        if actual_size > MAX_FILE || size > MAX_FILE {
             return Err(Error::Archive("the release is too large".into()));
         }
         let bytes = fs::read(archive).map_err(Error::Io)?;
+        if bytes.len() as u64 != size {
+            return Err(Error::Archive(format!(
+                "the release has {} bytes instead of {size}",
+                bytes.len()
+            )));
+        }
+        verify(&bytes, checksum)?;
+        if programs
+            .iter()
+            .any(|name| name.contains(['/', '\\']) || name.starts_with('.'))
+        {
+            return Err(Error::Archive("unexpected program name".into()));
+        }
         let stage = install.join(STAGE);
         let _ = fs::remove_dir_all(&stage);
         fs::create_dir_all(&stage).map_err(Error::Io)?;
+        let mut staged = Vec::with_capacity(programs.len());
         for &name in programs {
-            if name.contains(['/', '\\']) || name.starts_with('.') {
-                return Err(Error::Archive(format!("unexpected program name {name}")));
-            }
             let program = extract(url, &bytes, name)?;
+            let digest = sha256(&program);
             let path = stage.join(name);
             fs::write(&path, program).map_err(Error::Io)?;
             #[cfg(unix)]
@@ -79,19 +99,28 @@ impl Staged {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(Error::Io)?;
             }
+            staged.push((name.to_owned(), digest));
         }
         Ok(Self {
             install: install.to_owned(),
-            programs: programs.iter().map(|&name| name.to_owned()).collect(),
+            programs: staged,
         })
     }
 
-    /// Moves the new programs into place. Each installed program moves aside first; if any
-    /// step fails, the ones already swapped move back and nothing changes.
+    /// Moves the new programs into place. Each staged program is checked against its digest
+    /// first, then each installed program moves aside; if any step fails, the ones already
+    /// swapped move back and nothing changes.
     pub fn apply(&self) -> Result<(), Error> {
         let stage = self.install.join(STAGE);
+        for (name, digest) in &self.programs {
+            if !valid_program(&stage.join(name), digest) {
+                return Err(Error::Archive(format!(
+                    "the staged program {name} changed before installation"
+                )));
+            }
+        }
         let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        let result = self.programs.iter().try_for_each(|name| {
+        let result = self.programs.iter().try_for_each(|(name, _)| {
             let target = self.install.join(name);
             let aside = if target.exists() {
                 let aside = aside(&self.install, name);
@@ -191,6 +220,27 @@ mod tests {
         Ok(path)
     }
 
+    fn manifest_of(path: &Path) -> Result<(u64, String), Box<dyn std::error::Error>> {
+        let bytes = fs::read(path)?;
+        Ok((bytes.len() as u64, sha256(&bytes)))
+    }
+
+    fn unpack(
+        zip: &Path,
+        install: &Path,
+        programs: &[&str],
+    ) -> Result<Staged, Box<dyn std::error::Error>> {
+        let (size, sha256) = manifest_of(zip)?;
+        Ok(Staged::unpack(
+            zip,
+            "https://x/blitz.zip",
+            install,
+            programs,
+            size,
+            &sha256,
+        )?)
+    }
+
     #[test]
     fn an_update_replaces_both_programs_and_leaves_nothing_behind()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -203,12 +253,7 @@ mod tests {
             dir.path(),
             &[("blitz", b"new ui"), ("blitz-server", b"new server")],
         )?;
-        let staged = Staged::unpack(
-            &zip,
-            "https://x/blitz.zip",
-            &install,
-            &["blitz-server", "blitz"],
-        )?;
+        let staged = unpack(&zip, &install, &["blitz-server", "blitz"])?;
         // Nothing changes until the update is applied.
         assert_eq!(fs::read(install.join("blitz"))?, b"old ui");
         staged.apply()?;
@@ -225,6 +270,82 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_that_does_not_match_the_manifest_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let install = dir.path().join("Blitz");
+        fs::create_dir_all(&install)?;
+        fs::write(install.join("blitz"), b"old ui")?;
+        fs::write(install.join("blitz-server"), b"old server")?;
+        let zip = archive(
+            dir.path(),
+            &[("blitz", b"new ui"), ("blitz-server", b"new server")],
+        )?;
+        let (size, sha256) = manifest_of(&zip)?;
+        let programs = ["blitz-server", "blitz"];
+        assert!(matches!(
+            Staged::unpack(
+                &zip,
+                "https://x/blitz.zip",
+                &install,
+                &programs,
+                size,
+                "bad"
+            ),
+            Err(Error::Mismatch { .. })
+        ));
+        assert!(matches!(
+            Staged::unpack(
+                &zip,
+                "https://x/blitz.zip",
+                &install,
+                &programs,
+                size + 1,
+                &sha256
+            ),
+            Err(Error::Archive(_))
+        ));
+        let mut changed = fs::read(&zip)?;
+        changed[0] ^= 0xff;
+        fs::write(&zip, changed)?;
+        assert!(matches!(
+            Staged::unpack(
+                &zip,
+                "https://x/blitz.zip",
+                &install,
+                &programs,
+                size,
+                &sha256
+            ),
+            Err(Error::Mismatch { .. })
+        ));
+        assert!(!install.join(STAGE).exists());
+        assert_eq!(fs::read(install.join("blitz"))?, b"old ui");
+        assert_eq!(fs::read(install.join("blitz-server"))?, b"old server");
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_staged_program_is_not_installed() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let install = dir.path().join("Blitz");
+        fs::create_dir_all(&install)?;
+        fs::write(install.join("blitz"), b"old ui")?;
+        fs::write(install.join("blitz-server"), b"old server")?;
+        let zip = archive(
+            dir.path(),
+            &[("blitz", b"new ui"), ("blitz-server", b"new server")],
+        )?;
+        let staged = unpack(&zip, &install, &["blitz-server", "blitz"])?;
+        fs::write(install.join(STAGE).join("blitz"), b"tampered")?;
+        assert!(matches!(staged.apply(), Err(Error::Archive(_))));
+        assert_eq!(fs::read(install.join("blitz"))?, b"old ui");
+        assert_eq!(fs::read(install.join("blitz-server"))?, b"old server");
+        assert!(!install.join("blitz.old").exists());
+        Ok(())
+    }
+
+    #[test]
     fn a_failed_swap_restores_the_installed_programs() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let install = dir.path().join("Blitz");
@@ -235,12 +356,7 @@ mod tests {
             dir.path(),
             &[("blitz", b"new ui"), ("blitz-server", b"new server")],
         )?;
-        let staged = Staged::unpack(
-            &zip,
-            "https://x/blitz.zip",
-            &install,
-            &["blitz-server", "blitz"],
-        )?;
+        let staged = unpack(&zip, &install, &["blitz-server", "blitz"])?;
         // The second program went missing from the unpacked update.
         fs::remove_file(install.join(STAGE).join("blitz"))?;
         assert!(staged.apply().is_err());
@@ -253,15 +369,25 @@ mod tests {
     fn an_archive_without_a_program_is_refused() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let zip = archive(dir.path(), &[("blitz", b"new ui")])?;
+        let (size, sha256) = manifest_of(&zip)?;
         let unpacked = Staged::unpack(
             &zip,
             "https://x/blitz.zip",
             dir.path(),
             &["blitz", "blitz-server"],
+            size,
+            &sha256,
         );
         assert!(matches!(unpacked, Err(Error::Archive(_))));
         assert!(matches!(
-            Staged::unpack(&zip, "https://x/blitz.zip", dir.path(), &["../blitz"]),
+            Staged::unpack(
+                &zip,
+                "https://x/blitz.zip",
+                dir.path(),
+                &["../blitz"],
+                size,
+                &sha256,
+            ),
             Err(Error::Archive(_))
         ));
         assert!(matches!(

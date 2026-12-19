@@ -21,6 +21,12 @@ fn invalid(reason: &str) -> io::Error {
 /// Hash a complete runtime for the package manifest. The same paths and bytes must be
 /// present at launch, including managed assemblies and native libraries beside the shell.
 pub fn runtime_sha256(root: &Path) -> io::Result<String> {
+    runtime_digest(root, None).map(|(runtime, _)| runtime)
+}
+
+/// Hash a complete runtime and, when `member` names a file in it, that file in the same pass.
+/// This checks both pins without reading the executable twice.
+fn runtime_digest(root: &Path, member: Option<&str>) -> io::Result<(String, Option<String>)> {
     fn collect(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) -> io::Result<()> {
         if depth > 32 || !dir.symlink_metadata()?.is_dir() {
             return Err(invalid("invalid runtime directory"));
@@ -51,10 +57,13 @@ pub fn runtime_sha256(root: &Path) -> io::Result<String> {
         names.push((name, path));
     }
     names.sort_unstable();
+    let wanted = member.map(|name| name.replace('\\', "/"));
     let mut digest = Sha256::new();
+    let mut program = None;
     let mut remaining = MAX_TOTAL;
+    let mut buffer = vec![0; 64 << 10];
     for (name, path) in names {
-        let file = fs::File::open(path)?;
+        let mut file = fs::File::open(path)?;
         let len = file.metadata()?.len();
         if len > remaining || len > MAX_FILE {
             return Err(invalid("runtime is too large"));
@@ -63,11 +72,34 @@ pub fn runtime_sha256(root: &Path) -> io::Result<String> {
         digest.update(name.as_bytes());
         digest.update([0]);
         digest.update(len.to_le_bytes());
-        if io::copy(&mut file.take(len + 1), &mut digest)? != len {
+        let mut member_digest = (wanted.as_deref() == Some(name.as_str())).then(Sha256::new);
+        let mut read = 0u64;
+        let mut limited = (&mut file).take(len + 1);
+        loop {
+            let count = limited.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            read += count as u64;
+            digest.update(&buffer[..count]);
+            if let Some(member_digest) = &mut member_digest {
+                member_digest.update(&buffer[..count]);
+            }
+        }
+        if read != len {
             return Err(invalid("runtime changed during verification"));
         }
+        if let Some(member_digest) = member_digest {
+            program = Some(format!("{:x}", member_digest.finalize()));
+        }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok((format!("{:x}", digest.finalize()), program))
+}
+
+/// Whether `root` matches both its runtime pin and the pinned executable inside it.
+pub(crate) fn verify(root: &Path, pin: &str, member: &str, member_pin: &str) -> bool {
+    runtime_digest(root, Some(member))
+        .is_ok_and(|(runtime, program)| runtime == pin && program.as_deref() == Some(member_pin))
 }
 
 struct Staging<'a> {
@@ -108,8 +140,17 @@ impl Staging<'_> {
         Ok(())
     }
 
-    fn extract(&mut self, url: &str, bytes: &[u8]) -> io::Result<()> {
-        if url.ends_with(".zip") {
+    /// Unpacks an archive into the folder `into`, or into the root when it is empty.
+    fn extract(&mut self, url: &str, bytes: &[u8], into: &str) -> io::Result<()> {
+        let place = |name: &str| {
+            let name = name.strip_prefix("./").unwrap_or(name);
+            if into.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{into}/{name}")
+            }
+        };
+        if is_zip(url) {
             let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
             for i in 0..archive.len() {
                 let file = archive.by_index(i)?;
@@ -119,11 +160,11 @@ impl Staging<'_> {
                 if file.is_symlink() {
                     return Err(invalid("links are not supported"));
                 }
-                let name = file.name()?.into_owned();
+                let name = place(&file.name()?);
                 let executable = file.unix_mode().is_some_and(|mode| mode & 0o100 != 0);
                 self.add(&name, file, executable)?;
             }
-        } else {
+        } else if is_tar_gz(url) {
             let mut archive = tar::Archive::new(GzDecoder::new(bytes));
             let mut links = Vec::new();
             for entry in archive.entries()? {
@@ -134,6 +175,7 @@ impl Staging<'_> {
                 }
                 let name = String::from_utf8(file.path_bytes().into_owned())
                     .map_err(|_| invalid("invalid archive name"))?;
+                let name = place(&name);
                 if kind.is_symlink() {
                     let target = file
                         .link_name_bytes()
@@ -149,6 +191,27 @@ impl Staging<'_> {
                 self.add(&name, file, executable)?;
             }
             self.copy_links(links)?;
+        } else {
+            return Err(invalid("not a ZIP, wheel or tar.gz archive"));
+        }
+        Ok(())
+    }
+
+    /// Unpacks everything a runtime is made of, in order, then copies the program to its entry.
+    fn unpack(&mut self, parts: &Parts<'_>) -> io::Result<()> {
+        self.extract(parts.url, parts.bytes, "")?;
+        for &(url, bytes, into) in parts.layers {
+            if into.is_empty() {
+                return Err(invalid("a layer needs a folder"));
+            }
+            self.extract(url, bytes, into)?;
+        }
+        if let Some((program, entry)) = parts.entry {
+            let source = self.dir.join(program);
+            if !source.symlink_metadata()?.is_file() {
+                return Err(invalid("missing program"));
+            }
+            self.add(entry, fs::File::open(source)?, true)?;
         }
         Ok(())
     }
@@ -208,27 +271,54 @@ fn link_target(name: &str, target: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// The digest of the runtime an archive unpacks to, for a manifest's `runtime_sha256`. Only
-/// for maintainers: it unpacks the archive the same way an installation does.
-pub fn runtime_pin(url: &str, bytes: &[u8]) -> Result<String, Error> {
+/// Whether a URL names a ZIP archive. Python wheels are ZIP archives too.
+pub(crate) fn is_zip(url: &str) -> bool {
+    url.ends_with(".zip") || url.ends_with(".whl")
+}
+
+/// Whether a URL names a gzip-compressed tar archive.
+pub(crate) fn is_tar_gz(url: &str) -> bool {
+    url.ends_with(".tar.gz") || url.ends_with(".tgz")
+}
+
+/// Everything a runtime unpacks from, already downloaded.
+#[derive(Clone, Copy, Debug)]
+pub struct Parts<'a> {
+    /// The main archive's URL, which tells its format.
+    pub url: &'a str,
+    /// The main archive.
+    pub bytes: &'a [u8],
+    /// More archives as URL, bytes and the folder they go into.
+    pub layers: &'a [(&'a str, &'a [u8], &'a str)],
+    /// The program's path and the path of the copy that is run in its place.
+    pub entry: Option<(&'a str, &'a str)>,
+}
+
+/// The digest of the runtime its parts unpack to, for a manifest's `runtime_sha256`. Only
+/// for maintainers: it unpacks them the same way an installation does.
+pub fn runtime_pin(parts: Parts<'_>) -> Result<String, Error> {
     let staging = tempfile::tempdir().map_err(Error::Io)?;
     Staging {
         dir: staging.path(),
         remaining: MAX_TOTAL,
         count: 0,
     }
-    .extract(url, bytes)
+    .unpack(&parts)
     .map_err(|e| Error::Archive(e.to_string()))?;
     runtime_sha256(staging.path()).map_err(Error::Io)
 }
 
 pub(super) fn publish(
     root: &Path,
-    url: &str,
-    bytes: &[u8],
+    parts: Parts<'_>,
     pin: &str,
+    program: crate::Member<'_>,
     verify_program: impl FnOnce(&Path) -> bool,
 ) -> Result<(), Error> {
+    let crate::Member {
+        path: member,
+        sha256: member_pin,
+    } = program;
     let parent = root
         .parent()
         .ok_or_else(|| Error::Archive("missing runtime directory".into()))?;
@@ -238,12 +328,21 @@ pub(super) fn publish(
         remaining: MAX_TOTAL,
         count: 0,
     }
-    .extract(url, bytes)
+    .unpack(&parts)
     .map_err(|e| Error::Archive(e.to_string()))?;
-    let actual = runtime_sha256(staging.path()).map_err(Error::Io)?;
+    let (actual, program) = runtime_digest(staging.path(), Some(member)).map_err(Error::Io)?;
     if actual != pin {
         return Err(Error::Mismatch {
             expected: pin.into(),
+            actual,
+        });
+    }
+    let Some(actual) = program else {
+        return Err(Error::Archive("missing or invalid executable".into()));
+    };
+    if actual != member_pin {
+        return Err(Error::Mismatch {
+            expected: member_pin.into(),
             actual,
         });
     }
@@ -288,12 +387,28 @@ mod tests {
             zip.write_all(data.as_bytes())?;
         }
         let archive = zip.finish()?.into_inner();
+        let program = crate::sha256(b"program");
+        let parts = Parts {
+            url: "shell.zip",
+            bytes: &archive,
+            layers: &[],
+            entry: None,
+        };
+        let member = |sha256| crate::Member {
+            path: "shell",
+            sha256,
+        };
         assert!(matches!(
-            publish(&root, "shell.zip", &archive, "bad", |_| true),
+            publish(&root, parts, "bad", member(&program), |_| true),
             Err(Error::Mismatch { .. })
         ));
         assert_eq!(fs::read(root.join("Modules/a.dll"))?, b"changed");
-        publish(&root, "shell.zip", &archive, &pin, |dir| {
+        assert!(matches!(
+            publish(&root, parts, &pin, member("bad"), |_| true),
+            Err(Error::Mismatch { .. })
+        ));
+        assert_eq!(fs::read(root.join("Modules/a.dll"))?, b"changed");
+        publish(&root, parts, &pin, member(&program), |dir| {
             dir.join("shell").is_file()
         })?;
         assert_eq!(runtime_sha256(&root)?, pin);
@@ -345,7 +460,7 @@ mod tests {
                 remaining: 100,
                 count: 0,
             }
-            .extract("rt.tar.gz", bytes)?;
+            .extract("rt.tar.gz", bytes, "")?;
             Ok(dir)
         };
         // A chain listed before the file it ends at still resolves.
@@ -378,7 +493,7 @@ mod tests {
             remaining: 10,
             count: 0,
         }
-        .extract("shell.tar.gz", &bytes)?;
+        .extract("shell.tar.gz", &bytes, "")?;
         assert_eq!(fs::read(dir.path().join("modules/a"))?, b"ok");
         #[cfg(unix)]
         {
@@ -387,6 +502,65 @@ mod tests {
                 dir.path().join("shell").metadata()?.permissions().mode() & 0o777,
                 0o700
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn layers_join_the_runtime_and_the_entry_copies_the_program() -> io::Result<()> {
+        let zip = |files: &[(&str, &str)]| -> io::Result<Vec<u8>> {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, data) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default())?;
+                zip.write_all(data.as_bytes())?;
+            }
+            Ok(zip.finish()?.into_inner())
+        };
+        let main = zip(&[("python/python", "interpreter")])?;
+        let wheel = zip(&[
+            ("xonsh/__init__.py", "shell"),
+            ("xonsh.dist-info/RECORD", ""),
+        ])?;
+        let layers = [(
+            "https://x/xonsh-1-py3-none-any.whl",
+            wheel.as_slice(),
+            "site",
+        )];
+        let parts = Parts {
+            url: "https://x/python.zip",
+            bytes: &main,
+            layers: &layers,
+            entry: Some(("python/python", "python/xonsh")),
+        };
+        let dir = tempfile::tempdir()?;
+        Staging {
+            dir: dir.path(),
+            remaining: 1000,
+            count: 0,
+        }
+        .unpack(&parts)?;
+        assert_eq!(
+            fs::read(dir.path().join("site/xonsh/__init__.py"))?,
+            b"shell"
+        );
+        assert_eq!(fs::read(dir.path().join("python/xonsh"))?, b"interpreter");
+        let pin = runtime_pin(parts).map_err(io::Error::other)?;
+        assert_eq!(pin, runtime_sha256(dir.path())?);
+        // A layer cannot land in the root or leave the runtime, nor overwrite a file.
+        let clash = zip(&[("python", "replaced")])?;
+        for (into, bytes) in [
+            ("", &wheel),
+            ("../out", &wheel),
+            ("site/", &wheel),
+            ("python", &clash),
+        ] {
+            let bad = [("https://x/a.whl", bytes.as_slice(), into)];
+            let parts = Parts {
+                layers: &bad,
+                entry: None,
+                ..parts
+            };
+            assert!(runtime_pin(parts).is_err(), "{into}");
         }
         Ok(())
     }

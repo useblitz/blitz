@@ -1,0 +1,44 @@
+id = "blitz.zed-ayu-mirage"
+name = "Zed Ayu Mirage"
+version = "0.1.0"
+description = "A unified Zed Ayu Mirage theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#242835"
+foreground = "#cccac2"
+active_text = "#cccac2"
+muted = "#9a9a98"
+border = "#42454e"
+hover = "#2e323d"
+active = "#383b46"
+accent = "#72cffe"
+danger = "#f18779"
+warning = "#fecf72"
+
+[contributes.theme.terminal]
+foreground = "#cccac2"
+cursor = "#72cffe"
+black = "#242835"
+white = "#cccac2"
+
+[contributes.theme.syntax]
+keyword = "#f18779"
+string = "#d5fe80"
+function = "#fecf72"
+variable = "#72cffe"
+constant = "#5bcde5"
+type_name = "#95e5cb"
+comment = "#717376"
+
+[contributes.theme.bright]
+red = "#996964"
+green = "#75993c"
+yellow = "#937237"
+blue = "#4a7b95"
+magenta = "#437a86"
+cyan = "#4c806f"
+white = "#fafafa"

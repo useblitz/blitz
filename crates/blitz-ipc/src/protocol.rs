@@ -258,44 +258,208 @@ impl Update {
 
     /// The frame this update describes, built on `previous` unless it is full.
     pub fn apply(self, previous: Option<&Frame>) -> Frame {
+        let Update {
+            full,
+            height,
+            rows: changed,
+            matches,
+            highlights,
+            cursor,
+            error,
+            ended,
+            exit_code,
+            title,
+            bracketed,
+            application,
+            cwd,
+            shell_pid,
+            command_running,
+            full_screen,
+            view,
+        } = self;
+        let mut changed = changed;
+        changed.sort_by_key(|(i, _)| *i);
+        let mut changed = changed.into_iter().peekable();
+        let previous = previous.filter(|_| !full);
+        let mut rows = Vec::with_capacity(height);
+        for i in 0..height {
+            let mut replacement = None;
+            while let Some((index, _)) = changed.peek() {
+                if *index < i {
+                    changed.next();
+                    continue;
+                }
+                if *index == i {
+                    if let Some((_, row)) = changed.next() {
+                        replacement = Some(row);
+                    }
+                    continue;
+                }
+                break;
+            }
+            if let Some(row) = replacement {
+                rows.push(row);
+            } else if let Some(row) = previous.and_then(|frame| frame.rows.get(i)) {
+                rows.push(row.clone());
+            } else {
+                rows.push(Vec::new());
+            }
+        }
+        Frame {
+            rows,
+            matches,
+            highlights,
+            cursor,
+            error,
+            ended,
+            exit_code,
+            title,
+            bracketed,
+            application,
+            cwd,
+            shell_pid,
+            command_running,
+            full_screen,
+            view,
+        }
+    }
+
+    /// Like [`Update::apply`], but reuses `previous`'s rows instead of cloning those that stay.
+    pub(crate) fn apply_owned(self, previous: Option<Frame>) -> Frame {
+        let Update {
+            full,
+            height,
+            rows: changed,
+            matches,
+            highlights,
+            cursor,
+            error,
+            ended,
+            exit_code,
+            title,
+            bracketed,
+            application,
+            cwd,
+            shell_pid,
+            command_running,
+            full_screen,
+            view,
+        } = self;
         let mut rows = match previous {
-            Some(previous) if !self.full => previous.rows.clone(),
+            Some(previous) if !full => previous.rows,
             _ => Vec::new(),
         };
-        rows.resize_with(self.height, Vec::new);
-        for (i, row) in self.rows {
+        rows.resize_with(height, Vec::default);
+        for (i, row) in changed {
             if let Some(slot) = rows.get_mut(i) {
                 *slot = row;
             }
         }
         Frame {
             rows,
-            matches: self.matches,
-            highlights: self.highlights,
-            cursor: self.cursor,
-            error: self.error,
-            ended: self.ended,
-            exit_code: self.exit_code,
-            title: self.title,
-            bracketed: self.bracketed,
-            application: self.application,
-            cwd: self.cwd,
-            shell_pid: self.shell_pid,
-            command_running: self.command_running,
-            full_screen: self.full_screen,
-            view: self.view,
+            matches,
+            highlights,
+            cursor,
+            error,
+            ended,
+            exit_code,
+            title,
+            bracketed,
+            application,
+            cwd,
+            shell_pid,
+            command_running,
+            full_screen,
+            view,
         }
     }
 }
 
-/// Writes one message.
-pub async fn write<W, T>(writer: &mut W, message: &T) -> io::Result<()>
+struct ChangedRows<'a> {
+    previous: Option<&'a Frame>,
+    next: &'a Frame,
+}
+
+impl Serialize for ChangedRows<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(None)?;
+        for (i, row) in self.next.rows.iter().enumerate() {
+            if self.previous.is_none_or(|p| p.rows.get(i) != Some(row)) {
+                seq.serialize_element(&(i, row))?;
+            }
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+struct UpdateRef<'a> {
+    full: bool,
+    height: usize,
+    rows: ChangedRows<'a>,
+    matches: Option<(usize, usize)>,
+    highlights: &'a [(usize, usize, usize, bool)],
+    cursor: Option<(usize, usize)>,
+    error: Option<&'a str>,
+    ended: bool,
+    exit_code: Option<u32>,
+    title: &'a str,
+    bracketed: bool,
+    application: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<&'a PathBuf>,
+    shell_pid: Option<u32>,
+    command_running: bool,
+    full_screen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<View>,
+}
+
+impl<'a> UpdateRef<'a> {
+    fn new(previous: Option<&'a Frame>, next: &'a Frame) -> Self {
+        Self {
+            full: previous.is_none(),
+            height: next.rows.len(),
+            rows: ChangedRows { previous, next },
+            matches: next.matches,
+            highlights: &next.highlights,
+            cursor: next.cursor,
+            error: next.error.as_deref(),
+            ended: next.ended,
+            exit_code: next.exit_code,
+            title: &next.title,
+            bracketed: next.bracketed,
+            application: next.application,
+            cwd: next.cwd.as_ref(),
+            shell_pid: next.shell_pid,
+            command_running: next.command_running,
+            full_screen: next.full_screen,
+            view: next.view,
+        }
+    }
+}
+
+#[derive(Serialize)]
+enum ReplyRef<'a> {
+    Update {
+        id: SessionId,
+        update: UpdateRef<'a>,
+    },
+}
+
+fn prepare(buf: &mut Vec<u8>) {
+    buf.clear();
+    buf.extend_from_slice(&[0; 4]);
+}
+
+async fn finish<W>(writer: &mut W, buf: &mut [u8]) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
-    T: Serialize,
 {
-    let mut buf = vec![0; 4];
-    serde_json::to_writer(&mut buf, message)?;
     let len = buf.len() - 4;
     if len > MAX_MESSAGE {
         return Err(io::Error::new(
@@ -304,12 +468,64 @@ where
         ));
     }
     buf[..4].copy_from_slice(&(len as u32).to_le_bytes());
-    writer.write_all(&buf).await?;
+    writer.write_all(buf).await?;
     writer.flush().await
+}
+
+/// Writes one message.
+pub async fn write<W, T>(writer: &mut W, message: &T) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let mut buf = Vec::new();
+    write_with(writer, message, &mut buf).await
+}
+
+/// Writes one message, reusing `buf` for its storage.
+pub async fn write_with<W, T>(writer: &mut W, message: &T, buf: &mut Vec<u8>) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    prepare(buf);
+    serde_json::to_writer(&mut *buf, message)?;
+    finish(writer, buf).await
+}
+
+/// Writes a [`Reply::Update`] for `previous` to `next` straight from the frames, without
+/// building an owned update or cloning the rows it sends.
+pub async fn write_update<W>(
+    writer: &mut W,
+    id: SessionId,
+    previous: Option<&Frame>,
+    next: &Frame,
+    buf: &mut Vec<u8>,
+) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    prepare(buf);
+    let reply = ReplyRef::Update {
+        id,
+        update: UpdateRef::new(previous, next),
+    };
+    serde_json::to_writer(&mut *buf, &reply)?;
+    finish(writer, buf).await
 }
 
 /// Reads one message. A clean end of stream is [`io::ErrorKind::UnexpectedEof`].
 pub async fn read<R, T>(reader: &mut R) -> io::Result<T>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    let mut buf = Vec::new();
+    read_with(reader, &mut buf).await
+}
+
+/// Reads one message, reusing `buf` for its storage.
+pub async fn read_with<R, T>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<T>
 where
     R: AsyncRead + Unpin,
     T: DeserializeOwned,
@@ -321,9 +537,9 @@ where
             "message too large",
         ));
     }
-    let mut buf = vec![0; len];
-    reader.read_exact(&mut buf).await?;
-    Ok(serde_json::from_slice(&buf)?)
+    buf.resize(len, 0);
+    reader.read_exact(buf).await?;
+    Ok(serde_json::from_slice(buf)?)
 }
 
 #[cfg(test)]
@@ -452,5 +668,90 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    fn borrowed_updates_keep_the_exact_wire_format() -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(async {
+            let first = frame(&["a", "b", "c"]);
+            let mut next = frame(&["a", "B", "c", "d"]);
+            next.matches = Some((1, 1));
+            next.highlights.push((0, 0, 1, true));
+            next.error = Some("failed".into());
+            next.ended = true;
+            next.exit_code = Some(2);
+            next.bracketed = true;
+            next.application = true;
+            next.cwd = Some("C:\\work".into());
+            next.shell_pid = Some(9);
+            next.command_running = true;
+            next.full_screen = true;
+            next.view = Some(View { top: 7, total: 11 });
+            let mut buf = Vec::new();
+            for (previous, next) in [(None, &first), (Some(&first), &next)] {
+                let mut borrowed = Vec::new();
+                write_update(&mut borrowed, SessionId(7), previous, next, &mut buf).await?;
+                let reply = Reply::Update {
+                    id: SessionId(7),
+                    update: Update::between(previous, next),
+                };
+                let mut expected = Vec::new();
+                write_with(&mut expected, &reply, &mut Vec::new()).await?;
+                assert_eq!(borrowed, expected);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn buffered_reads_and_writes_reuse_their_storage() -> io::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(async {
+            let mut wire = Vec::new();
+            let mut write_buf = Vec::new();
+            write_with(&mut wire, &Request::List, &mut write_buf).await?;
+            let pointer = write_buf.as_ptr();
+            let capacity = write_buf.capacity();
+            write_with(&mut wire, &Request::List, &mut write_buf).await?;
+            assert_eq!(write_buf.as_ptr(), pointer);
+            assert_eq!(write_buf.capacity(), capacity);
+
+            let mut input = wire.as_slice();
+            let mut read_buf = Vec::new();
+            assert_eq!(
+                read_with::<_, Request>(&mut input, &mut read_buf).await?,
+                Request::List
+            );
+            let pointer = read_buf.as_ptr();
+            let capacity = read_buf.capacity();
+            assert_eq!(
+                read_with::<_, Request>(&mut input, &mut read_buf).await?,
+                Request::List
+            );
+            assert_eq!(read_buf.as_ptr(), pointer);
+            assert_eq!(read_buf.capacity(), capacity);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn applying_updates_keeps_previous_rows_and_ignores_out_of_range_indices() {
+        let previous = frame(&["a", "b", "c"]);
+        let update = Update {
+            full: false,
+            height: 2,
+            rows: vec![
+                (1, vec![run(0, "B")]),
+                (0, vec![run(0, "A")]),
+                (99, vec![run(0, "x")]),
+            ],
+            ..Update::default()
+        };
+        let applied = update.clone().apply(Some(&previous));
+        assert_eq!(applied.rows.len(), 2);
+        assert_eq!(applied.rows[0][0].text, "A");
+        assert_eq!(applied.rows[1][0].text, "B");
+        assert_eq!(update.apply_owned(Some(previous)), applied);
     }
 }

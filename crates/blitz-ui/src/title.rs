@@ -13,6 +13,7 @@ pub(super) fn shell_name(stem: &str) -> Cow<'_, str> {
         "pwsh" | "powershell" => "PowerShell".into(),
         "cmd" => "Command Prompt".into(),
         "nu" => "Nushell".into(),
+        "xonsh" => "Xonsh".into(),
         "wsl" => "WSL".into(),
         _ => stem.into(),
     }
@@ -96,5 +97,6 @@ mod tests {
         assert_eq!(display("", shell), "zsh");
         assert_eq!(display("  ", Path::new("pwsh.exe")), "PowerShell");
         assert_eq!(display("~", Path::new(r"C:\nu.exe")), "Nushell");
+        assert_eq!(display("", Path::new("/blitz/python/bin/xonsh")), "Xonsh");
     }
 }

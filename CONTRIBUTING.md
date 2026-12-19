@@ -99,6 +99,8 @@ and the [installation model](docs/architecture.md#managed-shells). Supply a pinn
 supported OS and architecture, an isolated profile, the official logo and its license. Keep
 shell-specific arguments in the manifest. Use an installed program only for an explicit system
 integration, such as Command Prompt. Never fall back from a managed package to a PATH lookup.
+A shell that runs on an interpreter, like the [Xonsh manifest](plugins/blitz.xonsh/plugin.toml),
+pins the interpreter as a portable runtime, adds its packages as layers and names an entry.
 
 Test a fresh install without the shell on PATH, offline reuse, checksum failure, and launch
 through the session server. Keep downloads and verification off the UI thread.

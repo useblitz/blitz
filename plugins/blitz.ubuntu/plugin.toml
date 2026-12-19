@@ -20,8 +20,8 @@ danger = "#ef2929"
 warning = "#fce94f"
 
 [contributes.theme.terminal]
-foreground = "#ffffff"
-cursor = "#ffffff"
+foreground = "#eeeeec"
+cursor = "#bbbbbb"
 black = "#2e3436"
 white = "#d3d7cf"
 

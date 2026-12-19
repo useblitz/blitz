@@ -11,18 +11,51 @@ use sha2::{Digest, Sha256};
 
 use crate::{Asset, Error, MAX_FILE, Member, download, verify};
 
+/// A portable runtime: the whole tree its archive unpacks to, pinned as one, so libraries and
+/// modules beside the program are checked too.
+#[derive(Clone, Copy, Debug)]
+pub struct Runtime<'a> {
+    /// SHA-256 of the complete tree, as `runtime_sha256` computes it.
+    pub pin: &'a str,
+    /// More archives unpacked into the tree after the main one, such as Python packages.
+    pub layers: &'a [Layer<'a>],
+    /// A path in the tree that receives a copy of the program and is run in its place, so a
+    /// program such as `python` can carry the name of the shell it starts.
+    pub entry: Option<&'a str>,
+}
+
+/// One more archive unpacked into a runtime.
+#[derive(Clone, Copy, Debug)]
+pub struct Layer<'a> {
+    /// The pinned ZIP, wheel or tar.gz.
+    pub archive: Asset<'a>,
+    /// The folder in the runtime it is unpacked into.
+    pub into: &'a str,
+}
+
 /// Ensure a private executable is intact. Verify cached programs without buffering them.
-/// A runtime pin requests a whole directory named after its digest, including all libraries;
-/// the program then sits at its archive path inside that directory.
+///
+/// With a `program`, it is taken from the `archive`; without one, the download is the program
+/// itself and `archive.sha256` pins it. A runtime requests a whole directory named after its
+/// digest, including all libraries; the program then sits at its archive path, or at the
+/// runtime's entry, inside that directory.
 pub fn install_executable(
     destination: &Path,
     archive: Asset<'_>,
-    program: Member<'_>,
-    runtime: Option<&str>,
+    program: Option<Member<'_>>,
+    runtime: Option<Runtime<'_>>,
 ) -> Result<(), Error> {
-    let (root, dir) = if let Some(pin) = runtime {
-        let member = Path::new(program.path);
-        let depth = member.components().count();
+    let Some(program) = program else {
+        if runtime.is_some() {
+            return Err(archive_error(
+                "a runtime needs a program inside its archive",
+            ));
+        }
+        return install_file(destination, archive);
+    };
+    let (root, dir) = if let Some(Runtime { pin, entry, .. }) = runtime {
+        let target = Path::new(entry.unwrap_or(program.path));
+        let depth = target.components().count();
         let root = destination
             .ancestors()
             .nth(depth)
@@ -30,10 +63,11 @@ pub fn install_executable(
         if pin.len() != 64
             || !pin.bytes().all(|b| b.is_ascii_hexdigit())
             || root.file_name().and_then(|n| n.to_str()) != Some(pin)
-            || !member
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-            || root.join(member) != destination
+            || ![Path::new(program.path), target].iter().all(|path| {
+                path.components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            })
+            || root.join(target) != destination
         {
             return Err(archive_error("invalid runtime destination"));
         }
@@ -56,33 +90,87 @@ pub fn install_executable(
         .open(dir.join(".install.lock"))
         .map_err(Error::Io)?;
     lock.lock().map_err(Error::Io)?;
-    if valid_program(destination, program.sha256)
-        && runtime.is_none_or(|pin| crate::runtime_sha256(root).is_ok_and(|hash| hash == pin))
-    {
+    let cached = match runtime {
+        Some(runtime) => {
+            valid_program_metadata(destination)
+                && crate::runtime::verify(root, runtime.pin, program.path, program.sha256)
+        }
+        None => valid_program(destination, program.sha256),
+    };
+    if cached {
         return Ok(());
     }
     let bytes = download(&archive)?;
-    if let Some(pin) = runtime {
-        return crate::runtime::publish(root, archive.url, &bytes, pin, |stage| {
-            valid_program(&stage.join(program.path), program.sha256)
-        });
+    if let Some(runtime) = runtime {
+        let layers = runtime
+            .layers
+            .iter()
+            .map(|layer| Ok((layer.archive.url, download(&layer.archive)?, layer.into)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let layers: Vec<_> = layers
+            .iter()
+            .map(|(url, bytes, into)| (*url, bytes.as_slice(), *into))
+            .collect();
+        let target = runtime.entry.unwrap_or(program.path);
+        return crate::runtime::publish(
+            root,
+            crate::runtime::Parts {
+                url: archive.url,
+                bytes: &bytes,
+                layers: &layers,
+                entry: runtime.entry.map(|entry| (program.path, entry)),
+            },
+            runtime.pin,
+            program,
+            |stage| valid_program_metadata(&stage.join(target)),
+        );
     }
     install_from_archive(destination, archive.url, &bytes, program)
 }
 
-fn valid_program(path: &Path, pin: &str) -> bool {
+/// A program downloaded as it is, rather than inside an archive.
+fn install_file(destination: &Path, file: Asset<'_>) -> Result<(), Error> {
+    let dir = destination
+        .parent()
+        .ok_or_else(|| archive_error("missing install directory"))?;
+    fs::create_dir_all(dir).map_err(Error::Io)?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".install.lock"))
+        .map_err(Error::Io)?;
+    lock.lock().map_err(Error::Io)?;
+    if valid_program(destination, file.sha256) {
+        return Ok(());
+    }
+    let bytes = download(&Asset {
+        member: None,
+        ..file
+    })?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(archive_error("program is too large"));
+    }
+    write_program(destination, &bytes, file.sha256)
+}
+
+fn valid_program_metadata(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return false;
-    }
     #[cfg(unix)]
-    {
+    let executable = {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o100 == 0 {
-            return false;
-        }
+        meta.permissions().mode() & 0o100 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = true;
+    meta.is_file() && meta.len() <= MAX_FILE && executable
+}
+
+pub(crate) fn valid_program(path: &Path, pin: &str) -> bool {
+    if !valid_program_metadata(path) {
+        return false;
     }
     let Ok(mut file) = fs::File::open(path) else {
         return false;
@@ -99,12 +187,17 @@ fn install_from_archive(
 ) -> Result<(), Error> {
     let executable = extract(url, bytes, program.path)?;
     verify(&executable, program.sha256)?;
+    write_program(path, &executable, program.sha256)
+}
+
+/// Writes verified program bytes atomically and makes them executable.
+fn write_program(path: &Path, executable: &[u8], pin: &str) -> Result<(), Error> {
     let dir = path
         .parent()
         .ok_or_else(|| Error::Archive("missing install directory".into()))?;
     fs::create_dir_all(dir).map_err(Error::Io)?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(Error::Io)?;
-    file.write_all(&executable).map_err(Error::Io)?;
+    file.write_all(executable).map_err(Error::Io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -113,7 +206,7 @@ fn install_from_archive(
             .map_err(Error::Io)?;
     }
     if let Err(err) = file.persist(path)
-        && !valid_program(path, program.sha256)
+        && !valid_program(path, pin)
     {
         return Err(Error::Io(err.error));
     }
@@ -137,13 +230,13 @@ fn read_program(reader: impl Read) -> Result<Vec<u8>, Error> {
 }
 
 pub(crate) fn extract(url: &str, bytes: &[u8], member: &str) -> Result<Vec<u8>, Error> {
-    if url.ends_with(".zip") {
+    if crate::runtime::is_zip(url) {
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(archive_error)?;
         let file = zip.by_name(member).map_err(archive_error)?;
         if file.is_file() && !file.is_symlink() {
             return read_program(file);
         }
-    } else if url.ends_with(".tar.gz") {
+    } else if crate::runtime::is_tar_gz(url) {
         let mut tar = tar::Archive::new(GzDecoder::new(bytes));
         for file in tar.entries().map_err(archive_error)? {
             let file = file.map_err(archive_error)?;
@@ -193,13 +286,105 @@ mod tests {
                 member: None,
                 sha256: "",
             },
-            member,
+            Some(member),
             None,
         )?;
         fs::write(&path, b"tampered")?;
         assert!(!valid_program(&path, member.sha256));
         install_from_archive(&path, url, &bytes, member)?;
         assert!(valid_program(&path, member.sha256));
+        Ok(())
+    }
+
+    #[test]
+    fn a_managed_runtime_cache_verifies_both_pins_and_detects_damage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let parent = dir.path().join("downloads/plugin/shell");
+        let staging = parent.join("staging");
+        fs::create_dir_all(staging.join("lib"))?;
+        let program = staging.join("nu");
+        fs::write(&program, b"program")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        }
+        fs::write(staging.join("lib/a.so"), b"library")?;
+        let pin = crate::runtime_sha256(&staging)?;
+        let root = parent.join(&pin);
+        fs::rename(&staging, &root)?;
+        let destination = root.join("nu");
+        let asset = Asset {
+            url: "offline",
+            member: None,
+            sha256: "",
+        };
+        let program_pin = crate::sha256(b"program");
+        let member = Member {
+            path: "nu",
+            sha256: &program_pin,
+        };
+        let runtime = Runtime {
+            pin: &pin,
+            layers: &[],
+            entry: None,
+        };
+        install_executable(&destination, asset, Some(member), Some(runtime))?;
+        let wrong = "0".repeat(64);
+        let wrong_member = Member {
+            sha256: &wrong,
+            ..member
+        };
+        assert!(matches!(
+            install_executable(&destination, asset, Some(wrong_member), Some(runtime)),
+            Err(Error::Network(_))
+        ));
+        // The entry must be where the destination says, inside the pinned folder.
+        let entry = Runtime {
+            entry: Some("bin/xonsh"),
+            ..runtime
+        };
+        assert!(matches!(
+            install_executable(&destination, asset, Some(member), Some(entry)),
+            Err(Error::Archive(_))
+        ));
+        fs::write(root.join("lib/a.so"), b"changed")?;
+        assert!(matches!(
+            install_executable(&destination, asset, Some(member), Some(runtime)),
+            Err(Error::Network(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_downloaded_as_it_is_is_verified_and_cached()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tools/direnv");
+        let pin = sha256(b"program");
+        let offline = Asset {
+            url: "http://example.com/direnv",
+            member: None,
+            sha256: &pin,
+        };
+        // Nothing cached and no https: nothing is written.
+        assert!(matches!(
+            install_executable(&path, offline, None, None),
+            Err(Error::Network(_))
+        ));
+        write_program(&path, b"program", &pin)?;
+        install_executable(&path, offline, None, None)?;
+        assert!(valid_program(&path, &pin));
+        let runtime = Runtime {
+            pin: &pin,
+            layers: &[],
+            entry: None,
+        };
+        assert!(matches!(
+            install_executable(&path, offline, None, Some(runtime)),
+            Err(Error::Archive(_))
+        ));
         Ok(())
     }
 
@@ -215,6 +400,7 @@ mod tests {
             extract("nu.tar.gz", &bytes, "release/nu").expect("member"),
             b"nu"
         );
+        assert_eq!(extract("nu.tgz", &bytes, "release/nu").expect("tgz"), b"nu");
         assert!(extract("nu.tar.gz", &bytes, "nu").is_err());
         Ok(())
     }

@@ -6,6 +6,24 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- Check for updates on demand from the Blitz menu or the new **Settings > Updates** page,
+  which shows the running version, the last check's outcome and the changelog shipped with
+  this build.
+- Choose from four Vim themes and eleven Zed themes across One, Ayu and Gruvbox.
+- Add dark and light themes for Claude Code, DeepSeek Harness and Mistral Vibe, plus both
+  Claude Code Daltonized variants.
+- Launch Xonsh 0.25.0 on a private, isolated Python 3.13 on Windows, macOS and Linux.
+- Put command-line tools on `PATH` in every new tab with opt-in tool plugins for hyperfine,
+  eza (Windows x64 and Linux), direnv and try (Linux). Plugins can contribute tools, either
+  archives or programs downloaded as they are, and portable shells can add pinned layers such
+  as Python wheels.
+
+- Choose a language, shell, theme, font, history preferences and optional AI help in
+  onboarding or from Settings. The first terminal waits for the selected downloads and
+  opens with the chosen shell. Concurrent transfers share a single progress bar. Shells
+  describe themselves in onboarding, and new profiles start with Nushell.
+- Try fonts in the Type Tester at the bottom of the font menu, which now stays open while
+  you pick. It replaces the font preview card in Settings.
 - Run local shells in a native terminal with Ghostty VT, scrollback, output search,
   mouse selection, clipboard support and bracketed paste.
 - Arrange tabs horizontally or vertically, drag them between windows and dock them into
@@ -14,6 +32,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   window layouts and optionally recover encrypted terminal history.
 - Launch managed PowerShell and Nushell installations, use system shells and open elevated
   sessions. Start new tabs in the current directory when the shell reports it.
+- Search files and folders with Everything from the Command Bar when the Everything
+  plugin is installed and its Local IPC permission is granted: choosing a file inserts
+  an `open` command and a folder a `cd` command at the prompt, without pressing Enter.
+  WebAssembly plugins can now contribute Command Bar searches of their own.
 - Find actions and recall shell commands or visited directories from the Command Bar.
   Toggle command and directory history together under **Settings > General > History**
   (`terminal.history`); when enabled, Tab cycles through commands, command history and
@@ -39,3 +61,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Install plugins from GitHub and manage their permissions. Bundled WebAssembly plugins
   include Snake and a read-only SQLite Browser with a sample database. Both are off by default.
 - Troubleshoot sessions with rotating local logs and optional activity summaries.
+
+### Fixed
+
+- Correct bundled theme colors to better match their sources. Sublime Sixteen now uses
+  its original light background, and Monokai shows yellow strings and green function names.

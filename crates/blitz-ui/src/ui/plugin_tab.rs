@@ -96,22 +96,6 @@ fn block(ch: char) -> Option<((f32, f32, f32, f32), f32)> {
     })
 }
 
-/// Splits a row into maximal runs whose neighbors satisfy `same`, as `(start, end)`.
-fn runs(
-    row: &[PluginCell],
-    same: impl Fn(&PluginCell, &PluginCell) -> bool,
-) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for end in 1..=row.len() {
-        if end == row.len() || !same(&row[end - 1], &row[end]) {
-            out.push((start, end));
-            start = end;
-        }
-    }
-    out
-}
-
 struct Face {
     family: SharedString,
     size: f32,
@@ -131,40 +115,55 @@ fn paint(
     let drawn = |cell: &PluginCell| cell.ch != ' ' && block(cell.ch).is_none();
     for y in 0..surface.rows {
         let row = surface.row(y);
-        for (start, end) in runs(row, |a, b| a.bg == b.bg) {
-            if row[start].bg != ColorRole::Background {
-                let at = (start as f32, y as f32, (end - start) as f32, 1.);
-                window.paint_quad(fill(
-                    grid.rect(area, scale, at),
-                    color_for(palette, row[start].bg),
-                ));
+        let mut x = 0;
+        while x < row.len() {
+            let start = x;
+            let bg = row[start].bg;
+            x += 1;
+            while x < row.len() && row[x].bg == bg {
+                x += 1;
+            }
+            if bg != ColorRole::Background {
+                let at = (start as f32, y as f32, (x - start) as f32, 1.);
+                window.paint_quad(fill(grid.rect(area, scale, at), color_for(palette, bg)));
             }
         }
-        for (start, end) in runs(row, |a, b| a.ch == b.ch && a.fg == b.fg) {
-            let Some(((dx, dy, width, height), alpha)) = block(row[start].ch) else {
+        // Blocks and text never share a cell, so one pass paints both after the backgrounds.
+        let mut x = 0;
+        while x < row.len() {
+            let start = x;
+            if let Some(((dx, dy, width, height), alpha)) = block(row[start].ch) {
+                let ch = row[start].ch;
+                let fg = row[start].fg;
+                x += 1;
+                while x < row.len() && row[x].ch == ch && row[x].fg == fg {
+                    x += 1;
+                }
+                let color = color_for(palette, fg).opacity(alpha);
+                // Full-width blocks join up. Half-width ones repeat in every cell.
+                let (step, width) = if width == 1. {
+                    (x - start, (x - start) as f32)
+                } else {
+                    (1, width)
+                };
+                for at_x in (start..x).step_by(step) {
+                    let at = (at_x as f32 + dx, y as f32 + dy, width, height);
+                    window.paint_quad(fill(grid.rect(area, scale, at), color));
+                }
                 continue;
-            };
-            let color = color_for(palette, row[start].fg).opacity(alpha);
-            // Full-width blocks join up. Half-width ones repeat in every cell.
-            let (step, width) = if width == 1. {
-                (end - start, (end - start) as f32)
-            } else {
-                (1, width)
-            };
-            for x in (start..end).step_by(step) {
-                let at = (x as f32 + dx, y as f32 + dy, width, height);
-                window.paint_quad(fill(grid.rect(area, scale, at), color));
             }
-        }
-        for (start, end) in runs(row, |a, b| {
-            a.fg == b.fg && a.flags == b.flags && drawn(a) == drawn(b)
-        }) {
             if !drawn(&row[start]) {
+                x += 1;
                 continue;
             }
             let flags = row[start].flags;
-            let color = color_for(palette, row[start].fg);
-            let text: String = row[start..end].iter().map(|cell| cell.ch).collect();
+            let fg = row[start].fg;
+            x += 1;
+            while x < row.len() && drawn(&row[x]) && row[x].fg == fg && row[x].flags == flags {
+                x += 1;
+            }
+            let color = color_for(palette, fg);
+            let text: String = row[start..x].iter().map(|cell| cell.ch).collect();
             let mut mono = font(face.family.clone());
             mono.weight = FontWeight(if flags & wasm::STYLE_BOLD != 0 {
                 700.
@@ -272,13 +271,16 @@ pub fn view(app: &mut Blitz, id: TabId, cx: &mut Context<Blitz>) -> AnyElement {
             // Lay out in the same frame, so a resize never shows a stretched surface.
             let surface = view.update(cx, |app, cx| {
                 let tab = app.plugin_tabs.get_mut(&id)?;
+                let grid_changed = tab.grid != (grid.cols, grid.rows);
                 tab.area = Some(area);
                 tab.grid = (grid.cols, grid.rows);
-                tab.resize(grid.cols, grid.rows);
-                if tab.error.is_some() {
-                    cx.notify();
+                if grid_changed {
+                    tab.resize(grid.cols, grid.rows);
+                    if tab.error.is_some() {
+                        cx.notify();
+                    }
                 }
-                Some(tab.host.as_ref()?.surface().clone())
+                Some(tab.host.as_ref()?.surface_shared())
             });
             (grid, surface)
         },

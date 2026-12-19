@@ -1,0 +1,44 @@
+id = "blitz.vim-desert"
+name = "Vim Desert"
+version = "0.1.0"
+description = "A unified Vim Desert theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#333333"
+foreground = "#ffffff"
+active_text = "#ffffff"
+muted = "#b8b8b8"
+border = "#585858"
+hover = "#3f3f3f"
+active = "#4b4b4b"
+accent = "#75a0ff"
+danger = "#cd5c5c"
+warning = "#bdb76b"
+
+[contributes.theme.terminal]
+foreground = "#ffffff"
+cursor = "#f0e68c"
+black = "#7f7f8c"
+white = "#7d7d7d"
+
+[contributes.theme.syntax]
+keyword = "#cd5c5c"
+string = "#9acd32"
+function = "#bdb76b"
+variable = "#75a0ff"
+constant = "#eeee00"
+type_name = "#cd853f"
+comment = "#8a7f7f"
+
+[contributes.theme.bright]
+red = "#ff0000"
+green = "#89fb98"
+yellow = "#f0e68c"
+blue = "#6dceeb"
+magenta = "#ffde9b"
+cyan = "#ffa0a0"
+white = "#c2bfa5"

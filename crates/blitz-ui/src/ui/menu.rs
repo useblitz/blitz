@@ -15,9 +15,10 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
-    Window, anchored, deferred, div, img, point, prelude::FluentBuilder, px,
+    AnyElement, Context, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div, img, point,
+    prelude::FluentBuilder, px,
 };
 
 use super::{
@@ -42,6 +43,10 @@ const RULE: f32 = 9.;
 const PAD: f32 = 4.;
 const OFFSET: f32 = 4.;
 const EDGE: f32 = 8.;
+/// The Type Tester's text box, the space above it, and its note while a font is missing.
+const TESTER_TEXT: f32 = 104.;
+const TESTER_GAP: f32 = 4.;
+const TESTER_NOTE: f32 = 22.;
 
 #[derive(Default)]
 pub struct MenuState {
@@ -49,6 +54,7 @@ pub struct MenuState {
     glow: Option<Tween>,
     bar_height: Option<Tween>,
     sections: [Option<Tween>; 2],
+    tester: Option<Tween>,
     switch: Option<Tween>,
     choices: gpui::ScrollHandle,
     last_choice: Option<usize>,
@@ -93,7 +99,6 @@ fn bar_height(tween: &mut Option<Tween>, target: f32, now: Instant, reduced: boo
 pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Option<AnyElement> {
     let palette = app.palette();
     let reduced = app.ui.reduced.unwrap_or(false);
-    let can_cycle = app.can_cycle_bar();
     let Some(menu) = app.menu.as_ref() else {
         app.ui.menu = MenuState::default();
         return None;
@@ -102,6 +107,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     let centered = menu.popover || menu.setting_choices() || menu.wide || menu.bar.is_some();
     let bar = menu.bar.is_some();
     let bar_mode = menu.bar_mode();
+    let can_cycle = app.can_cycle_bar() || bar_mode == Some(BarMode::PluginSearch);
     let history = menu.history();
     let viewport = window.viewport_size();
     let position = if bar {
@@ -116,17 +122,31 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         BarMode::Commands => Text::CommandsMode,
         BarMode::CommandHistory => Text::HistoryMode,
         BarMode::DirectoryHistory => Text::DirectoryHistoryMode,
+        // The cycle never lands on a plugin search; Commands is the safe label.
+        BarMode::PluginSearch => Text::CommandsMode,
     });
     let placeholder = if let Some(current_mode) = bar_mode {
         let commands = app.tr(Text::SearchCommands);
         let history_prompt = app.tr(Text::SearchHistory);
         let directories_prompt = app.tr(Text::SearchDirectoryHistory);
+        let search_prompt: gpui::SharedString = menu
+            .bar_search_provider()
+            .and_then(|index| app.shells.bar_searches.get(index))
+            .map_or_else(gpui::SharedString::default, |search| {
+                search.name.clone().into()
+            });
         let prompt = match current_mode {
             BarMode::Commands => &commands,
             BarMode::CommandHistory => &history_prompt,
             BarMode::DirectoryHistory => &directories_prompt,
+            BarMode::PluginSearch => &search_prompt,
         };
-        let prefix = prompt_prefix(&[&commands, &history_prompt, &directories_prompt]);
+        let prefix = prompt_prefix(&[
+            &commands,
+            &history_prompt,
+            &directories_prompt,
+            &search_prompt,
+        ]);
         let hidden = menu.query.as_ref().is_some_and(|q| !q.text.is_empty());
         let suffix = app.ui.menu.placeholder.render(
             prompt[prefix.len()..].to_owned().into(),
@@ -202,8 +222,36 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     } else {
         MAX_WIDTH
     };
+    let typing = menu.typing();
+    // The specimen, the font that draws it, and a note while that is not the chosen font.
+    let tester = menu.tester.as_ref().map(|tester| {
+        let family = app
+            .settings
+            .value(crate::settings::Field::Font, &app.config.settings);
+        let (font, real) = app.fonts.specimen(&family);
+        let note = (!real).then(|| {
+            app.format(
+                Text::TesterFallback,
+                &[
+                    ("name", &family),
+                    ("fallback", blitz_settings::DEFAULT_FONT),
+                ],
+            )
+        });
+        let text = specimen(
+            &tester.edit.text,
+            tester.edit.selection.clone(),
+            tester.edit.cursor,
+            tester.typing,
+            palette,
+        );
+        (tester.open, text, font, note)
+    });
+    let tester_label = app.tr(Text::TypeTester);
+    let terminal = app.config.settings.terminal.clone();
     let search = menu.query.as_ref().map(|query| {
         div()
+            .id("menu-search")
             .flex()
             .items_center()
             .gap(px(8.))
@@ -229,8 +277,32 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                                 .child(placeholder),
                         )
                     })
-                    .children(super::tabs::settings_field(app, cx)),
+                    // While the Type Tester has the keys, the query is only drawn.
+                    .when(typing, |d| {
+                        d.child(
+                            div()
+                                .pl(px(2.))
+                                .whitespace_nowrap()
+                                .text_color(palette.fg())
+                                .child(query.text.clone()),
+                        )
+                    })
+                    .when(!typing, |d| {
+                        d.children(super::tabs::settings_field(app, cx))
+                    }),
             )
+            .when(typing, |d| {
+                d.cursor_text().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                        if let Some(tester) = app.menu.as_mut().and_then(|m| m.tester.as_mut()) {
+                            tester.typing = false;
+                        }
+                        window.notify_text_input_changed(&app.focus);
+                        cx.notify();
+                    }),
+                )
+            })
             .when(bar, |d| {
                 d.child(
                     div()
@@ -252,6 +324,13 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     } else {
         0.
     };
+    let tester_area = TESTER_TEXT
+        + TESTER_GAP
+        + if tester.as_ref().is_some_and(|t| t.3.is_some()) {
+            TESTER_NOTE
+        } else {
+            0.
+        };
     let no_matches = app.tr(menu.empty_label());
     let state = &mut app.ui.menu;
     if state.opened.map(|(p, _)| p) != Some(position) {
@@ -260,6 +339,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         state.bar_height = None;
         state.sections = [None, None];
         state.switch = None;
+        state.tester = None;
         state.choices = gpui::ScrollHandle::new();
         state.last_choice = None;
     }
@@ -285,6 +365,22 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                 .filter(|row| row.choice() && row.section_index() == index)
                 .count() as f32;
     }
+
+    // The Type Tester sits below the choices: a rule, its row, then the specimen unfolding.
+    let tester_t = tester.as_ref().map_or(0., |(open, ..)| {
+        disclosure(
+            state.tester.get_or_insert(Tween::at(0.)),
+            *open,
+            now,
+            reduced,
+        )
+    });
+    let tester_height = if tester.is_some() {
+        RULE + ROW + tester_t * tester_area
+    } else {
+        0.
+    };
+    let chrome = search_height + tester_height;
 
     // Row offsets inside the list, for the gliding highlight.
     let mut rows = Vec::with_capacity(items.len());
@@ -314,14 +410,14 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         rows.push((y, height, title, divider, i + extra));
         y += height;
     }
-    let height = y.max(ROW) + search_height + 2. * PAD + 2.;
+    let height = y.max(ROW) + chrome + 2. * PAD + 2.;
     let height = if bar {
         let target = height
             .min(BAR_HEIGHT)
             .min((f32::from(viewport.height) - 2. * EDGE).max(0.));
         bar_height(&mut state.bar_height, target, now, reduced)
     } else if search.is_some() {
-        height.min(320.)
+        height.min(320. + tester_height)
     } else {
         height
     };
@@ -362,6 +458,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     if t < 1.
         || switching
         || state.sections.iter().flatten().any(|t| t.running(now))
+        || state.tester.is_some_and(|t| t.running(now))
         || state.glow.is_some_and(|g| g.running(now))
         || state.bar_height.is_some_and(|h| h.running(now))
     {
@@ -423,7 +520,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                 .justify_center()
                 .child(match glyph {
                     Glyph::Mask(data) => {
-                        icon(data, icons::SIZE, palette.muted()).into_any_element()
+                        icon(data, icons::menu_size(data), palette.muted()).into_any_element()
                     }
                     Glyph::MaskOwned(data) => {
                         icons::icon_cow(data, icons::SIZE, palette.muted()).into_any_element()
@@ -561,7 +658,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         }
         state.last_choice = selected;
         let list_height = ((viewport.height - px(2. * EDGE)).min(px(height))
-            - px(search_height + 2. * (PAD + 1.)))
+            - px(chrome + 2. * (PAD + 1.)))
         .max(px(0.));
         list.id("setting-options")
             .overflow_y_scroll()
@@ -572,6 +669,109 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
     } else {
         list.into_any_element()
     };
+    // After the new-tab menu's shell disclosure: one row with a turning chevron, opening to an
+    // editable specimen set like the terminal. Its height unfolds with the same 200 ms ease.
+    let type_tester = tester.map(|(_, text, font, note)| {
+        let size = terminal.font_size.clamp(11., 20.);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(div().flex_none().h(px(1.)).my(px(4.)).bg(palette.border()))
+            .child(
+                div()
+                    .id("type-tester")
+                    .flex_none()
+                    .mx(px(PAD))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(ROW))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .rounded(px(palette.nested_radius()))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(palette.hover()))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|app, _: &MouseUpEvent, window, cx| {
+                            if let Some(menu) = &mut app.menu {
+                                menu.toggle_tester();
+                            }
+                            window.notify_text_input_changed(&app.focus);
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().flex_1().min_w_0().child(tester_label))
+                    .child(
+                        icon(icons::CHEVRON, icons::SIZE, palette.muted()).with_transformation(
+                            gpui::Transformation::rotate(gpui::radians(
+                                std::f32::consts::PI * tester_t,
+                            )),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(tester_t * tester_area))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .pt(px(TESTER_GAP))
+                            .mx(px(PAD))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("type-tester-text")
+                                    .h(px(TESTER_TEXT))
+                                    .p(px(10.))
+                                    .rounded(px(palette.nested_radius()))
+                                    .border_1()
+                                    .border_color(if typing {
+                                        palette.accent()
+                                    } else {
+                                        palette.border()
+                                    })
+                                    .overflow_hidden()
+                                    .cursor_text()
+                                    .font_family(font)
+                                    .text_size(px(size))
+                                    .line_height(px((size * terminal.line_height).round()))
+                                    .font_weight(gpui::FontWeight(terminal.font_weight))
+                                    .text_color(palette.term_fg())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(tester) =
+                                                app.menu.as_mut().and_then(|m| m.tester.as_mut())
+                                            {
+                                                tester.typing = true;
+                                                tester.edit.move_to(tester.edit.text.len(), false);
+                                            }
+                                            window.notify_text_input_changed(&app.focus);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(text),
+                            )
+                            .children(note.map(|note| {
+                                div()
+                                    .pt(px(6.))
+                                    .px(px(2.))
+                                    .h(px(TESTER_NOTE))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(palette.muted())
+                                    .child(note)
+                            })),
+                    ),
+            )
+    });
     let panel = div()
         .id("menu")
         .occlude()
@@ -607,6 +807,7 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         })
         .children(search)
         .child(list)
+        .children(type_tester)
         .children(footer);
 
     Some(
@@ -625,6 +826,41 @@ pub fn menu(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         .into_any_element(),
     )
 }
+
+/// The Type Tester's text. While typing, a caret in the accent marks the cursor, or the
+/// selection takes the accent at 34%, as the terminal's selection does.
+fn specimen(
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    typing: bool,
+    palette: theme::Palette,
+) -> StyledText {
+    if !typing {
+        return StyledText::new(text.to_owned());
+    }
+    if !selection.is_empty() {
+        return StyledText::new(text.to_owned()).with_highlights([(
+            selection,
+            HighlightStyle {
+                background_color: Some(palette.accent().opacity(0.34)),
+                ..HighlightStyle::default()
+            },
+        )]);
+    }
+    let cursor = cursor.min(text.len());
+    let shown = format!("{}{CARET}{}", &text[..cursor], &text[cursor..]);
+    StyledText::new(shown).with_highlights([(
+        cursor..cursor + CARET.len_utf8(),
+        HighlightStyle {
+            color: Some(palette.accent()),
+            ..HighlightStyle::default()
+        },
+    )])
+}
+
+/// Drawn in the text at the cursor, since the specimen wraps and has no field layout.
+const CARET: char = '|';
 
 // Keep complete shared words stationary. Translations may put the verb at the end.
 fn prompt_prefix<'a>(prompts: &[&'a str]) -> &'a str {

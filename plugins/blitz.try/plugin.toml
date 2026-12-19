@@ -1,0 +1,32 @@
+id = "blitz.try"
+name = "try"
+version = "0.3.0"
+license = "MIT OR Apache-2.0"
+description = "Runs a command in an overlay, so you can review its changes before they land."
+
+# try needs Linux's overlay file systems and user namespaces.
+[compatibility]
+os = ["linux"]
+arch = ["x86_64", "aarch64"]
+
+# The POSIX shell script from the official release at https://github.com/binpash/try, MIT.
+# It runs without its optional C helpers. The archive pin matches the digest GitHub records.
+[[contributes.tools]]
+id = "try"
+name = "try"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/binpash/try/releases/download/v0.3.0/try-0.3.0.tgz"
+archive_sha256 = "e33f8a2e78855b8270edfd79dcb6aafd13d2706fcf1d37425b16bd416f8b2079"
+member = "try-0.3.0/try"
+sha256 = "c34f9016444ef90c90f7a627437d39c584cffebc847d02d24e21a83a7b4b5965"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/binpash/try/releases/download/v0.3.0/try-0.3.0.tgz"
+archive_sha256 = "e33f8a2e78855b8270edfd79dcb6aafd13d2706fcf1d37425b16bd416f8b2079"
+member = "try-0.3.0/try"
+sha256 = "c34f9016444ef90c90f7a627437d39c584cffebc847d02d24e21a83a7b4b5965"

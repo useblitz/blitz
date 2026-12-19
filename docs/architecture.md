@@ -79,6 +79,10 @@ thread and hands the UI plain channels.
   rows that changed. A connection is ordered and lossless, so updates cannot go missing; a new
   attachment starts over with a full frame. Frames a slow client has not taken are replaced,
   not queued.
+- **Terminal queues.** Output and control messages share FIFO ordering with separate capacity
+  limits. The PTY reader waits for output capacity. The parser never waits on the PTY writer.
+  If the writer queue fills, the worker rejects further writes and records `InputRejected`
+  for user input. The shell stays alive. Snapshots reuse clean rows and cached search spans.
 - **Lifetime.** A dropped connection detaches its sessions, which keep running. Closing a tab
   or the window closes them; the frontend waits up to half a second for the server to hear it.
   A frontend that starts while unattached sessions exist, as after a crash, shows them as
@@ -119,7 +123,9 @@ table is required and lists the operating systems, and optionally architectures,
 Each shell may narrow that list but never widen it. Unknown keys and platform names are errors.
 An incompatible plugin contributes nothing. Explicit system integrations use `program` candidates
 (absolute paths, `${VAR}` expansions, or names on `PATH`) and are hidden if none resolve.
-A shell's logo is an SVG or PNG inside the plugin, with its license notice beside it. The bundled
+A shell's logo is an SVG or PNG inside the plugin, with its license notice beside it. An
+optional one-sentence `description` says what sets the shell apart; onboarding shows it under
+the name. A new profile starts with `blitz.nushell/nu`. The bundled
 plugins are compiled in. A tab keeps the `Launch` it started with, so duplicating or reopening
 it runs the same shell. Administrator tabs keep their shell but not the elevated server, so
 duplicating one, splitting it or restarting Blitz starts an ordinary shell.
@@ -127,8 +133,8 @@ duplicating one, splitting it or restarting Blitz starts an ordinary shell.
 ### Managed shells
 
 New shell plugins declare one `[[contributes.shells.packages]]` per OS and architecture.
-Blitz lists matching packages even on a clean machine. Each entry supplies an HTTPS ZIP or
-tar.gz URL, the archive SHA-256, the exact executable member and its SHA-256. Verify release
+Blitz lists matching packages even on a clean machine. Each entry supplies an HTTPS ZIP,
+tar.gz or tgz URL, the archive SHA-256, the exact executable member and its SHA-256. Verify release
 checksums against upstream before recording pins. Managed and system sources are mutually
 exclusive. The shell ID supplies the local file name, with `.exe` on Windows.
 
@@ -144,8 +150,23 @@ then publishes the directory under its digest. Every launch checks the tree agai
 generate a runtime pin, unpack the verified upstream archive into a clean directory and run
 `cargo run -p blitz-fetch --example pin -- --runtime DIRECTORY`, or let
 `--runtime-archive URL` download and unpack it the way Blitz does. The digest covers sorted
-slash-separated file names, lengths and contents. A shell's entry point must be at the archive
-root. Links inside a tar.gz become copies of the files they name, and may not leave the archive.
+slash-separated file names, lengths and contents. Without a runtime pin a shell's program must
+be at the archive root; with one it may sit in a folder. Links inside a tar.gz become copies of
+the files they name, and may not leave the archive. Runtimes are unpacked as they are named, so
+one with names that differ only in case, like CPython's Linux terminfo, needs a case-sensitive
+file system.
+
+A portable runtime may add `[[contributes.shells.layers]]`: further HTTPS archives, such as
+Python wheels (`.whl` unpacks as ZIP), each pinned by SHA-256 and unpacked into the relative
+folder `into`. An `entry` names a copy of the member that Blitz creates inside the runtime,
+such as `python/xonsh.exe`, so a shell run by a general interpreter still has its own program
+name for titles, quoting and Ask AI. The runtime pin covers the layers and the entry. Pass
+`--layer URL FOLDER` and `--entry MEMBER ENTRY` after `--runtime-archive` to pin such a runtime.
+Xonsh runs this way: python-build-standalone with the xonsh, prompt_toolkit, Pygments and
+wcwidth wheels under `site`, started isolated (`-I`) by a short bootstrap that adds `site` to
+the import path, keeps bytecode in the profile and points xonsh's config and data directories
+at the profile. On Windows it reports the directory with OSC 9;9, because xonsh's OSC 7 lacks
+the slash before the drive letter.
 
 Blitz expands a standalone `${profile}` argument or environment value to
 `profiles/<plugin>/<shell>` under the
@@ -159,6 +180,18 @@ the same data root on Windows (`open.cmd` and a POSIX `open` wrapper for Git Bas
 (`open` delegating to `xdg-open` or `gio open`), and prepends it to `PATH` for new tabs. macOS
 already ships `/usr/bin/open`. For interactive Nushell launches on every platform, Blitz passes
 `-e` to forward `open` to `^open` so Nushell's file-reading built-in does not shadow it.
+
+### Tools
+
+A plugin may contribute `[[contributes.tools]]`, command-line programs that every new tab finds
+on `PATH`, whatever its shell. Each tool lists packages per OS and architecture like a managed
+shell, but without a runtime pin: either an archive with a member, or, without `member` and
+`archive_sha256`, a program downloaded as it is and pinned by `sha256`. A tool installs to
+`downloads/<plugin>/<tool>/<sha256>/<tool>[.exe]`. Tool plugins are opt-in. Once enabled, each
+window verifies or downloads them on a background worker at startup and before opening a tab,
+and a launch prepends the folders of installed tools to `PATH`. Tabs opened before a download
+finishes start without that tool. A failed setup is reported in Settings and retried with the
+next tab.
 
 ### Ask AI
 
@@ -184,7 +217,10 @@ portable runtimes with a required `runtime_sha256`, installed like managed shell
 model goes to `downloads/<plugin>/<file>`, streamed in 64 MB ranges that resume after an
 interruption, and a `.verified` stamp of pin, size and modification time spares hashing
 gigabytes on every start. [ADR 0003](decisions/0003-built-in-model-runtime.md) explains why the
-runtime is llama.cpp's `llama-server`.
+runtime is llama.cpp's `llama-server`. Stopping the built-in model cancels active model
+transfers and server startup. Partial downloads remain available for resumption. Runtime
+installation and file lock acquisition can still finish before cancellation takes effect.
+Dismissing a question cancels its own HTTP request independently of model polling.
 
 `blitz-ai::local` owns the server process and knows nothing of GPUI or plugins: it binds
 127.0.0.1 at a free port, passes a random key in `LLAMA_API_KEY`, waits until the model answers
@@ -216,12 +252,18 @@ at its root, `SHA256SUMS`, and `release.json`:
 ```
 
 `blitz-ui/src/update.rs` is a GPUI global like the built-in model. Thirty seconds after start
-and every six hours, with `ui.auto_update` on, a thread reads the latest release's manifest. A
+and every six hours, with `ui.auto_update` on, a thread reads the latest release's manifest.
+**Check for updates** in the Blitz menu or on the Updates settings page starts the same check
+now, whatever the schedule or the setting say, through the one `start` guard that refuses a
+second concurrent check and a staged update; the page reads the resulting phase (checking,
+downloading, ready, up to date, or the failure's reason), and the page's changelog is the
+`CHANGELOG.md` embedded at build time, parsed into versions, sections and entries. A
 newer stable version for this platform's `{os}-{arch}` key, hosted under this project's
-releases, downloads through `Store::fetch_large` into `downloads/blitz/`, so it resumes and is
-verified like a model; the ribbon shows it. `blitz_fetch::release::Staged` then unpacks both
-programs into `.blitz-update/` beside the installed ones, which fails early when the folder is
-not writable.
+releases, must match the release workflow's tag and platform filename. `Store::fetch_large`
+resumes downloads in `downloads/blitz/`. The ribbon shows progress. Even for a cached download,
+`blitz_fetch::release::Staged` checks the archive's size and SHA-256 against the manifest before
+extracting both programs into `.blitz-update/` beside the installed ones. It records each
+program's digest in memory and checks both files again before moving either installed program.
 
 **Restart to update** saves every window's layout and swaps the programs: each installed one is
 renamed to `<name>.old`, which Windows allows for a running program, and the new one takes its
@@ -277,11 +319,15 @@ interface can render them in the active language. Third-party diagnostics, shell
 terminal content keep the text their source provides.
 
 Executable plugin tabs run on `wasmi` (`blitz-plugins::wasm`). Each tab has its own store with
-32 MiB of linear memory, four tables, per-call fuel and a bounded action queue. Plugins never
+32 MiB of linear memory, four tables, per-call fuel and room for 64 pending actions. Plugins never
 receive native handles. Host imports expose a theme-aware character grid with style bits,
 Unicode text and paste callbacks, extended keys, pointer events, clipboard copy, a native file
 picker, and file storage scoped to `<data_dir>/plugin-data/<plugin-id>`. A file chosen through
-the picker is handed to the plugin once; traversal paths are rejected even with `filesystem`.
+the picker is handed to the plugin once. Storage paths are limited to 1024 bytes. Writes allow
+up to 32 nested directories. The host checks for traversal, symlinks and Windows reparse points
+before opening files. These checks are separate from the open and cannot prevent a concurrent
+path replacement. Installation accepts up to 4096 archive entries and extracts at most 16 MiB
+of manifest and referenced files.
 
 Permissions remain explicit: `custom_tabs`, `keyboard_input`, `mouse_input`, `timers` and
 `filesystem` are implemented today. `terminal_read`, `terminal_write` and `network` stay reserved

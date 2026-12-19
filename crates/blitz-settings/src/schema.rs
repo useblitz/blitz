@@ -411,7 +411,13 @@ pub(crate) const SPECS: &[Spec] = &[
                 Xcode Civic, Xcode Classic Dark, Xcode Classic Light, Xcode Dusk, \
                 Xcode High Contrast Dark, Xcode High Contrast Light, Xcode Low Key, \
                 Xcode Presentation Dark, Xcode Presentation Light, Xcode Printing, \
-                Xcode Spartan or Xcode Sunset.",
+                Xcode Spartan, Xcode Sunset, Vim Desert, Vim Elflord, Vim Peachpuff, Vim Murphy, \
+                Zed One Dark, Zed One Light, Zed Ayu Dark, Zed Ayu Light, Zed Ayu Mirage, \
+                Zed Gruvbox Dark, Zed Gruvbox Dark Hard, Zed Gruvbox Dark Soft, Zed Gruvbox Light, \
+                Zed Gruvbox Light Hard, Zed Gruvbox Light Soft, Mistral Vibe Dark, \
+                Mistral Vibe Light, DeepSeek Harness Dark, DeepSeek Harness Light, \
+                Claude Code Dark, Claude Code Light, Claude Code Dark Daltonized or \
+                Claude Code Light Daltonized.",
         kind: Kind::Text(DEFAULT_THEME),
     },
     Spec {

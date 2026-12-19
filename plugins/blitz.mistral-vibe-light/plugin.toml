@@ -1,0 +1,44 @@
+id = "blitz.mistral-vibe-light"
+name = "Mistral Vibe Light"
+version = "0.1.0"
+description = "A unified Mistral Vibe Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#fbfbf8"
+foreground = "#171722"
+active_text = "#171722"
+muted = "#727277"
+border = "#d2d2d1"
+hover = "#ededeb"
+active = "#e0e0de"
+accent = "#fa500f"
+danger = "#c4001d"
+warning = "#b75002"
+
+[contributes.theme.terminal]
+foreground = "#171722"
+cursor = "#171722"
+black = "#171722"
+white = "#727277"
+
+[contributes.theme.syntax]
+keyword = "#c4001d"
+string = "#194a36"
+function = "#602900"
+variable = "#012250"
+constant = "#67000f"
+type_name = "#044298"
+comment = "#646463"
+
+[contributes.theme.bright]
+red = "#9e051e"
+green = "#193f32"
+yellow = "#502507"
+blue = "#062046"
+magenta = "#550513"
+cyan = "#08397e"
+white = "#57575e"

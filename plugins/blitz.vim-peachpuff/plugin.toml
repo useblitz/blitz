@@ -1,0 +1,44 @@
+id = "blitz.vim-peachpuff"
+name = "Vim Peachpuff"
+version = "0.1.0"
+description = "A unified Vim Peachpuff theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffdab9"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#594c41"
+border = "#d1b398"
+hover = "#f0cdae"
+active = "#e0c0a3"
+accent = "#6a5acd"
+danger = "#a52a2a"
+warning = "#cd00cd"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#ffdab9"
+white = "#737373"
+
+[contributes.theme.syntax]
+keyword = "#a52a2a"
+string = "#c00058"
+function = "#cd00cd"
+variable = "#008b8b"
+constant = "#2e8b57"
+type_name = "#6a5acd"
+comment = "#406090"
+
+[contributes.theme.bright]
+red = "#a52a2a"
+green = "#c00058"
+yellow = "#cd00cd"
+blue = "#008b8b"
+magenta = "#2e8b57"
+cyan = "#6a5acd"
+white = "#000000"

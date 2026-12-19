@@ -1,0 +1,44 @@
+id = "blitz.claude-code-light"
+name = "Claude Code Light"
+version = "0.1.0"
+description = "A unified Claude Code Light theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#ffffff"
+foreground = "#000000"
+active_text = "#000000"
+muted = "#666666"
+border = "#afafaf"
+hover = "#f0f0f0"
+active = "#e0e0e0"
+accent = "#d77757"
+danger = "#ab2b3f"
+warning = "#966c1e"
+
+[contributes.theme.terminal]
+foreground = "#000000"
+cursor = "#000000"
+black = "#000000"
+white = "#737373"
+
+[contributes.theme.syntax]
+keyword = "#ab2b3f"
+string = "#2c7a39"
+function = "#966c1e"
+variable = "#5465ed"
+constant = "#8700ff"
+type_name = "#008383"
+comment = "#666666"
+
+[contributes.theme.bright]
+red = "#852231"
+green = "#225f2c"
+yellow = "#755417"
+blue = "#4452c1"
+magenta = "#6900c7"
+cyan = "#006666"
+white = "#57575e"

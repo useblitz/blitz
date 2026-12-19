@@ -1,0 +1,44 @@
+id = "blitz.mistral-vibe-dark"
+name = "Mistral Vibe Dark"
+version = "0.1.0"
+description = "A unified Mistral Vibe Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#1d1d2a"
+foreground = "#f5f4ef"
+active_text = "#f5f4ef"
+muted = "#9e9ea0"
+border = "#44444d"
+hover = "#2a2a36"
+active = "#373742"
+accent = "#ff8204"
+danger = "#ff6e35"
+warning = "#fec63a"
+
+[contributes.theme.terminal]
+foreground = "#f5f4ef"
+cursor = "#f5f4ef"
+black = "#101017"
+white = "#d2d2cf"
+
+[contributes.theme.syntax]
+keyword = "#ff6e35"
+string = "#83d1ac"
+function = "#fed97c"
+variable = "#8eccfc"
+constant = "#ff9f79"
+type_name = "#55b3fb"
+comment = "#a4a4a9"
+
+[contributes.theme.bright]
+red = "#ff9f79"
+green = "#9edbbe"
+yellow = "#fee199"
+blue = "#a7d7fd"
+magenta = "#ffb496"
+cyan = "#7ac4fc"
+white = "#ffffff"

@@ -11,7 +11,7 @@ use super::{
 use crate::{
     Blitz,
     i18n::Text,
-    settings::{Field, GROUPS, Target},
+    settings::{Field, GROUPS, STEPS, Target},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
@@ -20,7 +20,9 @@ use gpui::{
 
 pub(super) const INPUT_HEIGHT: f32 = 28.;
 const FORM_WIDTH: f32 = 720.;
-const CATEGORY_WIDTHS: [f32; GROUPS.len()] = [74., 84., 42., 68., 32., 64.];
+/// Room on either side of a category's label, so every button in the strip has the same
+/// padding whatever the language.
+const CATEGORY_PAD: f32 = 10.;
 const GAP: f32 = 4.;
 
 // The margins stay inside the scrollable surface so the wheel works across the window.
@@ -30,9 +32,35 @@ fn form_inset(width: f32) -> f32 {
         .max(if width < 500. { 10. } else { 24. })
 }
 
-fn category_span(index: usize) -> (f32, f32) {
-    let start = CATEGORY_WIDTHS[..index].iter().sum::<f32>() + GAP * index as f32;
-    (start, start + CATEGORY_WIDTHS[index])
+/// Each category button's width: its translated label, measured, plus the padding.
+fn category_widths(app: &Blitz, window: &Window) -> Vec<f32> {
+    let p = app.palette();
+    GROUPS
+        .iter()
+        .map(|label| {
+            let label = app.tr(*label);
+            let line = window.text_system().shape_line(
+                label.clone(),
+                px(p.font_size),
+                &[gpui::TextRun {
+                    len: label.len(),
+                    font: gpui::font(theme::UI_FONT),
+                    color: p.fg(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+            f32::from(line.width).ceil() + 2. * CATEGORY_PAD
+        })
+        .collect()
+}
+
+/// The left and right edge of one category button, gaps included.
+fn category_span(widths: &[f32], index: usize) -> (f32, f32) {
+    let start = widths[..index].iter().sum::<f32>() + GAP * index as f32;
+    (start, start + widths[index])
 }
 
 fn button(app: &Blitz, target: Target, cx: &mut Context<Blitz>) -> Stateful<Div> {
@@ -65,13 +93,13 @@ fn button(app: &Blitz, target: Target, cx: &mut Context<Blitz>) -> Stateful<Div>
                 .hover(move |d| d.bg(p.hover()))
             },
         )
-        .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |app, _: &ClickEvent, w, cx| {
             cx.stop_propagation();
             if app.settings.focus == target && app.editor().is_some() {
                 return;
             }
 
-            app.activate_setting(target, cx);
+            app.activate_setting(target, w, cx);
         }))
 }
 
@@ -166,11 +194,13 @@ fn categories(
     cx: &mut Context<Blitz>,
 ) -> AnyElement {
     let p = app.palette();
+    let widths = category_widths(app, window);
     let page = &app.settings;
     let group = page.group;
     let searching = !page.query.text.trim().is_empty();
     let indicator = &mut app.ui.category_indicator;
-    let overflow = width < 322.;
+    // The whole strip, with a little room to spare.
+    let overflow = width < category_span(&widths, GROUPS.len() - 1).1 + 6.;
     if searching || overflow {
         *indicator = None;
     }
@@ -212,7 +242,7 @@ fn categories(
         .gap(px(GAP))
         .h(px(app.config.settings.ui.tab_height));
     if !searching {
-        let (lo, hi) = category_span(group);
+        let (lo, hi) = category_span(&widths, group);
         let edges = indicator.get_or_insert_with(|| (Tween::at(lo), Tween::at(hi)));
         let now = Instant::now();
         theme::glide(edges, lo, hi, now, app.ui.reduced.unwrap_or(false));
@@ -235,7 +265,7 @@ fn categories(
         let target = Target::Group(i);
         strip = strip.child(
             button(app, target, cx)
-                .w(px(CATEGORY_WIDTHS[i]))
+                .w(px(widths[i]))
                 .border_1()
                 .border_color(if selected {
                     p.active_border()
@@ -520,34 +550,13 @@ fn row(
             )
             .child(switch::switch(p, progress, SwitchSize::Regular))
             .on_click(
-                cx.listener(move |app, _: &ClickEvent, _, cx| app.activate_setting(target, cx)),
+                cx.listener(move |app, _: &ClickEvent, w, cx| app.activate_setting(target, w, cx)),
             )
             .into_any_element()
     } else {
         row.child(control(app, field, &value, cx))
             .into_any_element()
     }
-}
-
-fn sample(app: &Blitz) -> Div {
-    let p = app.palette();
-    let settings = &app.config.settings;
-    let t = &settings.terminal;
-    div()
-        .mt(px(12.))
-        .mx(px(8.))
-        .p(px(14.))
-        .border_1()
-        .border_color(p.border())
-        .rounded(px(p.radius))
-        .font_family(app.fonts.terminal(settings)[0].clone())
-        .text_size(px(t.font_size))
-        .font_weight(gpui::FontWeight(t.font_weight))
-        .line_height(px((t.font_size * t.line_height).round()))
-        .text_color(p.term_fg())
-        .overflow_hidden()
-        .child(div().child("Aa Bb Cc   0O  1Il  [] {}"))
-        .child(div().child("0123456789   =>   !=   ~"))
 }
 
 fn permission_copy(permission: blitz_plugins::Permission) -> (Text, Text) {
@@ -561,6 +570,7 @@ fn permission_copy(permission: blitz_plugins::Permission) -> (Text, Text) {
         Permission::TerminalWrite => (Text::PermTerminalWrite, Text::PermTerminalWriteAbout),
         Permission::Network => (Text::PermNetwork, Text::PermNetworkAbout),
         Permission::Filesystem => (Text::PermFilesystem, Text::PermFilesystemAbout),
+        Permission::LocalIpc => (Text::PermLocalIpc, Text::PermLocalIpcAbout),
     }
 }
 
@@ -799,13 +809,249 @@ fn plugin_install(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
         .child(div().text_color(color).child(note))
 }
 
+/// The Updates page below the updates toggle: one settings row naming the running version,
+/// with the last check's outcome as its muted line and a bordered button at its end, then
+/// the shipped changelog. The button reads Check now, stays disabled while a check or
+/// download runs, and becomes the accent Restart to update once one is ready.
+fn updates_page(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
+    let p = app.palette();
+    let updater = cx.global::<crate::update::Updater>().clone();
+    let phase = updater.phase();
+    let can = updater.self_updates();
+    let (status, warning): (String, bool) = match &phase {
+        crate::update::Phase::Idle if can => (app.tr(Text::UpdateNotChecked).to_string(), false),
+        crate::update::Phase::Idle => (app.tr(Text::UpdateUnavailable).to_string(), false),
+        crate::update::Phase::Checking => (app.tr(Text::UpdateChecking).to_string(), false),
+        crate::update::Phase::UpToDate => (app.tr(Text::UpdateUpToDate).to_string(), false),
+        crate::update::Phase::Failed(error) => (
+            app.format(Text::UpdateCheckFailed, &[("error", error)]),
+            true,
+        ),
+        crate::update::Phase::Downloading {
+            version,
+            done,
+            total,
+        } => {
+            let mut text = app.format(Text::Downloading, &[("names", version)]);
+            if *total > 0 {
+                text.push_str(&format!(" ({}%)", done * 100 / total));
+            }
+            (text, false)
+        }
+        crate::update::Phase::Ready {
+            version,
+            keeps_shells,
+        } => (
+            app.format(
+                if *keeps_shells {
+                    Text::UpdateReadyAbout
+                } else {
+                    Text::UpdateEndsShells
+                },
+                &[("version", version)],
+            ),
+            false,
+        ),
+    };
+    let ready = matches!(phase, crate::update::Phase::Ready { .. });
+    let busy = matches!(
+        phase,
+        crate::update::Phase::Checking | crate::update::Phase::Downloading { .. }
+    );
+    let keyboard = app.settings.keyboard_navigation && app.settings.focus == Target::Update;
+    // A settings control: bordered and at input height, like the fields of other rows.
+    let action = (can || ready).then(|| {
+        let action = div()
+            .id("update-check")
+            .flex_none()
+            .h(px(INPUT_HEIGHT))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(p.radius))
+            .border_1();
+        if busy {
+            action
+                .border_color(p.border())
+                .text_color(p.muted())
+                .when(keyboard, |d| d.bg(p.hover()))
+                .child(app.tr(Text::CheckNow))
+        } else {
+            let primary = ready;
+            action
+                .border_color(if primary { p.accent() } else { p.border() })
+                .text_color(if primary { p.accent() } else { p.fg() })
+                .cursor_pointer()
+                .hover(move |d| d.bg(p.hover()))
+                .when(keyboard, |d| d.bg(p.hover()))
+                .on_click(cx.listener(|app, _: &ClickEvent, w, cx| {
+                    cx.stop_propagation();
+                    app.activate_setting(Target::Update, w, cx);
+                }))
+                .when(primary, |d| {
+                    d.child(icon(icons::UPDATE, icons::SIZE, p.accent()))
+                })
+                .child(app.tr(if primary {
+                    Text::UpdateReady
+                } else {
+                    Text::CheckNow
+                }))
+        }
+    });
+    let version = app.format(Text::CurrentVersion, &[("version", crate::update::CURRENT)]);
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        // The same row as the settings above it: title, muted line, control at the end.
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .w_full()
+                .items_center()
+                .gap(px(12.))
+                .px(px(8.))
+                .pt(px(1.))
+                .pb(px(5.))
+                .mb(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().min_h(px(24.)).flex().items_center().child(version))
+                        .child(
+                            div()
+                                .text_color(if warning { p.warning() } else { p.muted() })
+                                .child(status),
+                        ),
+                )
+                .when_some(action, |d, action| d.child(action)),
+        )
+        .child(changelog(app))
+}
+
+/// The shipped changelog under a group heading like those of search results: per version a
+/// row with the date muted at its end, then each section's entries as flat lines.
+/// Element and Affect UI have no changelog page; the rows follow Element's flat settings
+/// list, as the Plugins page does.
+fn changelog(app: &Blitz) -> Div {
+    let p = app.palette();
+    let mut page = div().flex().flex_col().flex_none().child(
+        div()
+            .flex_none()
+            .px(px(8.))
+            .pt(px(22.))
+            .text_color(p.accent())
+            .child(app.tr(Text::Changelog)),
+    );
+    for (index, release) in crate::update::changelog().iter().enumerate() {
+        let (version, date) = match release.heading.split_once(" - ") {
+            Some((version, date)) => (version.trim().to_owned(), Some(date.trim().to_owned())),
+            None => (release.heading.clone(), None),
+        };
+        // Entries wrap onto taller lines than the settings rows, so long notes stay readable.
+        let mut notes = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(6.))
+            .px(px(8.))
+            .pt(px(if index == 0 { 12. } else { 28. }))
+            .line_height(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(version)
+                    .when_some(date, |d, date| {
+                        d.child(div().flex_none().text_color(p.muted()).child(date))
+                    }),
+            );
+        for (section, entries) in &release.sections {
+            notes = notes.child(
+                div()
+                    .pt(px(8.))
+                    .text_color(p.muted())
+                    .child(section.clone()),
+            );
+            for entry in entries {
+                notes = notes.child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().flex_none().text_color(p.muted()).child("•"))
+                        .child(div().flex_1().min_w_0().child(entry.clone())),
+                );
+            }
+        }
+        page = page.child(notes);
+    }
+    page
+}
+
+fn setup_header(app: &Blitz, index: usize, short: bool) -> Div {
+    let p = app.palette();
+    div()
+        .flex_none()
+        .py(px(if short { 6. } else { 18. }))
+        .text_size(px(20.))
+        .line_height(px(26.))
+        .text_color(p.fg())
+        .child(app.tr(STEPS[index].0))
+}
+
+fn setup_actions(app: &Blitz, index: usize, cx: &mut Context<Blitz>) -> Div {
+    let p = app.palette();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .py(px(12.))
+        .when(index > 0, |d| {
+            d.child(button(app, Target::Back, cx).child(app.tr(Text::SetupBack)))
+        })
+        .child(div().flex_1())
+        .when(!app.gated(), |d| {
+            d.child(button(app, Target::Skip, cx).child(app.tr(Text::SetupSkip)))
+        })
+        .child(
+            button(app, Target::Next, cx)
+                .border_1()
+                .border_color(p.accent())
+                .text_color(p.accent())
+                .child(app.tr(if index + 1 == STEPS.len() {
+                    Text::SetupDone
+                } else {
+                    Text::SetupNext
+                })),
+        )
+}
+
 pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> AnyElement {
     let p = app.palette();
     let width = f32::from(window.viewport_size().width) - tabs::column_width(app, window);
     let inset = form_inset(width);
     let available = width - 2. * inset;
     let stack = available < 440.;
-    let header = navigation(app, available, window, cx).px(px(inset));
+    if app.settings.preparing {
+        return super::download::preparation(app, window, cx);
+    }
+    let setup = app.settings.setup;
+    let header = match setup {
+        Some(i) => setup_header(app, i, window.viewport_size().height < px(400.)),
+        None => navigation(app, available, window, cx),
+    }
+    .px(px(inset));
     let searching = !app.settings.query.text.trim().is_empty();
     let scroll = app.settings.scroll.clone();
     let group = app.settings.group;
@@ -821,7 +1067,11 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         .iter()
         .map(|problem| (problem.key.clone(), app.notice(problem)))
         .collect();
-    let page_error = app.settings.error.clone();
+    let page_error = app
+        .settings
+        .error
+        .clone()
+        .or_else(|| app.settings.preparation_error.clone());
     let config_error = app.config_error();
     let message = page_error.as_ref().or(config_error.as_ref());
     let mut list = div()
@@ -841,7 +1091,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                 .text_color(p.warning())
                 .when_some(message, |d, msg| d.pb(px(8.)).child(msg.clone())),
         );
-    if !searching && group == crate::settings::PLUGINS_GROUP {
+    if setup.is_none() && !searching && group == crate::settings::PLUGINS_GROUP {
         list = list.child(plugin_install(app, cx));
         let plugins: Vec<_> = app
             .managed_plugins()
@@ -883,6 +1133,67 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
             });
             last = Some(group);
         }
+        if setup.is_none() && !searching && group == crate::settings::UPDATES_GROUP {
+            list = list.child(updates_page(app, cx));
+        }
+        if app.settings.shell_step() {
+            list = list.child(div().flex_none().p(px(8.)).child(app.tr(Text::SourceShell)));
+            let options = std::iter::once((
+                None,
+                app.tr(Text::SystemDefault).to_string(),
+                app.tr(Text::SystemDefaultAbout).to_string(),
+            ))
+            .chain(
+                app.shells
+                    .shells
+                    .iter()
+                    .enumerate()
+                    .map(|(i, shell)| (Some(i), shell.name.clone(), shell.description.clone())),
+            );
+            for (choice, name, about) in options {
+                let selected = choice == app.shell;
+                // Element's radio card: the name, then one muted line on what sets it apart.
+                list = list.child(
+                    button(app, Target::Shell(choice), cx)
+                        .h_auto()
+                        .min_h(px(40.))
+                        .py(px(8.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .items_start()
+                        .mb(px(6.))
+                        .border_1()
+                        .border_color(if selected { p.accent() } else { p.border() })
+                        .child(div().flex_none().mt(px(1.)).child(
+                            choice.and_then(|i| app.logos[i].clone()).map_or_else(
+                                || icon(icons::TERMINAL, icons::SIZE, p.muted()).into_any_element(),
+                                |image| gpui::img(image).size(px(16.)).into_any_element(),
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_color(p.fg()).child(name))
+                                .when(!about.is_empty(), |d| {
+                                    d.child(div().text_color(p.muted()).child(about))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .mt(px(1.))
+                                .size(px(icons::SIZE))
+                                .when(selected, |d| {
+                                    d.child(icon(icons::CHECK, icons::SIZE, p.accent()))
+                                }),
+                        ),
+                );
+            }
+        }
         if last.is_none() {
             list = list.child(
                 div()
@@ -890,8 +1201,6 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                     .text_color(p.muted())
                     .child(app.tr(Text::NoMatchingSettings)),
             );
-        } else if !searching && group == 1 {
-            list = list.child(sample(app));
         }
     }
     div()
@@ -911,6 +1220,9 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         .flex_col()
         .child(header)
         .child(list.min_w_0())
+        .when_some(setup, |d, i| {
+            d.child(setup_actions(app, i, cx).mx(px(inset)))
+        })
         .into_any_element()
 }
 
@@ -929,11 +1241,9 @@ mod tests {
 
     #[test]
     fn category_highlight_matches_the_button_and_gap() {
-        assert_eq!(category_span(0), (0., 74.));
-        assert_eq!(category_span(1), (78., 162.));
-        assert_eq!(category_span(2), (166., 208.));
-        assert_eq!(category_span(3), (212., 280.));
-        assert_eq!(category_span(4), (284., 316.));
-        assert_eq!(category_span(5), (320., 384.));
+        let widths = [60., 80., 40.];
+        assert_eq!(category_span(&widths, 0), (0., 60.));
+        assert_eq!(category_span(&widths, 1), (64., 144.));
+        assert_eq!(category_span(&widths, 2), (148., 188.));
     }
 }

@@ -74,6 +74,12 @@ pub fn group_arrow(vertical: bool, collapsed: bool) -> &'static [u8] {
 /// The size Radix Icons are drawn at.
 pub const SIZE: f32 = 15.;
 
+/// The size a glyph is drawn at among others in a menu column. The update arrows reach the
+/// edges of their box, so they shrink to show about as much ink as the glyphs beside them.
+pub fn menu_size(data: &[u8]) -> f32 {
+    if data == UPDATE { 13. } else { SIZE }
+}
+
 /// An icon tinted with `color`. GPUI svgs do not inherit text color.
 pub fn icon(data: &'static [u8], size: f32, color: Hsla) -> Svg {
     svg()

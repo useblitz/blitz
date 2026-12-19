@@ -22,17 +22,17 @@ warning = "#805500"
 [contributes.theme.terminal]
 foreground = "#202020"
 cursor = "#000000"
-black = "#101010"
-white = "#585858"
+black = "#000000"
+white = "#555555"
 
 [contributes.theme.syntax]
-keyword = "#a31515"
-string = "#008000"
+keyword = "#0000ff"
+string = "#a31515"
 function = "#795e26"
-variable = "#0000ff"
-constant = "#af00db"
+variable = "#001080"
+constant = "#0070c1"
 type_name = "#267369"
-comment = "#597154"
+comment = "#008000"
 
 [contributes.theme.bright]
 red = "#cd3131"

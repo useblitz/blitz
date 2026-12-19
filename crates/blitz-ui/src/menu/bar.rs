@@ -3,8 +3,9 @@
 use super::{Blitz, Command, Context, Glyph, Item, Menu, Text, Window, settings_item};
 use crate::{SETTINGS, TabId, TextEdit, ui::icons};
 use blitz_core::panes::Side;
-use gpui::{AppContext, Task};
-use std::io;
+use blitz_plugins::{IconFormat, Permission};
+use gpui::{AppContext, Image, Task};
+use std::{borrow::Cow, io, sync::Arc, time::Duration};
 
 /// Which view the Command Bar is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +13,9 @@ pub enum BarMode {
     Commands,
     CommandHistory,
     DirectoryHistory,
+    /// A plugin's search. Reached from its Commands entry, not from the
+    /// Tab cycle, which stays on the built-in modes.
+    PluginSearch,
 }
 
 impl BarMode {
@@ -19,7 +23,7 @@ impl BarMode {
         match self {
             Self::Commands => Self::CommandHistory,
             Self::CommandHistory => Self::DirectoryHistory,
-            Self::DirectoryHistory => Self::Commands,
+            Self::DirectoryHistory | Self::PluginSearch => Self::Commands,
         }
     }
 
@@ -28,6 +32,7 @@ impl BarMode {
             Self::Commands => Self::DirectoryHistory,
             Self::CommandHistory => Self::Commands,
             Self::DirectoryHistory => Self::CommandHistory,
+            Self::PluginSearch => Self::Commands,
         }
     }
 }
@@ -41,6 +46,15 @@ pub(crate) enum Bar {
     },
     DirectoryHistory {
         empty: Text,
+    },
+    Search {
+        provider: usize,
+        id: TabId,
+        empty: Text,
+        // Closing the bar drops the task, and a newer keystroke bumps the
+        // generation, so late results can't populate a stale picker.
+        generation: u64,
+        _load: Option<Task<()>>,
     },
 }
 
@@ -117,28 +131,48 @@ impl Menu {
             Bar::Commands => Some(BarMode::Commands),
             Bar::CommandHistory { .. } => Some(BarMode::CommandHistory),
             Bar::DirectoryHistory { .. } => Some(BarMode::DirectoryHistory),
+            Bar::Search { .. } => Some(BarMode::PluginSearch),
+        }
+    }
+
+    /// The catalog index of the plugin search being shown, if any.
+    pub fn bar_search_provider(&self) -> Option<usize> {
+        match &self.bar {
+            Some(Bar::Search { provider, .. }) => Some(*provider),
+            _ => None,
         }
     }
 
     pub fn history(&self) -> bool {
         matches!(
             self.bar,
-            Some(Bar::CommandHistory { .. } | Bar::DirectoryHistory { .. })
+            Some(Bar::CommandHistory { .. } | Bar::DirectoryHistory { .. } | Bar::Search { .. })
         )
     }
 
     pub fn empty_label(&self) -> Text {
         match &self.bar {
-            Some(Bar::CommandHistory { empty, .. } | Bar::DirectoryHistory { empty })
-                if self.options.is_empty() =>
-            {
-                *empty
-            }
+            Some(
+                Bar::CommandHistory { empty, .. }
+                | Bar::DirectoryHistory { empty }
+                | Bar::Search { empty, .. },
+            ) if self.options.is_empty() => *empty,
             _ => Text::NoMatches,
         }
     }
 
     pub(super) fn filter_bar(&mut self, query: &str) {
+        // A plugin search already filtered and ranked the query it was sent,
+        // so its results are shown as delivered; re-ranking by path would
+        // only lose hits that do not contain the typed words as a subsequence.
+        if matches!(self.bar, Some(Bar::Search { .. })) {
+            if query.is_empty() {
+                self.options.clear();
+            }
+            self.items = self.options.iter().take(40).cloned().collect();
+            self.selected = (!self.items.is_empty()).then_some(0);
+            return;
+        }
         let history = self.history();
         let mut matches: Vec<_> = self
             .options
@@ -201,6 +235,49 @@ impl Menu {
         self.filter();
     }
 
+    fn set_bar_results(
+        &mut self,
+        generation: u64,
+        result: Result<Vec<blitz_plugins::wasm::BarHit>, blitz_plugins::wasm::WasmError>,
+    ) {
+        let (id, empty) = match &mut self.bar {
+            Some(Bar::Search {
+                id,
+                empty,
+                generation: current,
+                ..
+            }) if *current == generation => (*id, empty),
+            _ => return,
+        };
+        match result {
+            Ok(hits) => {
+                *empty = if hits.is_empty() {
+                    Text::NoMatches
+                } else {
+                    Text::SearchHint
+                };
+                self.options = hits
+                    .iter()
+                    .enumerate()
+                    .map(|(index, hit)| {
+                        let mut row = Item::new(
+                            Command::RecallPath(id, index, hit.folder),
+                            hit.path.clone(),
+                            "",
+                        );
+                        row.keep_open = true;
+                        row
+                    })
+                    .collect();
+            }
+            Err(_) => {
+                *empty = Text::SearchUnavailable;
+                self.options.clear();
+            }
+        }
+        self.filter();
+    }
+
     fn set_directory_history(&mut self, id: TabId, dirs: Vec<String>) {
         self.options = dirs
             .into_iter()
@@ -238,6 +315,23 @@ impl Blitz {
                     if mac { "Cmd+F" } else { "Ctrl+F" },
                 ),
             );
+            // Plugin searches join the palette here, next
+            // to the other searches. They insert into a shell prompt, so they
+            // are only offered while a terminal tab is active.
+            if self.active().is_some_and(|tab| tab.session.is_some()) {
+                for (at, (index, search)) in (3..).zip(self.shells.bar_searches.iter().enumerate())
+                {
+                    let mut item = Item::new(Command::BarSearch(index), search.name.clone(), "");
+                    item.icon = search.icon.as_ref().map(|icon| match icon.format {
+                        IconFormat::Svg => Glyph::MaskOwned(Cow::Owned(icon.bytes.to_vec())),
+                        IconFormat::Png => Glyph::Logo(Arc::new(Image::from_bytes(
+                            gpui::ImageFormat::Png,
+                            icon.bytes.to_vec(),
+                        ))),
+                    });
+                    items.insert(at, item);
+                }
+            }
             let pane = self.terminal_menu(Default::default(), cx);
             items.extend(pane.items.into_iter().filter(|row| {
                 row.enabled
@@ -313,11 +407,21 @@ impl Blitz {
         self.config.settings.terminal.history && self.strip.active() != Some(SETTINGS)
     }
 
-    pub fn open_bar(&mut self, mode: BarMode, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_bar(
+        &mut self,
+        mode: BarMode,
+        provider: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.strip.active() else {
             return;
         };
-        let mode = if self.can_cycle_bar() {
+        // A plugin search does not depend on history, so it stays reachable
+        // with history turned off, but only for a provider that still exists.
+        let provider = provider.filter(|index| self.shells.bar_searches.get(*index).is_some());
+        let mode = if self.can_cycle_bar() || (mode == BarMode::PluginSearch && provider.is_some())
+        {
             mode
         } else {
             BarMode::Commands
@@ -332,6 +436,7 @@ impl Blitz {
             .filter(|menu| menu.bar.is_some())
             .and_then(|menu| menu.query)
             .or_else(|| Some(TextEdit::new(String::new())));
+        let mut search_on_open = false;
         match mode {
             BarMode::CommandHistory => {
                 let launch = self
@@ -374,6 +479,21 @@ impl Blitz {
                     });
                 }
             }
+            BarMode::PluginSearch => {
+                let eligible = self.active().is_some_and(|tab| tab.session.is_some());
+                search_on_open = eligible;
+                menu.bar = Some(Bar::Search {
+                    provider: provider.unwrap_or(0),
+                    id,
+                    empty: if eligible {
+                        Text::SearchHint
+                    } else {
+                        Text::SearchUnavailable
+                    },
+                    generation: 0,
+                    _load: None,
+                });
+            }
             BarMode::Commands => {
                 menu.options = self.commands(id, cx);
                 menu.bar = Some(Bar::Commands);
@@ -381,8 +501,113 @@ impl Blitz {
             }
         }
         self.menu = Some(menu);
+        if search_on_open {
+            self.search_bar(cx);
+        }
         w.notify_text_input_changed(&self.focus);
         cx.notify();
+    }
+
+    /// Reruns the plugin search after the bar query changed, if the bar is
+    /// showing one. Debounced by the task in the bar state: a newer keystroke
+    /// replaces it and bumps the generation stale replies check against.
+    pub fn bar_query_changed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.bar_mode() == Some(BarMode::PluginSearch))
+        {
+            self.search_bar(cx);
+        }
+    }
+
+    fn search_bar(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let Some(Bar::Search {
+            provider,
+            generation,
+            ..
+        }) = &mut menu.bar
+        else {
+            return;
+        };
+        let provider = *provider;
+        *generation += 1;
+        let generation = *generation;
+        let query = menu
+            .query
+            .as_ref()
+            .map(|edit| edit.text.clone())
+            .unwrap_or_default();
+        if query.trim().is_empty() {
+            // filter_bar clears the stale rows for an empty query.
+            menu.filter();
+            return;
+        }
+        let Some(search) = self.shells.bar_searches.get(provider) else {
+            if let Some(Bar::Search { empty, .. }) = &mut menu.bar {
+                *empty = Text::SearchUnavailable;
+            }
+            menu.filter();
+            return;
+        };
+        let program = match self.search_programs.get(&search.id) {
+            Some(program) => program.clone(),
+            None => {
+                let granted: Vec<Permission> = search
+                    .permissions
+                    .iter()
+                    .copied()
+                    .filter(|permission| {
+                        self.config.prefs.permission_granted(
+                            &search.plugin_id,
+                            permission.key(),
+                            search.bundled,
+                        )
+                    })
+                    .collect();
+                let data_dir =
+                    blitz_plugins::wasm::plugin_data_dir(&search.plugin_id).unwrap_or_default();
+                match blitz_plugins::wasm::BarSearchProgram::compile(
+                    &search.wasm,
+                    &granted,
+                    &search.plugin_id,
+                    &data_dir,
+                ) {
+                    Ok(program) => {
+                        self.search_programs
+                            .insert(search.id.clone(), program.clone());
+                        program
+                    }
+                    Err(_) => {
+                        if let Some(Bar::Search { empty, .. }) = &mut menu.bar {
+                            *empty = Text::SearchUnavailable;
+                        }
+                        menu.filter();
+                        return;
+                    }
+                }
+            }
+        };
+        let task = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let result = cx
+                .background_spawn(async move { program.search(&query) })
+                .await;
+            let _ = view.update(cx, |app, cx| {
+                if let Some(menu) = &mut app.menu {
+                    menu.set_bar_results(generation, result);
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(Bar::Search { _load, .. }) = &mut menu.bar {
+            *_load = Some(task);
+        }
     }
 }
 
@@ -474,25 +699,79 @@ mod tests {
         assert_eq!(BarMode::Commands.prev(), BarMode::DirectoryHistory);
         assert_eq!(BarMode::DirectoryHistory.prev(), BarMode::CommandHistory);
         assert_eq!(BarMode::CommandHistory.prev(), BarMode::Commands);
+        // A plugin search is entered from Commands and Tab leaves it there.
+        assert_eq!(BarMode::PluginSearch.next(), BarMode::Commands);
+        assert_eq!(BarMode::PluginSearch.prev(), BarMode::Commands);
     }
 
     #[test]
-    fn directory_history_filters_newest_first_and_keeps_original_indices() {
+    fn plugin_search_results_keep_the_plugins_order_and_folder_flags() {
         let mut menu = Menu::at(Default::default(), Vec::new());
-        menu.bar = Some(Bar::DirectoryHistory {
-            empty: Text::EmptyDirectoryHistory,
+        menu.bar = Some(Bar::Search {
+            provider: 0,
+            id: TabId(4),
+            empty: Text::SearchHint,
+            generation: 1,
+            _load: None,
         });
         menu.query = Some(TextEdit::new("rust".into()));
-        menu.set_directory_history(
-            TabId(5),
-            vec![
-                r"D:\code\python".into(),
-                r"D:\code\rust\blitzterm".into(),
-                r"D:\rust".into(),
-            ],
+        // Paths that could never match "rust" as a subsequence stay: the
+        // plugin ranked them, the local filter must not second-guess it.
+        menu.set_bar_results(
+            1,
+            Ok(vec![
+                blitz_plugins::wasm::BarHit {
+                    path: r"C:\zzz\a.txt".into(),
+                    folder: false,
+                },
+                blitz_plugins::wasm::BarHit {
+                    path: r"D:\code".into(),
+                    folder: true,
+                },
+            ]),
         );
-        assert_eq!(menu.command(0), Some(Command::RecallDirectory(TabId(5), 1)));
-        assert_eq!(menu.command(1), Some(Command::RecallDirectory(TabId(5), 2)));
         assert_eq!(menu.items.len(), 2);
+        assert_eq!(
+            menu.command(0),
+            Some(Command::RecallPath(TabId(4), 0, false))
+        );
+        assert_eq!(
+            menu.command(1),
+            Some(Command::RecallPath(TabId(4), 1, true))
+        );
+        assert_eq!(menu.bar_search_provider(), Some(0));
+        // A reply for a superseded keystroke changes nothing.
+        menu.set_bar_results(
+            0,
+            Ok(vec![blitz_plugins::wasm::BarHit {
+                path: r"C:\stale.txt".into(),
+                folder: false,
+            }]),
+        );
+        assert_eq!(menu.items.len(), 2);
+        // Clearing the query drops the rows and shows the hint again.
+        menu.query = Some(TextEdit::new(String::new()));
+        menu.filter();
+        assert!(menu.items.is_empty());
+        assert_eq!(menu.empty_label(), Text::SearchHint);
+    }
+
+    #[test]
+    fn plugin_search_failures_are_reported_as_unavailable() {
+        let mut menu = Menu::at(Default::default(), Vec::new());
+        menu.bar = Some(Bar::Search {
+            provider: 0,
+            id: TabId(4),
+            empty: Text::SearchHint,
+            generation: 2,
+            _load: None,
+        });
+        menu.query = Some(TextEdit::new("x".into()));
+        menu.set_bar_results(
+            2,
+            Err(blitz_plugins::wasm::WasmError::Load("no module".into())),
+        );
+        assert_eq!(menu.empty_label(), Text::SearchUnavailable);
+        assert!(menu.items.is_empty());
     }
 }

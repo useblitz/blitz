@@ -12,7 +12,7 @@ use blitz_core::{Frame, SessionId};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use blitz_ipc::{
     Endpoint, Gate, Listener, SessionInfo, Stream,
-    protocol::{self, Reply, Request, Update, VERSION},
+    protocol::{self, Reply, Request, VERSION},
 };
 use std::{
     collections::HashMap,
@@ -23,6 +23,7 @@ use std::{
 use tokio::{
     sync::{mpsc, watch},
     task::AbortHandle,
+    time::Instant as TokioInstant,
 };
 
 /// How the server runs.
@@ -63,13 +64,52 @@ pub fn run(options: Options) -> io::Result<()> {
 }
 
 struct Entry {
-    session: blitz_terminal::Session,
+    session: Arc<blitz_terminal::Session>,
     launch: blitz_core::Launch,
     frames: watch::Receiver<Arc<Frame>>,
     viewers: usize,
     ended: bool,
     order: u64,
 }
+
+/// What the connection writer sends, in order. Updates carry the frames and are diffed while
+/// serialized, so no owned copy of the changed rows is built.
+enum Outgoing {
+    Reply(Box<Reply>),
+    Update {
+        id: SessionId,
+        previous: Option<Arc<Frame>>,
+        next: Arc<Frame>,
+    },
+}
+
+impl Outgoing {
+    fn reply(reply: Reply) -> Self {
+        Self::Reply(Box::new(reply))
+    }
+}
+
+/// A request whose answer may wait on a terminal worker, handled off the connection reader.
+/// One task consumes these in order, so replies keep request order while input stays free.
+type SlowSender = mpsc::Sender<Slow>;
+
+enum Slow {
+    Reply(Reply),
+    Export {
+        id: SessionId,
+        session: Arc<blitz_terminal::Session>,
+        pending: async_channel::Receiver<blitz_terminal::Export>,
+        deadline: TokioInstant,
+    },
+    Text {
+        id: SessionId,
+        session: Arc<blitz_terminal::Session>,
+        pending: async_channel::Receiver<String>,
+        deadline: TokioInstant,
+    },
+}
+
+const SLOW_BACKLOG: usize = 64;
 
 #[derive(Default)]
 struct State {
@@ -173,41 +213,113 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
         state.clients += 1;
         state.served = true;
     }
-    let (out, mut outgoing) = mpsc::channel::<Reply>(64);
+    let (out, mut outgoing) = mpsc::channel::<Outgoing>(64);
     let writing = tokio::spawn(async move {
-        while let Some(reply) = outgoing.recv().await {
-            if protocol::write(&mut writer, &reply).await.is_err() {
+        let mut buf = Vec::new();
+        while let Some(message) = outgoing.recv().await {
+            let (result, sent) = match message {
+                Outgoing::Reply(reply) => {
+                    let stage = match &*reply {
+                        Reply::Update { id, .. } => Some(*id),
+                        _ => None,
+                    };
+                    let result = protocol::write_with(&mut writer, &*reply, &mut buf).await;
+                    (result, stage)
+                }
+                Outgoing::Update { id, previous, next } => {
+                    let result = protocol::write_update(
+                        &mut writer,
+                        id,
+                        previous.as_deref(),
+                        &next,
+                        &mut buf,
+                    )
+                    .await;
+                    (result, Some(id))
+                }
+            };
+            if result.is_err() {
                 diag::event(Log::IpcWriteFailed);
                 break;
             }
-            if let Reply::Update { id, .. } = reply {
+            if let Some(id) = sent {
                 diag::stage(id, Stage::FrameSent);
             }
         }
     });
+    let (slow, slow_rx) = mpsc::channel::<Slow>(SLOW_BACKLOG);
+    let slow_task = tokio::spawn(serve_slow(slow_rx, out.clone()));
     let mut views = HashMap::new();
-    while let Ok(request) = protocol::read::<_, Request>(&mut reader).await {
-        handle(request, &state, &out, &mut views).await;
+    let mut read_buf = Vec::new();
+    while let Ok(request) = protocol::read_with::<_, Request>(&mut reader, &mut read_buf).await {
+        handle(request, &state, &out, &slow, &mut views).await;
     }
     diag::event(Log::ClientDisconnected);
+    slow_task.abort();
+    writing.abort();
     for (id, view) in views {
         view.abort();
         detach(&state, id);
     }
     lock(&state).clients -= 1;
-    writing.abort();
+}
+
+async fn serve_slow(mut requests: mpsc::Receiver<Slow>, out: mpsc::Sender<Outgoing>) {
+    while let Some(request) = requests.recv().await {
+        let reply = match request {
+            Slow::Reply(reply) => reply,
+            Slow::Export {
+                id,
+                session,
+                pending,
+                deadline,
+            } => {
+                let export = tokio::time::timeout_at(deadline, pending.recv())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                drop(session);
+                Reply::Exported {
+                    id,
+                    history: export.history,
+                    cwd: export.cwd,
+                }
+            }
+            Slow::Text {
+                id,
+                session,
+                pending,
+                deadline,
+            } => {
+                let text = tokio::time::timeout_at(deadline, pending.recv())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                drop(session);
+                Reply::Text { id, text }
+            }
+        };
+        if out.send(Outgoing::reply(reply)).await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn handle(
     request: Request,
     state: &Shared,
-    out: &mpsc::Sender<Reply>,
+    out: &mpsc::Sender<Outgoing>,
+    slow: &SlowSender,
     views: &mut HashMap<SessionId, AbortHandle>,
 ) {
     match request {
         Request::Hello { .. } => {}
         Request::List => {
-            let _ = out.send(Reply::Sessions(list(state))).await;
+            let _ = out
+                .send(Outgoing::reply(Reply::Sessions(list(state))))
+                .await;
         }
         Request::Spawn {
             id,
@@ -220,36 +332,45 @@ async fn handle(
             attach(state, id, out, views).await;
         }
         Request::Export { id } => {
-            let pending = lock(state).sessions.get(&id).map(|e| e.session.export());
-            let export = match pending {
-                Some(pending) => tokio::time::timeout(EXPORT_TIMEOUT, pending.recv())
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                None => None,
+            let pending = lock(state).sessions.get(&id).map(|entry| {
+                let session = entry.session.clone();
+                let pending = session.export();
+                (session, pending)
+            });
+            let request = match pending {
+                Some((session, pending)) => Slow::Export {
+                    id,
+                    session,
+                    pending,
+                    deadline: TokioInstant::now() + EXPORT_TIMEOUT,
+                },
+                None => Slow::Reply(Reply::Exported {
+                    id,
+                    history: String::new(),
+                    cwd: None,
+                }),
             };
-            let export = export.unwrap_or_default();
-            let reply = Reply::Exported {
-                id,
-                history: export.history,
-                cwd: export.cwd,
-            };
-            let _ = out.send(reply).await;
+            let _ = slow.send(request).await;
         }
         Request::Text { id, start, end } => {
-            let pending = lock(state)
-                .sessions
-                .get(&id)
-                .map(|entry| entry.session.text(start, end));
-            let text = match pending {
-                Some(pending) => tokio::time::timeout(EXPORT_TIMEOUT, pending.recv())
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                None => None,
+            let pending = lock(state).sessions.get(&id).map(|entry| {
+                let session = entry.session.clone();
+                let pending = session.text(start, end);
+                (session, pending)
+            });
+            let request = match pending {
+                Some((session, pending)) => Slow::Text {
+                    id,
+                    session,
+                    pending,
+                    deadline: TokioInstant::now() + EXPORT_TIMEOUT,
+                },
+                None => Slow::Reply(Reply::Text {
+                    id,
+                    text: String::new(),
+                }),
             };
-            let text = text.unwrap_or_default();
-            let _ = out.send(Reply::Text { id, text }).await;
+            let _ = slow.send(request).await;
         }
         Request::Attach { id } => attach(state, id, out, views).await,
         Request::Detach { id } => {
@@ -340,6 +461,7 @@ fn spawn(
     diag::session(id, Log::SpawnReceived);
     let (session, updates) =
         blitz_terminal::Session::spawn_tracked(id, launch.clone(), cols, rows, history);
+    let session = Arc::new(session);
     let (frames, latest) = watch::channel(Arc::<Frame>::default());
     guard.created += 1;
     let order = guard.created;
@@ -379,7 +501,7 @@ async fn pump(
 async fn attach(
     state: &Shared,
     id: SessionId,
-    out: &mpsc::Sender<Reply>,
+    out: &mpsc::Sender<Outgoing>,
     views: &mut HashMap<SessionId, AbortHandle>,
 ) {
     if views.contains_key(&id) {
@@ -396,7 +518,7 @@ async fn attach(
             views.insert(id, task.abort_handle());
         }
         None => {
-            let _ = out.send(Reply::Gone { id }).await;
+            let _ = out.send(Outgoing::reply(Reply::Gone { id })).await;
         }
     }
 }
@@ -414,20 +536,80 @@ fn detach(state: &Shared, id: SessionId) {
 
 /// Sends one attachment its frames: all rows first, then the rows that changed. While the
 /// connection is busy, newer frames replace older ones instead of queueing.
-async fn view(id: SessionId, mut frames: watch::Receiver<Arc<Frame>>, out: mpsc::Sender<Reply>) {
+async fn view(id: SessionId, mut frames: watch::Receiver<Arc<Frame>>, out: mpsc::Sender<Outgoing>) {
     let mut last: Option<Arc<Frame>> = None;
     loop {
+        let Ok(permit) = out.reserve().await else {
+            return;
+        };
         let frame = frames.borrow_and_update().clone();
         if last.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &frame)) {
-            let update = Update::between(last.as_deref(), &frame);
-            if out.send(Reply::Update { id, update }).await.is_err() {
-                return;
-            }
+            permit.send(Outgoing::Update {
+                id,
+                previous: last.clone(),
+                next: frame.clone(),
+            });
             diag::stage(id, Stage::FrameQueued);
             last = Some(frame);
+        } else {
+            drop(permit);
         }
         if frames.changed().await.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_waits_for_capacity_and_keeps_the_delta_chain() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the test runtime builds");
+        runtime.block_on(async {
+            let (out, mut queue) = mpsc::channel(1);
+            out.send(Outgoing::reply(Reply::Sessions(Vec::new())))
+                .await
+                .expect("the filler fits");
+            let (updates, watched) = watch::channel(Arc::new(Frame::default()));
+            let task = tokio::spawn(view(SessionId(1), watched, out.clone()));
+            tokio::task::yield_now().await;
+
+            let first = Frame {
+                title: "first".into(),
+                ..Frame::default()
+            };
+            updates.send_replace(Arc::new(first));
+            let second = Frame {
+                title: "second".into(),
+                ..Frame::default()
+            };
+            updates.send_replace(Arc::new(second));
+
+            assert!(matches!(queue.recv().await, Some(Outgoing::Reply(_))));
+            let Some(Outgoing::Update { id, previous, next }) = queue.recv().await else {
+                panic!("the view sends an update after capacity returns");
+            };
+            assert_eq!(id, SessionId(1));
+            assert!(previous.is_none());
+            assert_eq!(next.title, "second");
+
+            let third = Frame {
+                title: "third".into(),
+                ..Frame::default()
+            };
+            updates.send_replace(Arc::new(third));
+            let Some(Outgoing::Update { previous, next, .. }) = queue.recv().await else {
+                panic!("the view sends the next update");
+            };
+            let previous = previous.expect("a delta follows the previous frame");
+            assert_eq!(previous.title, "second");
+            assert_eq!(next.title, "third");
+            task.abort();
+        });
     }
 }

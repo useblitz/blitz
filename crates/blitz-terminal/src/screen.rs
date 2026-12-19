@@ -4,12 +4,13 @@ use ghostty_vt::{
     RenderState, Terminal, TerminalOptions,
     fmt::{Format, Formatter, FormatterOptions},
     key, mouse,
-    render::{CellIterator, RowIterator},
+    render::{CellIterator, Dirty, RowIteration, RowIterator},
     screen::{CellContentTag, CellWide, Screen as ScreenKind},
     selection::Selection,
     style::{RgbColor, StyleColor, Underline},
     terminal::{ClipboardWritePolicy, Mode, Point, PointCoordinate},
 };
+use std::collections::VecDeque;
 
 fn rgb(color: RgbColor) -> u32 {
     u32::from_be_bytes([0, color.r, color.g, color.b])
@@ -22,6 +23,16 @@ pub(crate) struct Screen {
     cells: CellIterator,
     filter: output::Filter,
     search: Option<Search>,
+    cols: usize,
+    cache: Vec<Vec<Run>>,
+    row_matches: Vec<Option<Vec<MatchSpan>>>,
+    search_generation: u64,
+    built: bool,
+    last_meta: Option<Meta>,
+    #[cfg(test)]
+    row_builds: usize,
+    #[cfg(test)]
+    match_scans: usize,
 }
 
 struct Search {
@@ -33,6 +44,30 @@ struct Search {
     selected: Option<(usize, usize)>,
 }
 
+#[derive(Clone)]
+struct MatchSpan {
+    start: usize,
+    col: usize,
+    width: usize,
+}
+
+#[derive(PartialEq)]
+struct Meta {
+    command_running: bool,
+    full_screen: bool,
+    bracketed: bool,
+    application: bool,
+    title: String,
+    view: Option<View>,
+    cursor: Option<(usize, usize)>,
+    pwd: String,
+    bar_offset: usize,
+    matches: Option<(usize, usize)>,
+    search_selected: Option<(usize, usize)>,
+    search_active: bool,
+    search_generation: u64,
+}
+
 impl Screen {
     pub fn find(&mut self, pattern: String, step: i8) -> anyhow::Result<()> {
         use ghostty_vt::terminal::ScrollViewport;
@@ -41,8 +76,17 @@ impl Screen {
             || (!self.term.is_viewport_active().unwrap_or(true)).then_some(bar.offset),
             |s| s.origin,
         );
+        let old_pattern = self
+            .search
+            .as_ref()
+            .and_then(|s| s.regex.as_ref())
+            .map(|re| re.as_str().to_owned());
         if pattern.is_empty() {
             if self.search.take().is_some() {
+                if old_pattern.is_some() {
+                    self.search_generation = self.search_generation.wrapping_add(1);
+                }
+                self.clear_row_matches();
                 self.term
                     .scroll_viewport(origin.map_or(ScrollViewport::Bottom, |row| {
                         ScrollViewport::Delta(row as isize - bar.offset as isize)
@@ -54,6 +98,11 @@ impl Screen {
             .size_limit(2 << 20)
             .build()
             .ok();
+        let new_pattern = regex.as_ref().map(|re| re.as_str().to_owned());
+        if old_pattern != new_pattern {
+            self.search_generation = self.search_generation.wrapping_add(1);
+            self.clear_row_matches();
+        }
         let mut next = Search {
             origin,
             regex,
@@ -61,7 +110,7 @@ impl Screen {
             total: 0,
             selected: None,
         };
-        if let Some(re) = &next.regex {
+        if let Some(re) = next.regex.as_ref() {
             let options = FormatterOptions::new()
                 .with_format(Format::Plain)
                 .with_unwrap(false)
@@ -75,35 +124,74 @@ impl Screen {
                         .map(move |m| (row, m.start()))
                 })
             };
-            let mut last = None;
+            // A navigation step only needs the target match. Keep the first and last window
+            // large enough for any i8 step, plus a direct candidate for the unwrapped index, so
+            // the history is scanned once instead of twice.
+            const WINDOW: usize = 128;
+            let mut first = Vec::with_capacity(WINDOW);
+            let mut last = VecDeque::with_capacity(WINDOW);
+            let mut total = 0usize;
+            let k = self
+                .search
+                .as_ref()
+                .map(|prev| prev.current as isize - 1 + isize::from(step))
+                .filter(|&k| k >= 0)
+                .map(|k| k as usize);
+            let mut hit_k = None;
             for hit in hits() {
-                last = Some(hit);
-                next.total += 1;
-            }
-            if next.total > 0 {
-                next.current = next.total;
-                next.selected = last;
-                if step != 0
-                    && let Some(prev) = &self.search
-                {
-                    next.current = (prev.current as isize - 1 + isize::from(step))
-                        .rem_euclid(next.total as isize)
-                        as usize
-                        + 1;
-                    next.selected = hits().nth(next.current - 1);
+                if total < WINDOW {
+                    first.push(hit);
                 }
-                if let Some((row, _)) = next.selected {
-                    let row = row as u64;
-                    if row < bar.offset || row >= bar.offset + bar.len {
-                        self.term.scroll_viewport(ScrollViewport::Delta(
-                            row.saturating_sub(bar.len / 2) as isize - bar.offset as isize,
-                        ));
+                if last.len() == WINDOW {
+                    last.pop_front();
+                }
+                last.push_back(hit);
+                if k == Some(total) {
+                    hit_k = Some(hit);
+                }
+                total += 1;
+            }
+            let mut current = total;
+            let mut selected = last.back().copied();
+            if total > 0
+                && step != 0
+                && let Some(prev) = &self.search
+            {
+                let target = (prev.current as isize - 1 + isize::from(step))
+                    .rem_euclid(total as isize) as usize;
+                current = target + 1;
+                selected = if target < first.len() {
+                    first.get(target).copied()
+                } else if k == Some(target) {
+                    hit_k
+                } else {
+                    let from_end = total - target;
+                    if from_end <= last.len() {
+                        last.get(last.len() - from_end).copied()
+                    } else {
+                        // Only reachable if the match count shrank behind an old selection.
+                        hits().nth(target)
                     }
+                };
+            }
+            if let Some((row, _)) = selected {
+                let row = row as u64;
+                if row < bar.offset || row >= bar.offset + bar.len {
+                    self.term.scroll_viewport(ScrollViewport::Delta(
+                        row.saturating_sub(bar.len / 2) as isize - bar.offset as isize,
+                    ));
                 }
             }
+            next.current = current;
+            next.total = total;
+            next.selected = selected;
         }
         self.search = Some(next);
         Ok(())
+    }
+
+    fn clear_row_matches(&mut self) {
+        self.row_matches.fill(None);
     }
 
     pub fn new(cols: u16, rows: u16) -> anyhow::Result<Self> {
@@ -113,6 +201,7 @@ impl Screen {
             max_scrollback: 8 * 1024 * 1024,
         })?;
         term.set_clipboard_write_policy(ClipboardWritePolicy::Deny);
+        let rows = usize::from(rows);
         Ok(Self {
             term,
             state: RenderState::new()?,
@@ -120,6 +209,16 @@ impl Screen {
             cells: CellIterator::new()?,
             filter: output::Filter::default(),
             search: None,
+            cols: usize::from(cols),
+            cache: vec![Vec::new(); rows],
+            row_matches: vec![None; rows],
+            search_generation: 0,
+            built: false,
+            last_meta: None,
+            #[cfg(test)]
+            row_builds: 0,
+            #[cfg(test)]
+            match_scans: 0,
         })
     }
 
@@ -195,162 +294,145 @@ impl Screen {
             .and_then(|url| crate::local_path(&url, host)))
     }
 
-    pub fn snapshot(&mut self) -> anyhow::Result<Frame> {
-        let mut frame = Frame {
-            command_running: self.filter.running,
-            full_screen: self.term.active_screen()? == ScreenKind::Alternate,
-            bracketed: self.term.mode(Mode::BRACKETED_PASTE)?,
-            application: self.term.mode(Mode::DECCKM)?,
-            title: self
-                .term
-                .title()
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(128)
-                .collect(),
-            ..Default::default()
-        };
-        if !frame.full_screen {
-            let bar = self.term.scrollbar()?;
-            frame.view = Some(View {
-                top: bar.offset as usize,
-                total: bar.total as usize,
-            });
-        }
-        // Keep OSC palette overrides and explicit RGB values owned by the application.
-        let defaults = self.term.default_color_palette()?;
-        let source = |style, resolved| match style {
-            StyleColor::Palette(index)
-                if index.0 < 16 && resolved == Some(rgb(defaults.get(index))) =>
-            {
-                Some(ColorSource::Ansi(index.0))
-            }
-            _ => None,
-        };
+    fn prepare(&mut self) -> anyhow::Result<(Meta, bool)> {
         let snap = self.state.update(&self.term)?;
-        if snap.cursor_visible()? {
-            frame.cursor = snap.cursor_viewport()?.map(|p| (p.x.into(), p.y.into()));
+        let dirty = snap.dirty()?;
+        let cols = usize::from(snap.cols()?);
+        let rows = usize::from(snap.rows()?);
+        let full_screen = self.term.active_screen()? == ScreenKind::Alternate;
+        let cursor = if snap.cursor_visible()? {
+            snap.cursor_viewport()?.map(|p| (p.x.into(), p.y.into()))
+        } else {
+            None
+        };
+        let meta = read_meta(
+            &self.term,
+            self.filter.running,
+            self.search.as_ref(),
+            self.search_generation,
+            cursor,
+            full_screen,
+        )?;
+        let resized = cols != self.cols || rows != self.cache.len();
+        let mut rows_changed = resized;
+        if resized {
+            self.cols = cols;
+            self.cache = vec![Vec::new(); rows];
+            self.row_matches = vec![None; rows];
         }
-        let mut buf = Vec::new();
-        let mut lines = self.rows.update(&snap)?;
-        while let Some(row) = lines.next() {
-            let mut cells = self.cells.update(row)?;
-            let mut runs: Vec<Run> = Vec::new();
-            let mut col = 0;
-            let mut merge = false;
-            while let Some(cell) = cells.next() {
-                let x = col;
-                col += 1;
-                let len = cell.graphemes_len()?;
-                let mut bg = cell.bg_color()?.map(rgb);
-                let style = cell.style()?;
-                if len == 0 && bg.is_none() && !style.inverse && style.underline == Underline::None
+        let full = resized || !self.built || dirty == Dirty::Full;
+        if full || dirty == Dirty::Partial {
+            // Keep OSC palette overrides and explicit RGB values owned by the application.
+            let defaults = self.term.default_color_palette()?;
+            let source = |style, resolved| match style {
+                StyleColor::Palette(index)
+                    if index.0 < 16 && resolved == Some(rgb(defaults.get(index))) =>
                 {
-                    continue;
+                    Some(ColorSource::Ansi(index.0))
                 }
-                let raw = cell.raw_cell()?;
-                let width = match raw.wide()? {
-                    CellWide::Narrow => 1,
-                    CellWide::Wide => 2,
-                    _ => continue,
-                };
-                let mut fg = cell.fg_color()?.map(rgb);
-                let mut fg_source = source(style.fg_color, fg);
-                // Erased cells can store their background directly, outside the style.
-                let background = match raw.content_tag()? {
-                    CellContentTag::BgColorPalette => StyleColor::Palette(raw.bg_color_palette()?),
-                    CellContentTag::BgColorRgb => StyleColor::None,
-                    _ => style.bg_color,
-                };
-                let mut bg_source = source(background, bg);
-                if style.inverse {
-                    if fg.is_none() {
-                        fg_source = Some(ColorSource::Foreground);
+                _ => None,
+            };
+            let mut buf = Vec::new();
+            let mut lines = self.rows.update(&snap)?;
+            if full {
+                while let Some(row) = lines.next() {
+                    let y = row.viewport_y()?;
+                    if let Ok(index) = usize::try_from(y)
+                        && index < self.cache.len()
+                    {
+                        let runs = build_row(&mut self.cells, row, &mut buf, &source)?;
+                        #[cfg(test)]
+                        {
+                            self.row_builds += 1;
+                        }
+                        if self.cache[index] != runs {
+                            self.cache[index] = runs;
+                            self.row_matches[index] = None;
+                            rows_changed = true;
+                        }
                     }
-                    if bg.is_none() {
-                        bg_source = Some(ColorSource::Background);
-                    }
-                    std::mem::swap(&mut fg_source, &mut bg_source);
-                    (fg, bg) = (Some(bg.unwrap_or(0x121212)), Some(fg.unwrap_or(0xeeeeee)));
                 }
-                let underline = style.underline != Underline::None;
-                // Merge only single-character narrow cells, so every merged run maps one
-                // character to one column.
-                let single = width == 1 && len <= 1;
-                let run = if merge
-                    && single
-                    && let Some(last) = runs.last_mut()
-                    && last.col + last.width == x
-                    && last.fg == fg
-                    && last.bg == bg
-                    && last.fg_source == fg_source
-                    && last.bg_source == bg_source
-                    && last.bold == style.bold
-                    && last.italic == style.italic
-                    && last.underline == underline
-                {
-                    last
-                } else {
-                    runs.push(Run {
-                        col: x,
-                        width: 0,
-                        text: String::new(),
-                        fg,
-                        bg,
-                        fg_source,
-                        bg_source,
-                        bold: style.bold,
-                        italic: style.italic,
-                        underline,
-                    });
-                    runs.last_mut().expect("just appended a run")
-                };
-                merge = single;
-                run.width += width;
-                if len == 0 || style.invisible {
-                    run.text.extend(std::iter::repeat_n(' ', width));
-                } else {
-                    buf.resize(len, ' ');
-                    cell.graphemes_buf(&mut buf)?;
-                    run.text.extend(&buf);
+            } else {
+                while let Some((y, row)) = lines.next_dirty() {
+                    let index = usize::from(y);
+                    if index < self.cache.len() {
+                        let runs = build_row(&mut self.cells, row, &mut buf, &source)?;
+                        #[cfg(test)]
+                        {
+                            self.row_builds += 1;
+                        }
+                        if self.cache[index] != runs {
+                            self.cache[index] = runs;
+                            self.row_matches[index] = None;
+                            rows_changed = true;
+                        }
+                    }
                 }
             }
-            frame.rows.push(runs);
+            self.built = true;
         }
         snap.clean()?;
-        if let Some(search) = &self.search
-            && let Some(re) = &search.regex
+        Ok((meta, rows_changed))
+    }
+
+    fn build_frame(&mut self, meta: &Meta) -> anyhow::Result<Frame> {
+        let mut frame = Frame {
+            command_running: meta.command_running,
+            full_screen: meta.full_screen,
+            bracketed: meta.bracketed,
+            application: meta.application,
+            title: meta.title.clone(),
+            view: meta.view,
+            cursor: meta.cursor,
+            matches: meta.matches,
+            rows: self.cache.clone(),
+            ..Default::default()
+        };
+        if meta.search_active
+            && let Some(re) = self.search.as_ref().and_then(|s| s.regex.as_ref())
         {
-            use unicode_width::UnicodeWidthStr;
-            frame.matches = Some((search.current, search.total));
-            let offset = self.term.scrollbar()?.offset as usize;
-            for (row, runs) in frame.rows.iter().enumerate() {
-                let mut line = String::new();
-                let mut col = 0;
-                for run in runs {
-                    line.extend(std::iter::repeat_n(' ', run.col.saturating_sub(col)));
-                    line.push_str(&run.text);
-                    col = run.col + run.width;
+            let offset = meta.bar_offset;
+            for index in 0..self.cache.len() {
+                if self.row_matches[index].is_none() {
+                    let spans = compute_row_matches(&self.cache[index], re);
+                    #[cfg(test)]
+                    {
+                        self.match_scans += 1;
+                    }
+                    self.row_matches[index] = Some(spans);
                 }
-                let line = line.trim_end();
-                let mut end = 0;
-                let mut x = 0;
-                for m in re.find_iter(line).filter(|m| !m.is_empty()) {
-                    x += line[end..m.start()].width();
-                    let width = m.as_str().width();
-                    frame.highlights.push((
-                        row,
-                        x,
-                        width,
-                        search.selected == Some((offset + row, m.start())),
-                    ));
-                    end = m.end();
-                    x += width;
+                if let Some(spans) = &self.row_matches[index] {
+                    for span in spans {
+                        frame.highlights.push((
+                            index,
+                            span.col,
+                            span.width,
+                            meta.search_selected == Some((offset + index, span.start)),
+                        ));
+                    }
                 }
             }
         }
         Ok(frame)
+    }
+
+    pub fn snapshot(&mut self) -> anyhow::Result<Frame> {
+        let (meta, _) = self.prepare()?;
+        let frame = self.build_frame(&meta)?;
+        self.last_meta = Some(meta);
+        Ok(frame)
+    }
+
+    /// Snapshot only when the display changed, skipping work for read-only requests and
+    /// output that left the terminal image unchanged.
+    pub fn snapshot_if_changed(&mut self) -> anyhow::Result<Option<Frame>> {
+        let (meta, rows_changed) = self.prepare()?;
+        if !rows_changed && self.last_meta.as_ref() == Some(&meta) {
+            return Ok(None);
+        }
+        let frame = self.build_frame(&meta)?;
+        self.last_meta = Some(meta);
+        Ok(Some(frame))
     }
 
     /// Plain text from `start` through `end`, both inclusive, whose rows count from the oldest
@@ -420,6 +502,163 @@ impl Screen {
         self.term
             .vt_write(format!("\x1b[0m\r\n\x1b[90m{RESTORED}\x1b[0m\r\n").as_bytes());
     }
+}
+
+fn build_row(
+    cells: &mut CellIterator,
+    row: &RowIteration<'_>,
+    buf: &mut Vec<char>,
+    source: &impl Fn(StyleColor, Option<u32>) -> Option<ColorSource>,
+) -> anyhow::Result<Vec<Run>> {
+    let mut cells = cells.update(row)?;
+    let mut runs: Vec<Run> = Vec::new();
+    let mut col = 0;
+    let mut merge = false;
+    while let Some(cell) = cells.next() {
+        let x = col;
+        col += 1;
+        let len = cell.graphemes_len()?;
+        let mut bg = cell.bg_color()?.map(rgb);
+        let style = cell.style()?;
+        if len == 0 && bg.is_none() && !style.inverse && style.underline == Underline::None {
+            continue;
+        }
+        let raw = cell.raw_cell()?;
+        let width = match raw.wide()? {
+            CellWide::Narrow => 1,
+            CellWide::Wide => 2,
+            _ => continue,
+        };
+        let mut fg = cell.fg_color()?.map(rgb);
+        let mut fg_source = source(style.fg_color, fg);
+        // Erased cells can store their background directly, outside the style.
+        let background = match raw.content_tag()? {
+            CellContentTag::BgColorPalette => StyleColor::Palette(raw.bg_color_palette()?),
+            CellContentTag::BgColorRgb => StyleColor::None,
+            _ => style.bg_color,
+        };
+        let mut bg_source = source(background, bg);
+        if style.inverse {
+            if fg.is_none() {
+                fg_source = Some(ColorSource::Foreground);
+            }
+            if bg.is_none() {
+                bg_source = Some(ColorSource::Background);
+            }
+            std::mem::swap(&mut fg_source, &mut bg_source);
+            (fg, bg) = (Some(bg.unwrap_or(0x121212)), Some(fg.unwrap_or(0xeeeeee)));
+        }
+        let underline = style.underline != Underline::None;
+        // Merge only single-character narrow cells, so every merged run maps one
+        // character to one column.
+        let single = width == 1 && len <= 1;
+        let run = if merge
+            && single
+            && let Some(last) = runs.last_mut()
+            && last.col + last.width == x
+            && last.fg == fg
+            && last.bg == bg
+            && last.fg_source == fg_source
+            && last.bg_source == bg_source
+            && last.bold == style.bold
+            && last.italic == style.italic
+            && last.underline == underline
+        {
+            last
+        } else {
+            runs.push(Run {
+                col: x,
+                width: 0,
+                text: String::new(),
+                fg,
+                bg,
+                fg_source,
+                bg_source,
+                bold: style.bold,
+                italic: style.italic,
+                underline,
+            });
+            runs.last_mut().expect("just appended a run")
+        };
+        merge = single;
+        run.width += width;
+        if len == 0 || style.invisible {
+            run.text.extend(std::iter::repeat_n(' ', width));
+        } else {
+            buf.resize(len, ' ');
+            cell.graphemes_buf(buf)?;
+            run.text.extend(buf.iter().copied());
+        }
+    }
+    Ok(runs)
+}
+
+fn read_meta(
+    term: &Terminal,
+    command_running: bool,
+    search: Option<&Search>,
+    search_generation: u64,
+    cursor: Option<(usize, usize)>,
+    full_screen: bool,
+) -> anyhow::Result<Meta> {
+    let bar = term.scrollbar()?;
+    let (matches, search_selected, search_active) = match search {
+        Some(search) if search.regex.is_some() => {
+            (Some((search.current, search.total)), search.selected, true)
+        }
+        _ => (None, None, false),
+    };
+    Ok(Meta {
+        command_running,
+        full_screen,
+        bracketed: term.mode(Mode::BRACKETED_PASTE)?,
+        application: term.mode(Mode::DECCKM)?,
+        title: term
+            .title()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect(),
+        view: (!full_screen).then_some(View {
+            top: bar.offset as usize,
+            total: bar.total as usize,
+        }),
+        cursor,
+        pwd: term.pwd()?.to_owned(),
+        bar_offset: bar.offset as usize,
+        matches,
+        search_selected,
+        search_active,
+        search_generation,
+    })
+}
+
+fn compute_row_matches(runs: &[Run], re: &regex::Regex) -> Vec<MatchSpan> {
+    use unicode_width::UnicodeWidthStr;
+    let mut line = String::new();
+    let mut col = 0;
+    for run in runs {
+        line.extend(std::iter::repeat_n(' ', run.col.saturating_sub(col)));
+        line.push_str(&run.text);
+        col = run.col + run.width;
+    }
+    let line = line.trim_end();
+    let mut spans = Vec::new();
+    let mut end = 0;
+    let mut x = 0;
+    for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+        x += line[end..m.start()].width();
+        let width = m.as_str().width();
+        spans.push(MatchSpan {
+            start: m.start(),
+            col: x,
+            width,
+        });
+        end = m.end();
+        x += width;
+    }
+    spans
 }
 
 /// Programs move about three lines per wheel report, the usual distance of one notch.
@@ -707,6 +946,94 @@ mod tests {
         assert_eq!(f.word_at(Cell::new(11, 0)), (10, 11));
         assert_eq!(f.word_at(Cell::new(9, 0)), (9, 9));
         assert_eq!(f.word_at(Cell::new(15, 0)), (15, 15));
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_frames_are_skipped_and_dirty_rows_rebuilt() -> anyhow::Result<()> {
+        let mut s = Screen::new(20, 10)?;
+        s.term.vt_write(b"hello\r\nworld");
+        let first = s.snapshot_if_changed()?.expect("the first frame");
+        assert!(first.text().starts_with("hello\nworld"));
+        assert!(s.snapshot_if_changed()?.is_none());
+
+        // Metadata changes arrive without a render dirty flag.
+        s.term.vt_write(b"\x1b]2;Title\x07");
+        let titled = s.snapshot_if_changed()?.expect("a title change");
+        assert_eq!(titled.title, "Title");
+        assert!(s.snapshot_if_changed()?.is_none());
+
+        s.term.vt_write(b"\x1b]7;file:///tmp/next\x07");
+        let moved = s.snapshot_if_changed()?.expect("a directory change");
+        assert_eq!(moved.title, "Title");
+        assert_eq!(s.cwd(None)?, Some("/tmp/next".into()));
+        assert!(s.snapshot_if_changed()?.is_none());
+
+        s.row_builds = 0;
+        s.term.vt_write(b"\x1b[10;1Hlast row");
+        let edited = s.snapshot_if_changed()?.expect("an edited row");
+        assert!(edited.text().contains("last row"));
+        assert!(
+            s.row_builds > 0 && s.row_builds < 10,
+            "expected only dirty rows, built {}",
+            s.row_builds
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn search_highlights_reuse_cached_row_matches() -> anyhow::Result<()> {
+        let mut s = Screen::new(20, 3)?;
+        s.term.vt_write(b"hit one\r\nhit two");
+        s.find("hit".into(), 0)?;
+        let first = s.snapshot_if_changed()?.expect("a search frame");
+        assert_eq!(first.matches, Some((2, 2)));
+        let scans = s.match_scans;
+        assert!(scans > 0);
+        assert!(s.snapshot_if_changed()?.is_none());
+        assert_eq!(s.match_scans, scans);
+
+        s.find("hit".into(), 1)?;
+        let next = s.snapshot_if_changed()?.expect("a selection frame");
+        assert_eq!(next.matches, Some((1, 2)));
+        assert_eq!(next.highlights.iter().filter(|h| h.3).count(), 1);
+        assert_eq!(
+            s.match_scans, scans,
+            "a selection change reuses row matches"
+        );
+
+        s.find("two".into(), 0)?;
+        let changed = s.snapshot_if_changed()?.expect("a pattern frame");
+        assert_eq!(changed.matches, Some((1, 1)));
+        assert!(s.match_scans > scans, "a new pattern rescans rows");
+        Ok(())
+    }
+
+    #[test]
+    fn search_navigation_scans_once_and_wraps() -> anyhow::Result<()> {
+        let mut s = Screen::new(10, 3)?;
+        for n in 0..300 {
+            s.term.vt_write(format!("hit {n}\r\n").as_bytes());
+        }
+        s.find("hit".into(), 0)?;
+        assert_eq!(s.snapshot()?.matches, Some((300, 300)));
+
+        s.find("hit".into(), 1)?;
+        let wrapped = s.snapshot()?;
+        assert_eq!(wrapped.matches, Some((1, 300)));
+        assert_eq!(wrapped.highlights.iter().filter(|h| h.3).count(), 1);
+
+        s.find("hit".into(), -1)?;
+        let last = s.snapshot()?;
+        assert_eq!(last.matches, Some((300, 300)));
+        assert_eq!(last.highlights.iter().filter(|h| h.3).count(), 1);
+
+        // A middle selection uses the direct candidate rather than a second scan.
+        s.search.as_mut().expect("a search").current = 150;
+        s.find("hit".into(), 1)?;
+        let middle = s.snapshot()?;
+        assert_eq!(middle.matches, Some((151, 300)));
+        assert_eq!(middle.highlights.iter().filter(|h| h.3).count(), 1);
         Ok(())
     }
 }

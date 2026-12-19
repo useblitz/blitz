@@ -231,6 +231,19 @@ fn sanitize_directories(raw: Vec<String>) -> Vec<String> {
 
 /// Builds a shell-appropriate `cd` command without a trailing newline.
 pub fn cd_command(launch: &Launch, dir: &str) -> String {
+    path_command(launch, "cd", dir, true)
+}
+
+/// Builds a shell-appropriate `open` command for a file without a trailing
+/// newline. Blitz's `open` shim opens the file in its default application.
+pub fn open_command(launch: &Launch, path: &str) -> String {
+    path_command(launch, "open", path, false)
+}
+
+/// Quotes `path` after `verb` for the launch's shell, sharing the rules
+/// directory history already uses for `cd`. Command Prompt always gets a
+/// quoted path, and its `cd` also gets `/d` so another drive is switched to.
+fn path_command(launch: &Launch, verb: &str, path: &str, switch_drive: bool) -> String {
     let program = launch
         .program
         .file_stem()
@@ -238,29 +251,49 @@ pub fn cd_command(launch: &Launch, dir: &str) -> String {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     match program.as_str() {
-        "cmd" => format!("cd /d \"{dir}\""),
-        "pwsh" | "powershell" => {
-            if is_simple_windows_path(dir) {
-                format!("cd {dir}")
+        "cmd" => {
+            if switch_drive {
+                format!("{verb} /d \"{path}\"")
             } else {
-                format!("cd '{}'", dir.replace('\'', "''"))
+                format!("{verb} \"{path}\"")
+            }
+        }
+        "pwsh" | "powershell" => {
+            if is_simple_windows_path(path) {
+                format!("{verb} {path}")
+            } else {
+                format!("{verb} '{}'", path.replace('\'', "''"))
             }
         }
         "nu" => {
-            if is_simple_windows_path(dir) {
-                format!("cd {dir}")
-            } else if !dir.contains('\'') {
-                format!("cd '{dir}'")
+            if is_simple_windows_path(path) {
+                format!("{verb} {path}")
+            } else if !path.contains('\'') {
+                format!("{verb} '{path}'")
             } else {
-                let escaped = dir.replace('\\', r"\\").replace('"', r#"\""#);
-                format!("cd \"{escaped}\"")
+                let escaped = path.replace('\\', r"\\").replace('"', r#"\""#);
+                format!("{verb} \"{escaped}\"")
+            }
+        }
+        // Xonsh reads quoted words as Python strings, so `\n` in `C:\new` would be a newline.
+        // Raw strings keep backslashes, but cannot end in one.
+        "xonsh" => {
+            if is_simple_windows_path(path) {
+                format!("{verb} {path}")
+            } else if !path.ends_with('\\') && !path.contains('\'') {
+                format!("{verb} r'{path}'")
+            } else if !path.ends_with('\\') && !path.contains('"') {
+                format!("{verb} r\"{path}\"")
+            } else {
+                let escaped = path.replace('\\', r"\\").replace('\'', r"\'");
+                format!("{verb} '{escaped}'")
             }
         }
         _ => {
-            if is_simple_posix_path(dir) {
-                format!("cd {dir}")
+            if is_simple_posix_path(path) {
+                format!("{verb} {path}")
             } else {
-                format!("cd '{}'", dir.replace('\'', r"'\''"))
+                format!("{verb} '{}'", path.replace('\'', r"'\''"))
             }
         }
     }
@@ -384,6 +417,56 @@ mod tests {
         assert_eq!(
             cd_command(&Launch::new("zsh"), "/home/o'neil"),
             r"cd '/home/o'\''neil'"
+        );
+    }
+
+    #[test]
+    fn xonsh_gets_raw_strings_so_backslashes_stay_literal() {
+        let xonsh = Launch::new("C:/Blitz/python/xonsh.exe");
+        assert_eq!(cd_command(&xonsh, r"C:\new\tab"), r"cd C:\new\tab");
+        assert_eq!(cd_command(&xonsh, r"C:\My Docs"), r"cd r'C:\My Docs'");
+        assert_eq!(
+            cd_command(&xonsh, r"C:\O'Neil\x y"),
+            r#"cd r"C:\O'Neil\x y""#
+        );
+        assert_eq!(
+            cd_command(&xonsh, r#"C:\O'Neil "Q"\"#),
+            r#"cd 'C:\\O\'Neil "Q"\\'"#
+        );
+        assert_eq!(
+            open_command(
+                &Launch::new("/blitz/python/bin/xonsh"),
+                "/home/me/my notes.md"
+            ),
+            "open r'/home/me/my notes.md'"
+        );
+    }
+
+    #[test]
+    fn open_command_quotes_paths_per_shell_like_cd() {
+        assert_eq!(
+            open_command(&Launch::new("pwsh.exe"), r"D:\code\blitzterm\Cargo.toml"),
+            r"open D:\code\blitzterm\Cargo.toml"
+        );
+        assert_eq!(
+            open_command(&Launch::new("pwsh"), r"C:\Users\O'Neil\My Docs\a.txt"),
+            r"open 'C:\Users\O''Neil\My Docs\a.txt'"
+        );
+        assert_eq!(
+            open_command(&Launch::new("cmd.exe"), r"D:\My Docs\a.txt"),
+            r#"open "D:\My Docs\a.txt""#
+        );
+        assert_eq!(
+            open_command(&Launch::new("cmd.exe"), r"D:\a.txt"),
+            r#"open "D:\a.txt""#
+        );
+        assert_eq!(
+            open_command(&Launch::new("nu"), r"C:\My Docs\a.txt"),
+            r"open 'C:\My Docs\a.txt'"
+        );
+        assert_eq!(
+            open_command(&Launch::new("bash"), "/home/user/my project/a.txt"),
+            "open '/home/user/my project/a.txt'"
         );
     }
 }

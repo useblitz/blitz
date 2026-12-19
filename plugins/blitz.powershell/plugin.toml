@@ -10,6 +10,7 @@ os = ["windows", "macos", "linux"]
 [[contributes.shells]]
 id = "pwsh"
 name = "PowerShell"
+description = "Cross-platform PowerShell 7. Commands pass .NET objects, with Windows tooling close at hand."
 icon = "pwsh.png"
 args = [
   "-NoLogo", "-NoProfile", "-NoExit", "-Command",
@@ -85,6 +86,7 @@ runtime_sha256 = "3a1687184de9cadee7b7f935d2ca365a3e199ca4202633464cf5a7ded2f14b
 [[contributes.shells]]
 id = "windows-powershell"
 name = "Windows PowerShell"
+description = "PowerShell 5.1, built into Windows. Older, but every script written for Windows runs."
 icon = "windows-powershell.png"
 os = ["windows"]
 program = "${SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"

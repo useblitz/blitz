@@ -10,6 +10,8 @@ mod client;
 pub mod elevate;
 mod endpoint;
 pub mod protocol;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod win;
 

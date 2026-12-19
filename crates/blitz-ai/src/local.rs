@@ -47,6 +47,9 @@ pub enum StartError {
     /// It was not ready in time.
     #[error("the server took too long to load the model")]
     TimedOut,
+    /// It was stopped before it became ready.
+    #[error("the server was stopped before it was ready")]
+    Cancelled,
 }
 
 /// A running server. Dropping it stops the process.
@@ -84,6 +87,19 @@ fn new_key() -> io::Result<String> {
 impl Server {
     /// Starts the server and waits until the model is loaded. Blocks.
     pub fn start(config: &ServerConfig, timeout: Duration) -> Result<Self, StartError> {
+        Self::start_cancellable(config, timeout, &crate::Cancel::new())
+    }
+
+    /// Like [`Self::start`], stopping the process and returning [`StartError::Cancelled`] when
+    /// `cancel` is cancelled before the model is ready. Blocks.
+    pub fn start_cancellable(
+        config: &ServerConfig,
+        timeout: Duration,
+        cancel: &crate::Cancel,
+    ) -> Result<Self, StartError> {
+        if cancel.is_cancelled() {
+            return Err(StartError::Cancelled);
+        }
         let port = free_port().map_err(StartError::Spawn)?;
         let key = new_key().map_err(StartError::Spawn)?;
         let dir = config
@@ -114,6 +130,9 @@ impl Server {
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
             command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         }
+        if cancel.is_cancelled() {
+            return Err(StartError::Cancelled);
+        }
         let mut child = command.spawn().map_err(StartError::Spawn)?;
         let log = Arc::new(Mutex::new(VecDeque::new()));
         if let Some(stderr) = child.stderr.take() {
@@ -139,14 +158,26 @@ impl Server {
         };
         let deadline = Instant::now() + timeout;
         loop {
+            if cancel.is_cancelled() {
+                return Err(StartError::Cancelled);
+            }
             if let Ok(Some(_)) = server.child.try_wait() {
                 // Give the reader a moment to collect the last words.
                 std::thread::sleep(POLL);
                 let log = log.lock().map(|log| tail(&log)).unwrap_or_default();
                 return Err(StartError::Exited(log));
             }
-            if server.endpoint.models().is_ok() {
+            if cancel.is_cancelled() {
+                return Err(StartError::Cancelled);
+            }
+            if server.endpoint.models_cancellable(cancel).is_ok() {
+                if cancel.is_cancelled() {
+                    return Err(StartError::Cancelled);
+                }
                 return Ok(server);
+            }
+            if cancel.is_cancelled() {
+                return Err(StartError::Cancelled);
             }
             if Instant::now() >= deadline {
                 return Err(StartError::TimedOut);
@@ -231,6 +262,22 @@ mod tests {
         assert!(matches!(
             Server::start(&config, Duration::from_secs(1)),
             Err(StartError::Spawn(_))
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_start_does_not_spawn() {
+        let cancel = crate::Cancel::new();
+        cancel.cancel();
+        let config = ServerConfig {
+            program: std::env::temp_dir().join("blitz-no-such-server"),
+            model: PathBuf::from("model.gguf"),
+            context: 4096,
+            args: Vec::new(),
+        };
+        assert!(matches!(
+            Server::start_cancellable(&config, Duration::from_secs(1), &cancel),
+            Err(StartError::Cancelled)
         ));
     }
 

@@ -7,24 +7,32 @@
 use crate::elevate::ElevateError;
 use std::{
     ffi::{OsStr, c_void},
-    io,
+    fs, io,
     mem::size_of,
-    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt, io::AsRawHandle},
     path::Path,
     ptr,
 };
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, LocalFree},
+    Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_SUCCESS, GetLastError, HANDLE,
+        LocalFree,
+    },
     Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     },
     Security::{
-        GetSecurityDescriptorControl, GetTokenInformation, MakeSelfRelativeSD,
-        PSECURITY_DESCRIPTOR, SE_SELF_RELATIVE, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR_CONTROL,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
+        GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        GetSecurityDescriptorOwner, GetTokenInformation, INHERITED_ACE, MakeSelfRelativeSD,
+        OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+        SE_SELF_RELATIVE, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR_CONTROL, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     },
+    Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT},
     System::{
         Memory::{LPTR, LocalAlloc},
         Pipes::GetNamedPipeClientProcessId,
@@ -40,14 +48,291 @@ use windows_sys::Win32::{
 const ELEVATE_FLAGS: u32 = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
 
 /// The descriptor of an elevated server's pipe: SYSTEM, Administrators and the launching
-/// user may use it, and its Medium integrity label keeps a low-integrity process from writing
-/// to it. An elevated process would otherwise give the pipe its own High label and an
-/// Administrators-owned DACL, which the non-elevated frontend could not open.
+/// user may read and write it, and its Medium integrity label keeps a low-integrity process
+/// from writing to it. An elevated process would otherwise give the pipe its own High label
+/// and an Administrators-owned DACL, which the non-elevated frontend could not open.
 fn elevated_pipe_sddl() -> io::Result<String> {
     let sid = current_user_sid()?;
     Ok(format!(
-        "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})S:(ML;;NW;;;ME)"
+        "D:(A;;GRGW;;;SY)(A;;GRGW;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)"
     ))
+}
+
+/// The descriptor of an endpoint directory or token: a protected DACL for SYSTEM,
+/// Administrators and the current user only. Directories inherit it to new entries.
+fn private_sddl(inherit: bool) -> io::Result<String> {
+    let sid = current_user_sid()?;
+    let flags = if inherit { "OICI" } else { "" };
+    Ok(format!(
+        "D:P(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)(A;{flags};FA;;;{sid})"
+    ))
+}
+
+/// Creates the endpoint directory with a private descriptor, or repairs an existing custom
+/// directory owned by this user. Refuses links and files in its place.
+pub fn prepare_directory(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let sddl = private_sddl(true)?;
+    let descriptor = SecurityDescriptor::parse(&sddl)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let text = wide_os(path.as_os_str());
+    // SAFETY: `text` is NUL terminated and `attributes` points at a live descriptor.
+    let created = unsafe { CreateDirectoryW(text.as_ptr(), &attributes) };
+    if created == 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+            return Err(err);
+        }
+    }
+    verify_path(path, true)?;
+    verify_owner(path)?;
+    set_private_dacl(path, &sddl)?;
+    verify_private_directory(path)
+}
+
+/// Applies a protected private ACL to a token file created inside the endpoint directory.
+pub fn secure_file(path: &Path) -> io::Result<()> {
+    verify_path(path, false)?;
+    verify_owner(path)?;
+    let sddl = private_sddl(false)?;
+    set_private_dacl(path, &sddl)?;
+    verify_private_file(path)
+}
+
+/// Verifies that the endpoint directory is owned by this user and has a private DACL.
+pub fn verify_private_directory(path: &Path) -> io::Result<()> {
+    verify_path(path, true)?;
+    verify_dacl(path, PrivateKind::Directory)
+}
+
+/// Verifies that a token is a regular file owned by this user with a private DACL.
+pub fn verify_private_file(path: &Path) -> io::Result<()> {
+    verify_path(path, false)?;
+    verify_dacl(path, PrivateKind::File)
+}
+
+fn verify_path(path: &Path, directory: bool) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is a link", path.display()),
+        ));
+    }
+    let kind_ok = if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    };
+    if !kind_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has the wrong kind", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+enum PrivateKind {
+    Directory,
+    File,
+}
+
+fn verify_owner(path: &Path) -> io::Result<()> {
+    let descriptor = named_security_descriptor(path, OWNER_SECURITY_INFORMATION)?;
+    check_owner(&descriptor, path)
+}
+
+fn check_owner(descriptor: &SecurityDescriptor, path: &Path) -> io::Result<()> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut owner_defaulted = 0;
+    // SAFETY: `descriptor` is a live descriptor and `owner` is a live out pointer.
+    if unsafe { GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut owner_defaulted) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let current = current_user_sid()?;
+    if owner.is_null() || sid_to_string(owner)? != current {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not owned by this user", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_dacl(path: &Path, kind: PrivateKind) -> io::Result<()> {
+    let descriptor =
+        named_security_descriptor(path, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION)?;
+    check_owner(&descriptor, path)?;
+    let current = current_user_sid()?;
+    let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
+    let mut revision = 0u32;
+    // SAFETY: `descriptor` is a live descriptor and the out pointers are valid.
+    if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if control & SE_DACL_PROTECTED == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} inherits access", path.display()),
+        ));
+    }
+    let mut present = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut dacl_defaulted = 0;
+    // SAFETY: `descriptor` is a live descriptor and the out pointers are valid.
+    if unsafe {
+        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut dacl_defaulted)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if present == 0 || dacl.is_null() || dacl_defaulted != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} has no explicit access list", path.display()),
+        ));
+    }
+    // SAFETY: `dacl` is a live ACL from the descriptor above.
+    let ace_count = unsafe { (*dacl).AceCount };
+    if ace_count == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} has an empty access list", path.display()),
+        ));
+    }
+    let mut saw_user = false;
+    for index in 0..u32::from(ace_count) {
+        let mut raw: *mut c_void = ptr::null_mut();
+        // SAFETY: `dacl` is live and `raw` is a live out pointer.
+        if unsafe { GetAce(dacl, index, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if raw.is_null() {
+            return Err(io::Error::other("an access rule was missing"));
+        }
+        // SAFETY: `GetAce` returned a pointer to a complete ACE header.
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        // 0 is ACCESS_ALLOWED_ACE_TYPE, the only rule an endpoint accepts.
+        if header.AceType != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} has a non-allow rule", path.display()),
+            ));
+        }
+        let ace_flags = u32::from(header.AceFlags);
+        if ace_flags & INHERITED_ACE != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} inherits an access rule", path.display()),
+            ));
+        }
+        let inherit = ace_flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+        let expected = match kind {
+            PrivateKind::Directory => OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            PrivateKind::File => 0,
+        };
+        if inherit != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} has an unexpected inheritance rule", path.display()),
+            ));
+        }
+        // SAFETY: an allowed ACE begins with a header followed by the mask and SID.
+        let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        if ace.Mask != FILE_ALL_ACCESS {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} grants unexpected rights", path.display()),
+            ));
+        }
+        let sid: PSID = ptr::addr_of!(ace.SidStart).cast_mut().cast();
+        let sid = sid_to_string(sid)?;
+        if sid == current {
+            saw_user = true;
+        }
+        if !matches!(sid.as_str(), "S-1-5-18" | "S-1-5-32-544") && sid != current {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} grants access to another account", path.display()),
+            ));
+        }
+    }
+    if !saw_user {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} does not grant this user access", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn named_security_descriptor(
+    path: &Path,
+    info: OBJECT_SECURITY_INFORMATION,
+) -> io::Result<SecurityDescriptor> {
+    let text = wide_os(path.as_os_str());
+    let mut raw: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `text` is NUL terminated and `raw` is a live out pointer; null out pointers are
+    // accepted because only the owner and DACL are requested.
+    let result = unsafe {
+        GetNamedSecurityInfoW(
+            text.as_ptr(),
+            SE_FILE_OBJECT,
+            info,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut raw,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    Ok(SecurityDescriptor(raw))
+}
+
+fn set_private_dacl(path: &Path, sddl: &str) -> io::Result<()> {
+    let descriptor = SecurityDescriptor::parse(sddl)?;
+    let mut present = 0;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut defaulted = 0;
+    // SAFETY: `descriptor` is a live descriptor and the out pointers are valid.
+    if unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if present == 0 || dacl.is_null() {
+        return Err(io::Error::other(
+            "the private descriptor has no access list",
+        ));
+    }
+    let text = wide_os(path.as_os_str());
+    // SAFETY: `text` is NUL terminated, `dacl` lives in `descriptor`, and only the DACL is
+    // changed. The protected flag drops inherited rules.
+    let result = unsafe {
+        SetNamedSecurityInfoW(
+            text.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    Ok(())
 }
 
 /// Creates one pipe instance. An elevated server's pipe also accepts the launching user's
@@ -258,9 +543,13 @@ fn token_user_sid(token: HANDLE) -> io::Result<String> {
     }
     // SAFETY: `buffer` holds a `TOKEN_USER` written by the call above.
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    sid_to_string(user.User.Sid)
+}
+
+fn sid_to_string(sid: PSID) -> io::Result<String> {
     let mut raw: *mut u16 = ptr::null_mut();
-    // SAFETY: the SID lives in `buffer` for this call and `raw` is a live out pointer.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut raw) } == 0 {
+    // SAFETY: `sid` is a valid SID for this call and `raw` is a live out pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut len = 0usize;
@@ -290,9 +579,41 @@ mod tests {
 
     #[test]
     fn the_pipe_descriptor_names_the_current_user() -> io::Result<()> {
+        use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
         let sid = current_user_sid()?;
         assert!(sid.starts_with("S-1-"));
-        assert!(elevated_pipe_sddl()?.contains(&sid));
+        let sddl = elevated_pipe_sddl()?;
+        assert!(sddl.contains(&sid));
+        assert!(sddl.contains("S:(ML;;NW;;;ME)"));
+        assert!(sddl.contains("GRGW"));
+        assert!(!sddl.contains("FA"));
+        let descriptor = SecurityDescriptor::parse(&sddl)?;
+        let mut present = 0;
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut defaulted = 0;
+        assert_ne!(
+            // SAFETY: `descriptor` is a live descriptor and the out pointers are valid.
+            unsafe {
+                GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+            },
+            0
+        );
+        assert_ne!(present, 0);
+        assert!(!dacl.is_null());
+        // SAFETY: `dacl` is a live ACL from the descriptor above.
+        let count = unsafe { (*dacl).AceCount };
+        assert_eq!(count, 3);
+        for index in 0..u32::from(count) {
+            let mut raw: *mut c_void = ptr::null_mut();
+            // SAFETY: `dacl` is live and `raw` is a live out pointer.
+            assert_ne!(unsafe { GetAce(dacl, index, &mut raw) }, 0);
+            // SAFETY: `GetAce` returned a pointer to a complete ACE header.
+            let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+            assert_eq!(header.AceType, 0);
+            // SAFETY: an allowed ACE begins with a header followed by the mask and SID.
+            let ace = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+            assert_eq!(ace.Mask, GENERIC_READ | GENERIC_WRITE);
+        }
         Ok(())
     }
 }

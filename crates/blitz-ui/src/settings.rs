@@ -55,16 +55,27 @@ pub enum Field {
 }
 use Field::*;
 
+pub const STEPS: &[(Text, &[Field])] = &[
+    (Text::Welcome, &[Field::Language, Theme, Font, Size]),
+    (Text::Privacy, &[BarHistory, History]),
+    (
+        Text::GroupAi,
+        &[AiSource, AiUrl, AiModel, AiKey, AiRouterModel],
+    ),
+];
+
 pub const AI_GROUP: usize = 4;
 pub const PLUGINS_GROUP: usize = 5;
+pub const UPDATES_GROUP: usize = 6;
 
-pub const GROUPS: [Text; 6] = [
+pub const GROUPS: [Text; 7] = [
     Text::GroupGeneral,
     Text::GroupAppearance,
     Text::GroupTypography,
     Text::GroupTerminal,
     Text::GroupAi,
     Text::GroupPlugins,
+    Text::GroupUpdates,
 ];
 pub const FIELDS: [Field; 40] = [
     Language,
@@ -112,13 +123,14 @@ pub const FIELDS: [Field; 40] = [
 impl Field {
     pub fn group(self) -> usize {
         match self {
-            Language | Updates | LastTab | Topmost | BarHistory | History | LogLevel => 0,
+            Language | LastTab | Topmost | BarHistory | History | LogLevel => 0,
             Theme | Glass | Sounds | SoundPack | Vertical | PadX | PadY | TabWidth | TabHeight
             | Compact | Titles | Radius | Smooth | Scrolling | Motion => 1,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
             | Smoothing => 2,
             Cursor | ProgramBg | Confirm | Open => 3,
             AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
+            Updates => UPDATES_GROUP,
         }
     }
     /// The mode a row belongs to, nested below the choice of mode.
@@ -473,17 +485,26 @@ pub enum Target {
     Search,
     Group(usize),
     File,
+    Shell(Option<usize>),
+    Back,
+    Next,
+    Skip,
     PluginInstall,
     /// Shows or hides a plugin's details, by catalog index.
     Plugin(usize),
     PluginSwitch(usize),
     PluginPermission(usize, blitz_plugins::Permission),
     PluginRemove(usize),
+    /// Checks for an update on the Updates page, or restarts into the ready one.
+    Update,
     Control(Field),
     Reset(Field),
 }
 
 pub struct Page {
+    pub setup: Option<usize>,
+    pub preparing: bool,
+    pub preparation_error: Option<String>,
     pub group: usize,
     pub focus: Target,
     pub keyboard_navigation: bool,
@@ -505,6 +526,9 @@ pub struct Page {
 impl Default for Page {
     fn default() -> Self {
         Self {
+            setup: None,
+            preparing: false,
+            preparation_error: None,
             group: 0,
             focus: Target::Idle,
             keyboard_navigation: false,
@@ -524,7 +548,24 @@ impl Default for Page {
     }
 }
 impl Page {
+    pub fn setup_step(&mut self, index: usize) {
+        self.clear_search();
+        self.preparation_error = None;
+        self.setup = Some(index);
+        self.focus = STEPS[index]
+            .1
+            .first()
+            .copied()
+            .map_or(Target::Shell(None), Target::Control);
+    }
+
+    pub fn shell_step(&self) -> bool {
+        self.setup == Some(0)
+    }
+
     pub fn select_group(&mut self, group: usize) {
+        self.setup = None;
+        self.preparation_error = None;
         self.clear_search();
         self.group = group;
         self.focus = Target::Group(group);
@@ -553,9 +594,10 @@ impl Page {
         let exact = FIELDS
             .into_iter()
             .find(|f| f.key().eq_ignore_ascii_case(query));
-        let matches = move |f: Field| match exact {
-            Some(field) => f == field,
-            None => f.matches(query, self.group, language),
+        let matches = move |f: Field| match (self.setup, exact) {
+            (Some(i), _) => STEPS[i].1.contains(&f),
+            (_, Some(field)) => f == field,
+            _ => f.matches(query, self.group, language),
         };
         FIELDS.into_iter().filter(move |&f| {
             let hidden_match = || FIELDS.into_iter().any(|c| !shown(c) && matches(c));
@@ -563,6 +605,7 @@ impl Page {
         })
     }
     pub fn focus_search(&mut self) {
+        self.setup = None;
         self.draft = None;
         self.focus = Target::Search;
         self.query.move_to(0, false);
@@ -570,7 +613,8 @@ impl Page {
     }
     /// Wait for platform text input so shortcuts, dead keys and IME compose correctly.
     pub fn type_to_search(&mut self, text: &str) {
-        if self.focus != Target::Search
+        if self.setup.is_none()
+            && self.focus != Target::Search
             && self.focus != Target::PluginInstall
             && self.draft.is_none()
             && text.chars().any(|c| !c.is_control())
@@ -633,7 +677,12 @@ impl Blitz {
         let value = self.settings.value(field, &self.config.settings);
         self.settings.draft = Some((field, TextEdit::new(value)));
     }
-    pub fn activate_setting(&mut self, target: Target, cx: &mut Context<Self>) {
+    pub fn activate_setting(
+        &mut self,
+        target: Target,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_setting(cx);
         self.settings.focus = target;
         match target {
@@ -648,6 +697,25 @@ impl Blitz {
                     ));
                 } else {
                     self.settings.select_group(i);
+                }
+            }
+            Target::Shell(choice) => {
+                if choice.is_none_or(|i| i < self.shells.shells.len()) {
+                    self.choose_shell(choice, cx);
+                }
+            }
+            Target::Back | Target::Next | Target::Skip => {
+                let Some(i) = self.settings.setup else { return };
+                if target == Target::Back {
+                    self.settings.setup_step(i.saturating_sub(1));
+                } else if target == Target::Next && i + 1 < STEPS.len() {
+                    self.settings.setup_step(i + 1);
+                } else if target == Target::Next {
+                    self.prepare_setup(window, cx);
+                } else if !self.gated() {
+                    self.settings.setup = None;
+                    self.fetch_fonts(cx);
+                    self.close(SETTINGS, window);
                 }
             }
             Target::File => self.open_settings_file(cx),
@@ -682,6 +750,14 @@ impl Blitz {
             Target::Reset(field) => {
                 self.settings.focus = Target::Control(field);
                 self.save_setting(field, None, cx);
+            }
+            Target::Update => {
+                let updater = cx.global::<crate::update::Updater>().clone();
+                if matches!(updater.phase(), crate::update::Phase::Ready { .. }) {
+                    cx.defer(crate::update::restart);
+                } else {
+                    updater.check_now();
+                }
             }
             Target::Control(field) => match field {
                 Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
@@ -722,14 +798,18 @@ impl Blitz {
             .plugins
             .iter()
             .enumerate()
-            .filter(|(_, plugin)| plugin.is_wasm || !plugin.is_bundled())
+            .filter(|(_, plugin)| plugin.is_wasm || plugin.has_tools || !plugin.is_bundled())
     }
     pub fn focus_next_setting(&mut self, back: bool) {
-        let mut order = vec![
-            Target::Search,
-            Target::File,
-            Target::Group(self.settings.group),
-        ];
+        let mut order = if self.settings.setup.is_some() {
+            Vec::new()
+        } else {
+            vec![
+                Target::Search,
+                Target::File,
+                Target::Group(self.settings.group),
+            ]
+        };
         let problems = self.problems();
         for f in self.settings.fields(&self.language, &self.config.settings) {
             order.push(Target::Control(f));
@@ -737,7 +817,23 @@ impl Blitz {
                 order.push(Target::Reset(f));
             }
         }
-        if self.settings.group == PLUGINS_GROUP && self.settings.query.text.trim().is_empty() {
+        if self.settings.shell_step() {
+            order.push(Target::Shell(None));
+            order.extend((0..self.shells.shells.len()).map(|i| Target::Shell(Some(i))));
+        }
+        if let Some(i) = self.settings.setup {
+            if i > 0 {
+                order.push(Target::Back);
+            }
+            if !self.gated() {
+                order.push(Target::Skip);
+            }
+            order.push(Target::Next);
+        } else if self.settings.group == UPDATES_GROUP && self.settings.query.text.trim().is_empty()
+        {
+            order.push(Target::Update);
+        } else if self.settings.group == PLUGINS_GROUP && self.settings.query.text.trim().is_empty()
+        {
             order.push(Target::PluginInstall);
             for (index, plugin) in self.managed_plugins() {
                 order.extend([Target::Plugin(index), Target::PluginSwitch(index)]);
@@ -769,7 +865,13 @@ impl Blitz {
         }
         // The message comes first in the list, then the install field, then one item per plugin.
         match next {
+            Target::Shell(choice) => self
+                .settings
+                .scroll
+                .scroll_to_item(STEPS[0].1.len() + choice.map_or(2, |i| i + 3)),
             Target::PluginInstall => self.settings.scroll.scroll_to_item(1),
+            // The message comes first, then the Automatic updates row, then the check row.
+            Target::Update => self.settings.scroll.scroll_to_item(2),
             Target::Plugin(i)
             | Target::PluginSwitch(i)
             | Target::PluginPermission(i, _)
@@ -905,6 +1007,8 @@ impl Blitz {
         let next = !self.config.prefs.plugin_enabled(&plugin.id);
         self.config.prefs.set_plugin_enabled(&plugin.id, next);
         self.config.save_prefs(cx);
+        // A switched-on tool downloads now, so the next new tab has it.
+        self.prepare_tools(cx);
         if plugin.is_bundled() {
             self.sync_plugin_permissions();
         } else {
@@ -951,6 +1055,32 @@ mod tests {
         assert_eq!(page.focus, Target::Group(page.group));
         page.move_group(false);
         assert_eq!(page.focus, Target::Group(0));
+    }
+
+    #[test]
+    fn setup_limits_fields_and_keeps_pending_choices_across_steps() {
+        let mut page = Page::default();
+        let language = Language::english();
+        let settings = Settings::default();
+        let visible = |page: &Page| page.fields(&language, &settings).collect::<Vec<_>>();
+        page.query.text = "font".into();
+        page.setup_step(0);
+        assert_eq!(visible(&page), [Field::Language, Theme, Font, Size]);
+        assert!(page.shell_step());
+        assert_eq!(page.focus, Target::Control(Field::Language));
+        page.type_to_search("x");
+        assert!(page.query.text.is_empty());
+        page.setup_step(1);
+        assert_eq!(visible(&page), [BarHistory, History]);
+        page.setup_step(2);
+        assert_eq!(visible(&page), [AiSource]);
+        page.pending.push_back((AiSource, Some("local".into())));
+        page.setup_step(1);
+        page.setup_step(2);
+        assert_eq!(visible(&page), [AiSource, AiUrl, AiModel]);
+        page.select_group(PLUGINS_GROUP);
+        assert!(page.setup.is_none());
+        assert!(visible(&page).is_empty());
     }
 
     #[test]
@@ -1017,9 +1147,17 @@ mod tests {
         page.clear_search();
         assert_eq!(
             page.fields(&language, &settings).collect::<Vec<_>>(),
-            [
-                Language, Updates, LastTab, Topmost, BarHistory, History, LogLevel
-            ]
+            [Language, LastTab, Topmost, BarHistory, History, LogLevel]
+        );
+        page.select_group(UPDATES_GROUP);
+        assert_eq!(
+            page.fields(&language, &settings).collect::<Vec<_>>(),
+            [Updates]
+        );
+        page.query.text = "automatic updates".into();
+        assert_eq!(
+            page.fields(&language, &settings).collect::<Vec<_>>(),
+            [Updates]
         );
     }
     #[test]

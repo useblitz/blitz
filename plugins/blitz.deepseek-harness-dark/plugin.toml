@@ -1,0 +1,44 @@
+id = "blitz.deepseek-harness-dark"
+name = "DeepSeek Harness Dark"
+version = "0.1.0"
+description = "A unified DeepSeek Harness Dark theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#151517"
+foreground = "#f9fafb"
+active_text = "#f9fafb"
+muted = "#adb2b8"
+border = "#444445"
+hover = "#28282a"
+active = "#363637"
+accent = "#7aaaff"
+danger = "#f25a5a"
+warning = "#f7ad31"
+
+[contributes.theme.terminal]
+foreground = "#f9fafb"
+cursor = "#f9fafb"
+black = "#0f1115"
+white = "#cfd3d6"
+
+[contributes.theme.syntax]
+keyword = "#faa2c1"
+string = "#69db7c"
+function = "#ffa94d"
+variable = "#4dabf7"
+constant = "#b197fc"
+type_name = "#74c0fc"
+comment = "#adb5bd"
+
+[contributes.theme.bright]
+red = "#fbb6cf"
+green = "#8ce99a"
+yellow = "#ffbc74"
+blue = "#93c5fd"
+magenta = "#c2aefd"
+cyan = "#93cefd"
+white = "#ffffff"

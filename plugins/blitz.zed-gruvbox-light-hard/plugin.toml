@@ -1,0 +1,44 @@
+id = "blitz.zed-gruvbox-light-hard"
+name = "Zed Gruvbox Light Hard"
+version = "0.1.0"
+description = "A unified Zed Gruvbox Light Hard theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#f9f5d7"
+foreground = "#282828"
+active_text = "#282828"
+muted = "#5f5650"
+border = "#d3d0b8"
+hover = "#ece9cd"
+active = "#e0dcc2"
+accent = "#0b6678"
+danger = "#9d0308"
+warning = "#b57615"
+
+[contributes.theme.terminal]
+foreground = "#282828"
+cursor = "#0b6678"
+black = "#fbf1c7"
+white = "#7c6f64"
+
+[contributes.theme.syntax]
+keyword = "#cc241d"
+string = "#92911b"
+function = "#b48222"
+variable = "#458588"
+constant = "#b16286"
+type_name = "#659767"
+comment = "#928374"
+
+[contributes.theme.bright]
+red = "#9d0006"
+green = "#79740e"
+yellow = "#b57614"
+blue = "#076678"
+magenta = "#8f3f71"
+cyan = "#427b58"
+white = "#282828"

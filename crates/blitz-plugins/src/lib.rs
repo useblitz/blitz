@@ -28,8 +28,9 @@ use std::{
 
 pub use blitz_core::Launch;
 pub use manifest::{
-    Compatibility, Contributions, FontFileSpec, FontKind, FontSpec, LocalizationSpec, Manifest,
-    ManifestError, ModelSpec, Package, Permission, RuntimeSpec, ShellSpec, SoundSpec, TabSpec,
+    BarSearchSpec, Compatibility, Contributions, FontFileSpec, FontKind, FontSpec, LayerSpec,
+    LocalizationSpec, Manifest, ManifestError, ModelSpec, Package, Permission, RuntimeSpec,
+    ShellSpec, SoundSpec, TabSpec, ToolSpec,
 };
 pub use platform::{Arch, Os, Platform};
 
@@ -209,6 +210,98 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.vim-desert/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.vim-elflord/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.vim-peachpuff/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.vim-murphy/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-one-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-one-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-ayu-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-ayu-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-ayu-mirage/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-dark-hard/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-dark-soft/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-light-hard/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zed-gruvbox-light-soft/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.mistral-vibe-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.mistral-vibe-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.deepseek-harness-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.deepseek-harness-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.claude-code-dark/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.claude-code-light/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.claude-code-dark-daltonized/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.claude-code-light-daltonized/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.de/plugin.toml"),
         files: &[(
             "strings.toml",
@@ -241,6 +334,29 @@ pub const BUNDLED: &[Bundle] = &[
             "nu.svg",
             include_bytes!("../../../plugins/blitz.nushell/nu.svg"),
         )],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.xonsh/plugin.toml"),
+        files: &[(
+            "xonsh.png",
+            include_bytes!("../../../plugins/blitz.xonsh/xonsh.png"),
+        )],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.hyperfine/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.eza/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.direnv/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.try/plugin.toml"),
+        files: &[],
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
@@ -278,6 +394,22 @@ pub const BUNDLED: &[Bundle] = &[
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.fira-code/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.maple-mono/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.monaspace/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.hack/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.intel-one-mono/plugin.toml"),
         files: &[],
     },
     Bundle {
@@ -345,6 +477,8 @@ pub struct Shell {
     pub id: String,
     /// Name for menus and tab titles.
     pub name: String,
+    /// One sentence on what sets the shell apart, or empty.
+    pub description: String,
     /// The shell's logo, if the plugin ships one.
     pub icon: Option<Icon>,
     /// The resolved program, arguments and environment.
@@ -357,6 +491,7 @@ pub struct Shell {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedProgram {
     package: Package,
+    layers: Vec<LayerSpec>,
     program: PathBuf,
     profile: PathBuf,
 }
@@ -364,22 +499,55 @@ pub struct ManagedProgram {
 impl ManagedProgram {
     /// Download or verify the executable and ensure its profile exists. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
-        let package = &self.package;
-        blitz_fetch::install_executable(
-            &self.program,
-            blitz_fetch::Asset {
-                url: &package.archive,
-                member: None,
-                sha256: &package.archive_sha256,
-            },
-            blitz_fetch::Member {
-                path: &package.member,
-                sha256: &package.sha256,
-            },
-            package.runtime_sha256.as_deref(),
-        )?;
+        install(&self.package, &self.layers, &self.program)?;
         std::fs::create_dir_all(&self.profile).map_err(blitz_fetch::Error::Io)
     }
+}
+
+/// Downloads or verifies a package's program at `program`. May block.
+fn install(
+    package: &Package,
+    layers: &[LayerSpec],
+    program: &Path,
+) -> Result<(), blitz_fetch::Error> {
+    let member = package
+        .archive_member()
+        .map(|(_, path)| blitz_fetch::Member {
+            path,
+            sha256: &package.sha256,
+        });
+    let layers: Vec<_> = layers
+        .iter()
+        .map(|layer| blitz_fetch::Layer {
+            archive: blitz_fetch::Asset {
+                url: &layer.archive,
+                member: None,
+                sha256: &layer.archive_sha256,
+            },
+            into: &layer.into,
+        })
+        .collect();
+    let runtime = package
+        .runtime_sha256
+        .as_deref()
+        .map(|pin| blitz_fetch::Runtime {
+            pin,
+            layers: &layers,
+            entry: package.entry.as_deref(),
+        });
+    blitz_fetch::install_executable(
+        program,
+        blitz_fetch::Asset {
+            url: &package.archive,
+            member: None,
+            // A program downloaded as it is carries its own pin.
+            sha256: package
+                .archive_member()
+                .map_or(&package.sha256, |(pin, _)| pin),
+        },
+        member,
+        runtime,
+    )
 }
 
 /// A program that serves language models, installed privately for this platform.
@@ -401,20 +569,44 @@ impl ModelRuntime {
 
     /// Download or verify the runtime. May block.
     pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
-        let package = &self.package;
-        blitz_fetch::install_executable(
-            &self.program,
-            blitz_fetch::Asset {
-                url: &package.archive,
-                member: None,
-                sha256: &package.archive_sha256,
-            },
-            blitz_fetch::Member {
-                path: &package.member,
-                sha256: &package.sha256,
-            },
-            package.runtime_sha256.as_deref(),
-        )
+        install(&self.package, &[], &self.program)
+    }
+}
+
+/// A command-line program a plugin puts on `PATH` for new tabs, whatever the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tool {
+    /// The plugin that offers it, which decides whether it is on.
+    pub plugin: String,
+    /// `plugin-id/tool-id`.
+    pub id: String,
+    /// Name shown while it downloads.
+    pub name: String,
+    package: Package,
+    program: PathBuf,
+}
+
+impl Tool {
+    /// The installed program, alone in a folder named after its pin.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Whether the program is in place. Only `prepare` checks its contents.
+    pub fn installed(&self) -> bool {
+        self.program.is_file()
+    }
+
+    /// Download or verify the program. May block.
+    pub fn prepare(&self) -> Result<(), blitz_fetch::Error> {
+        install(&self.package, &[], &self.program)
+    }
+
+    /// Puts the program's folder first on the launch's `PATH`.
+    pub fn apply(&self, launch: &mut Launch) {
+        if let Some(dir) = self.program.parent() {
+            open_command::prepend_path(&mut launch.env, dir);
+        }
     }
 }
 
@@ -520,6 +712,8 @@ pub struct PluginInfo {
     pub permissions: Vec<Permission>,
     /// Whether this plugin contributes executable WebAssembly tabs.
     pub is_wasm: bool,
+    /// Whether this plugin puts command-line tools on `PATH`.
+    pub has_tools: bool,
     /// Optional SVG/PNG icon bytes for the plugin itself (taken from its first tab or shell).
     pub icon: Option<OwnedIcon>,
 }
@@ -561,6 +755,26 @@ pub struct PluginTab {
     pub bundled: bool,
 }
 
+/// A Command Bar search a plugin contributes. Its WebAssembly module answers
+/// queries in a sandbox; Blitz only calls it and shows what it reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarSearch {
+    /// `plugin-id/search-id`, unique across plugins.
+    pub id: String,
+    /// Owning plugin id (e.g. `blitz.everything`).
+    pub plugin_id: String,
+    /// Entry label in the Command Bar.
+    pub name: String,
+    /// Optional entry icon (e.g. a 15 px Radix-style SVG).
+    pub icon: Option<OwnedIcon>,
+    /// Raw WebAssembly module bytes.
+    pub wasm: Arc<[u8]>,
+    /// Permissions declared by the owning plugin.
+    pub permissions: Vec<Permission>,
+    /// Whether the owning plugin is bundled.
+    pub bundled: bool,
+}
+
 /// The contributions of loaded plugins and the plugins that were left out.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
@@ -570,6 +784,8 @@ pub struct Catalog {
     pub shells: Vec<Shell>,
     /// Custom WebAssembly tabs, in plugin and declaration order.
     pub tabs: Vec<PluginTab>,
+    /// Command Bar searches, in plugin and declaration order.
+    pub bar_searches: Vec<BarSearch>,
     /// Font families, in plugin and declaration order, whether downloaded yet or not.
     pub fonts: Vec<Font>,
     /// Named palettes, in plugin order.
@@ -582,6 +798,9 @@ pub struct Catalog {
     pub runtimes: Vec<ModelRuntime>,
     /// Language models, in plugin and declaration order, whether downloaded yet or not.
     pub models: Vec<Model>,
+    /// Command-line tools with a package for this platform, whether their plugins are on or
+    /// not, in plugin and declaration order.
+    pub tools: Vec<Tool>,
     /// Plugins that contribute nothing here, by id or, if unparsable, by position.
     pub skipped: Vec<(String, Skip)>,
 }
@@ -650,32 +869,58 @@ impl Catalog {
                 dir: plugin_dir.clone(),
                 repo,
             };
-            match load_disk_tabs(&plugin_dir, &manifest, false) {
-                Ok(tabs) => {
-                    let plugin_icon = tabs.first().and_then(|t| t.icon.clone());
-                    let is_wasm = !tabs.is_empty();
-                    self.plugins.push(PluginInfo {
-                        id: manifest.id.clone(),
-                        name: manifest.name.clone(),
-                        version: manifest.version.clone(),
-                        description: manifest.description.clone(),
-                        source,
-                        permissions: manifest.permissions.clone(),
-                        is_wasm,
-                        icon: plugin_icon,
-                    });
-                    self.tabs.extend(tabs);
-                    if !enabled(&manifest.id) {
-                        continue;
-                    }
-                    if let Some(sounds) = manifest.contributes.sounds {
-                        self.sounds.push((manifest.name.clone(), sounds));
-                    }
-                    if let Some(theme) = manifest.contributes.theme {
-                        self.themes.push((manifest.name.clone(), theme));
+            let active = enabled(&manifest.id);
+            let loaded_disk = if active {
+                match (
+                    load_disk_tabs(&plugin_dir, &manifest, false),
+                    load_disk_bar_searches(&plugin_dir, &manifest),
+                ) {
+                    (Ok(tabs), Ok(bar_searches)) => Some((tabs, bar_searches)),
+                    (Err(err), _) | (_, Err(err)) => {
+                        self.skipped.push((manifest.id.clone(), Skip::Invalid(err)));
+                        None
                     }
                 }
-                Err(err) => self.skipped.push((manifest.id, Skip::Invalid(err))),
+            } else {
+                None
+            };
+            if active && loaded_disk.is_none() {
+                continue;
+            }
+            let (tabs, bar_searches) = loaded_disk.unwrap_or_default();
+            let plugin_icon = tabs
+                .first()
+                .and_then(|t| t.icon.clone())
+                .or_else(|| bar_searches.first().and_then(|s| s.icon.clone()));
+            let is_wasm = if active {
+                !tabs.is_empty() || !bar_searches.is_empty()
+            } else {
+                !manifest.contributes.tabs.is_empty()
+                    || !manifest.contributes.bar_searches.is_empty()
+            };
+            let tools = tools(&manifest, platform);
+            self.plugins.push(PluginInfo {
+                id: manifest.id.clone(),
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                description: manifest.description.clone(),
+                source,
+                permissions: manifest.permissions.clone(),
+                is_wasm,
+                has_tools: !tools.is_empty(),
+                icon: plugin_icon,
+            });
+            self.tabs.extend(tabs);
+            self.bar_searches.extend(bar_searches);
+            self.tools.extend(tools);
+            if !active {
+                continue;
+            }
+            if let Some(sounds) = manifest.contributes.sounds {
+                self.sounds.push((manifest.name.clone(), sounds));
+            }
+            if let Some(theme) = manifest.contributes.theme {
+                self.themes.push((manifest.name.clone(), theme));
             }
         }
     }
@@ -702,20 +947,21 @@ impl Catalog {
             }
             match contributions(bundle, &manifest, platform, &program) {
                 Ok(loaded) => {
-                    let plugin_icon =
-                        loaded
-                            .tabs
-                            .first()
-                            .and_then(|t| t.icon.clone())
-                            .or_else(|| {
-                                loaded.shells.first().and_then(|s| {
-                                    s.icon.map(|ic| OwnedIcon {
-                                        format: ic.format,
-                                        bytes: Cow::Borrowed(ic.bytes),
-                                    })
+                    let plugin_icon = loaded
+                        .tabs
+                        .first()
+                        .and_then(|t| t.icon.clone())
+                        .or_else(|| loaded.bar_searches.first().and_then(|s| s.icon.clone()))
+                        .or_else(|| {
+                            loaded.shells.first().and_then(|s| {
+                                s.icon.map(|ic| OwnedIcon {
+                                    format: ic.format,
+                                    bytes: Cow::Borrowed(ic.bytes),
                                 })
-                            });
-                    let is_wasm = !loaded.tabs.is_empty();
+                            })
+                        });
+                    let is_wasm = !loaded.tabs.is_empty() || !loaded.bar_searches.is_empty();
+                    let tools = tools(&manifest, platform);
                     catalog.plugins.push(PluginInfo {
                         id: manifest.id.clone(),
                         name: manifest.name.clone(),
@@ -724,10 +970,13 @@ impl Catalog {
                         source: PluginSource::Bundled,
                         permissions: manifest.permissions.clone(),
                         is_wasm,
+                        has_tools: !tools.is_empty(),
                         icon: plugin_icon,
                     });
+                    catalog.tools.extend(tools);
                     catalog.shells.extend(loaded.shells);
                     catalog.tabs.extend(loaded.tabs);
+                    catalog.bar_searches.extend(loaded.bar_searches);
                     catalog.fonts.extend(loaded.fonts);
                     catalog.runtimes.extend(loaded.runtimes);
                     catalog
@@ -793,6 +1042,7 @@ impl Catalog {
 struct LoadedContributions {
     shells: Vec<Shell>,
     tabs: Vec<PluginTab>,
+    bar_searches: Vec<BarSearch>,
     fonts: Vec<Font>,
     runtimes: Vec<ModelRuntime>,
     locale: Option<Locale>,
@@ -823,7 +1073,7 @@ fn runtimes(manifest: &Manifest, platform: Platform) -> Result<Vec<ModelRuntime>
             .join(&manifest.id)
             .join(&spec.id)
             .join(pin)
-            .join(&package.member);
+            .join(package.program().ok_or_else(fail)?);
         runtimes.push(ModelRuntime {
             id: format!("{}/{}", manifest.id, spec.id),
             name: spec.name.clone(),
@@ -832,6 +1082,43 @@ fn runtimes(manifest: &Manifest, platform: Platform) -> Result<Vec<ModelRuntime>
         });
     }
     Ok(runtimes)
+}
+
+/// Tools with a package for `platform`, each stored alone in a folder named after its pin, so
+/// that folder can go on `PATH` and a new release lands beside the old one.
+fn tools(manifest: &Manifest, platform: Platform) -> Vec<Tool> {
+    let Some(data) = blitz_fetch::Store::data_dir().and_then(|d| std::path::absolute(d).ok())
+    else {
+        return Vec::new();
+    };
+    manifest
+        .contributes
+        .tools
+        .iter()
+        .filter_map(|spec| {
+            let package = spec
+                .packages
+                .iter()
+                .find(|p| p.os == platform.os && Some(p.arch) == platform.arch)?;
+            let name = if platform.os == Os::Windows {
+                format!("{}.exe", spec.id)
+            } else {
+                spec.id.clone()
+            };
+            Some(Tool {
+                plugin: manifest.id.clone(),
+                id: format!("{}/{}", manifest.id, spec.id),
+                name: spec.name.clone(),
+                package: package.clone(),
+                program: data
+                    .join("downloads")
+                    .join(&manifest.id)
+                    .join(&spec.id)
+                    .join(&package.sha256)
+                    .join(name),
+            })
+        })
+        .collect()
 }
 
 fn load_disk_tabs(
@@ -876,6 +1163,45 @@ fn load_disk_tabs(
     Ok(tabs)
 }
 
+fn load_disk_bar_searches(
+    dir: &Path,
+    manifest: &Manifest,
+) -> Result<Vec<BarSearch>, ManifestError> {
+    let mut searches = Vec::new();
+    for spec in &manifest.contributes.bar_searches {
+        let wasm = fs::read(dir.join(&spec.wasm)).map_err(|_| ManifestError::BarSearch {
+            id: spec.id.clone(),
+            reason: format!("the plugin does not ship `{}`", spec.wasm),
+        })?;
+        let icon = match &spec.icon {
+            None => None,
+            Some(path) => {
+                let bytes =
+                    fs::read(dir.join(path)).map_err(|_| ManifestError::Icon(path.clone()))?;
+                let format = if path.ends_with(".png") {
+                    IconFormat::Png
+                } else {
+                    IconFormat::Svg
+                };
+                Some(OwnedIcon {
+                    format,
+                    bytes: Cow::Owned(bytes),
+                })
+            }
+        };
+        searches.push(BarSearch {
+            id: format!("{}/{}", manifest.id, spec.id),
+            plugin_id: manifest.id.clone(),
+            name: spec.name.clone(),
+            icon,
+            wasm: Arc::from(wasm),
+            permissions: manifest.permissions.clone(),
+            bundled: false,
+        });
+    }
+    Ok(searches)
+}
+
 /// What one supported plugin adds here. A file the manifest names but the bundle lacks makes
 /// the whole plugin invalid, so a half-loaded plugin never shows.
 fn contributions(
@@ -917,10 +1243,11 @@ fn contributions(
                 std::path::absolute(data).map_err(|_| ManifestError::Package(spec.id.clone()))?;
             let root = data.join("downloads").join(&manifest.id).join(&spec.id);
             let profile = data.join("profiles").join(&manifest.id).join(&spec.id);
-            let name = if platform.os == Os::Windows {
-                format!("{}.exe", spec.id)
-            } else {
-                spec.id.clone()
+            // A portable runtime runs its program where it unpacked, named after the shell.
+            let name: PathBuf = match (&package.runtime_sha256, package.program()) {
+                (Some(_), Some(program)) => program.split('/').collect(),
+                _ if platform.os == Os::Windows => format!("{}.exe", spec.id).into(),
+                _ => spec.id.clone().into(),
             };
             let path = root
                 .join(package.runtime_sha256.as_ref().unwrap_or(&package.sha256))
@@ -937,6 +1264,7 @@ fn contributions(
                 path.clone(),
                 Some(ManagedProgram {
                     package: package.clone(),
+                    layers: spec.layers.clone(),
                     program: path,
                     profile,
                 }),
@@ -945,6 +1273,7 @@ fn contributions(
         shells.push(Shell {
             id: format!("{}/{}", manifest.id, spec.id),
             name: spec.name.clone(),
+            description: spec.description.clone(),
             icon,
             managed,
             launch: Launch {
@@ -1016,6 +1345,32 @@ fn contributions(
             bundled: true,
         });
     }
+    let mut bar_searches = Vec::new();
+    for spec in &manifest.contributes.bar_searches {
+        let wasm = bundled(bundle, &spec.wasm).ok_or_else(|| ManifestError::BarSearch {
+            id: spec.id.clone(),
+            reason: format!("the plugin does not ship `{}`", spec.wasm),
+        })?;
+        let icon = match &spec.icon {
+            None => None,
+            Some(path) => {
+                let ic = icon(bundle, path).ok_or_else(|| ManifestError::Icon(path.clone()))?;
+                Some(OwnedIcon {
+                    format: ic.format,
+                    bytes: Cow::Borrowed(ic.bytes),
+                })
+            }
+        };
+        bar_searches.push(BarSearch {
+            id: format!("{}/{}", manifest.id, spec.id),
+            plugin_id: manifest.id.clone(),
+            name: spec.name.clone(),
+            icon,
+            wasm: Arc::from(wasm),
+            permissions: manifest.permissions.clone(),
+            bundled: true,
+        });
+    }
     let locale = manifest
         .contributes
         .localization
@@ -1025,6 +1380,7 @@ fn contributions(
     Ok(LoadedContributions {
         shells,
         tabs,
+        bar_searches,
         fonts,
         runtimes: runtimes(manifest, platform)?,
         locale,
@@ -1292,6 +1648,17 @@ mod tests {
     }
 
     #[test]
+    fn sublime_presets_keep_sixteens_light_background_and_monokais_syntax_roles() {
+        let catalog = Catalog::bundled();
+        let sixteen = catalog.theme("Sublime Sixteen").expect("bundled Sixteen");
+        let monokai = catalog.theme("Sublime Monokai").expect("bundled Monokai");
+
+        assert_eq!(sixteen.ui.background.0, 0xffffff);
+        assert_eq!(monokai.syntax.string.0, 0xe7db74);
+        assert_eq!(monokai.syntax.function.0, 0xa6e22c);
+    }
+
+    #[test]
     fn themes_are_complete_and_syntax_drives_ansi() {
         let catalog = Catalog::bundled();
         let names = [
@@ -1334,6 +1701,29 @@ mod tests {
             "Xcode Printing",
             "Xcode Spartan",
             "Xcode Sunset",
+            "Vim Desert",
+            "Vim Elflord",
+            "Vim Peachpuff",
+            "Vim Murphy",
+            "Zed One Dark",
+            "Zed One Light",
+            "Zed Ayu Dark",
+            "Zed Ayu Light",
+            "Zed Ayu Mirage",
+            "Zed Gruvbox Dark",
+            "Zed Gruvbox Dark Hard",
+            "Zed Gruvbox Dark Soft",
+            "Zed Gruvbox Light",
+            "Zed Gruvbox Light Hard",
+            "Zed Gruvbox Light Soft",
+            "Mistral Vibe Dark",
+            "Mistral Vibe Light",
+            "DeepSeek Harness Dark",
+            "DeepSeek Harness Light",
+            "Claude Code Dark",
+            "Claude Code Light",
+            "Claude Code Dark Daltonized",
+            "Claude Code Light Daltonized",
         ];
         assert_eq!(catalog.themes.len(), names.len());
         for name in names {
@@ -1381,6 +1771,14 @@ mod tests {
                 "Iosevka",
                 "IBM Plex Mono",
                 "Fira Code",
+                "Maple Mono",
+                "Monaspace Neon",
+                "Monaspace Argon",
+                "Monaspace Xenon",
+                "Monaspace Radon",
+                "Monaspace Krypton",
+                "Hack",
+                "Intel One Mono",
                 "Symbols Nerd Font Mono",
             ]
         );
@@ -1416,21 +1814,95 @@ mod tests {
                 "blitz.powershell/windows-powershell",
                 "blitz.command-prompt/cmd",
                 "blitz.nushell/nu",
+                "blitz.xonsh/xonsh",
             ]
         );
         assert!(catalog.shells.iter().all(|shell| shell.icon.is_some()));
-        assert!(catalog.skipped.is_empty());
+        assert_eq!(
+            catalog.skipped,
+            [("blitz.try".to_owned(), Skip::Unsupported)]
+        );
     }
 
     #[test]
     fn macos_skips_the_windows_only_plugin_and_profile() {
         let catalog = Catalog::load(BUNDLED, MACOS, installed);
         let ids: Vec<_> = catalog.shells.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["blitz.powershell/pwsh", "blitz.nushell/nu"]);
+        assert_eq!(
+            ids,
+            [
+                "blitz.powershell/pwsh",
+                "blitz.nushell/nu",
+                "blitz.xonsh/xonsh"
+            ]
+        );
         assert_eq!(
             catalog.skipped,
-            [("blitz.command-prompt".to_owned(), Skip::Unsupported)]
+            [
+                ("blitz.command-prompt".to_owned(), Skip::Unsupported),
+                ("blitz.eza".to_owned(), Skip::Unsupported),
+                ("blitz.try".to_owned(), Skip::Unsupported),
+            ]
         );
+    }
+
+    #[test]
+    fn tools_have_a_folder_of_their_own_per_platform() {
+        let tools = |os, arch| {
+            let platform = Platform {
+                os,
+                arch: Some(arch),
+            };
+            let catalog = Catalog::load(BUNDLED, platform, |_| None);
+            assert!(catalog.plugins.iter().all(|plugin| {
+                plugin.has_tools == catalog.tools.iter().any(|tool| tool.plugin == plugin.id)
+            }));
+            catalog
+                .tools
+                .iter()
+                .map(|tool| tool.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = [
+            "blitz.hyperfine/hyperfine",
+            "blitz.eza/eza",
+            "blitz.direnv/direnv",
+        ];
+        assert_eq!(tools(Os::Windows, Arch::X86_64), all);
+        assert_eq!(
+            tools(Os::Windows, Arch::Aarch64),
+            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+        );
+        assert_eq!(
+            tools(Os::Macos, Arch::Aarch64),
+            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+        );
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let mut linux = all.to_vec();
+            linux.push("blitz.try/try");
+            assert_eq!(tools(Os::Linux, arch), linux);
+        }
+        let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
+        let direnv = catalog
+            .tools
+            .iter()
+            .find(|tool| tool.id == "blitz.direnv/direnv")
+            .expect("direnv on Windows");
+        assert!(direnv.program().is_absolute());
+        assert!(direnv.program().ends_with(format!(
+            "downloads/blitz.direnv/direnv/{}/direnv.exe",
+            direnv.package.sha256
+        )));
+        assert_eq!(direnv.package.archive_member(), None);
+        let mut launch = Launch::new("pwsh.exe");
+        direnv.apply(&mut launch);
+        let dir = direnv.program().parent().expect("folder");
+        let (_, path) = launch
+            .env
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+            .expect("PATH is set");
+        assert_eq!(std::env::split_paths(path).next().as_deref(), Some(dir));
     }
 
     #[test]
@@ -1445,7 +1917,7 @@ mod tests {
                     },
                     |_| None,
                 );
-                assert_eq!(catalog.shells.len(), 2);
+                assert_eq!(catalog.shells.len(), 3);
                 let ps = catalog
                     .get("blitz.powershell/pwsh")
                     .expect("PowerShell is offered");
@@ -1469,6 +1941,19 @@ mod tests {
                 assert_eq!(Path::new(&nu.launch.args[1]), managed.profile);
                 assert!(managed.profile.ends_with("profiles/blitz.nushell/nu"));
                 assert_eq!((managed.package.os, managed.package.arch), (os, arch));
+                // Xonsh runs a copy of its Python named after the shell, inside the runtime.
+                let xonsh = catalog.get("blitz.xonsh/xonsh").expect("Xonsh is offered");
+                let managed = xonsh.managed.as_ref().expect("private runtime");
+                let pin = managed.package.runtime_sha256.as_deref().expect("pinned");
+                let entry = if os == Os::Windows {
+                    "python/xonsh.exe"
+                } else {
+                    "python/bin/xonsh"
+                };
+                assert!(xonsh.launch.program.ends_with(Path::new(pin).join(entry)));
+                assert_eq!(xonsh.launch.program, managed.program);
+                assert_eq!(managed.layers.len(), 4);
+                assert_eq!(xonsh.launch.args[..3], ["-I", "-B", "-c"]);
             }
         }
     }
@@ -1927,6 +2412,122 @@ mod tests {
         .expect("reopens persisted database");
         assert!(text(&restored).contains("500 rows"));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn bar_searches_load_from_bundles_and_disk_and_require_their_icon() {
+        let manifest = "id = \"blitz.everything\"\nname = \"Everything\"\nversion = \"0.1.0\"\n\
+                      permissions = [\"local_ipc\"]\n\
+                      [compatibility]\nos = [\"windows\"]\n[[contributes.bar_searches]]\n\
+                      id = \"search\"\nname = \"Search with Everything\"\n\
+                      icon = \"everything.svg\"\nwasm = \"everything-search.wasm\"";
+        let bundle = Bundle {
+            manifest,
+            files: &[
+                ("everything.svg", b"<svg/>"),
+                ("everything-search.wasm", b"\0asm\x01\0\0\0"),
+            ],
+        };
+        let catalog = Catalog::load(&[bundle], WINDOWS, |_| None);
+        assert!(catalog.skipped.is_empty(), "{:?}", catalog.skipped);
+        assert_eq!(catalog.bar_searches.len(), 1);
+        let search = &catalog.bar_searches[0];
+        assert_eq!(search.id, "blitz.everything/search");
+        assert_eq!(search.plugin_id, "blitz.everything");
+        assert_eq!(search.wasm.as_ref(), b"\0asm\x01\0\0\0");
+        assert_eq!(search.permissions, [Permission::LocalIpc]);
+        assert!(search.bundled);
+        assert!(search.icon.is_some());
+        assert!(
+            catalog
+                .plugins
+                .iter()
+                .any(|p| p.id == "blitz.everything" && p.is_wasm)
+        );
+
+        // A known-shape manifest with an escaping wasm path or a duplicate id is invalid.
+        for invalid in [
+            manifest.replace(
+                "wasm = \"everything-search.wasm\"",
+                "wasm = \"../everything-search.wasm\"",
+            ),
+            format!(
+                "{manifest}\n[[contributes.bar_searches]]\nid = \"search\"\nname = \"Again\"\nwasm = \"again.wasm\""
+            ),
+            manifest.replace("icon = \"everything.svg\"", "icon = \"../everything.svg\""),
+        ] {
+            assert!(
+                matches!(
+                    Manifest::parse(&invalid),
+                    Err(ManifestError::BarSearch { .. } | ManifestError::Syntax(_))
+                        | Err(ManifestError::Icon(_))
+                ),
+                "{invalid:?} should not parse"
+            );
+        }
+
+        // On disk the icon must ship too, and a disabled plugin reads nothing.
+        let root = std::env::temp_dir().join(format!("blitz-bar-search-{}", std::process::id()));
+        let plugin_dir = root.join("blitz.everything");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&plugin_dir).expect("plugin dir");
+        fs::write(plugin_dir.join("plugin.toml"), manifest).expect("manifest");
+        let mut disabled = Catalog::default();
+        disabled.load_dir(&root, WINDOWS, |_| false);
+        assert!(disabled.skipped.is_empty(), "{:?}", disabled.skipped);
+        assert!(disabled.bar_searches.is_empty());
+        fs::write(plugin_dir.join("everything.svg"), b"<svg/>").expect("icon");
+        fs::write(
+            plugin_dir.join("everything-search.wasm"),
+            b"\0asm\x01\0\0\0",
+        )
+        .expect("wasm");
+        let mut enabled = Catalog::default();
+        enabled.load_dir(&root, WINDOWS, |_| true);
+        assert!(enabled.skipped.is_empty(), "{:?}", enabled.skipped);
+        assert_eq!(enabled.bar_searches.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn disabled_installed_plugins_skip_reading_payloads() {
+        let root =
+            std::env::temp_dir().join(format!("blitz-plugins-disabled-{}", std::process::id()));
+        let plugin_dir = root.join("example.demo");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&plugin_dir).expect("plugin dir");
+        fs::write(
+            plugin_dir.join("plugin.toml"),
+            r#"id = "example.demo"
+name = "Demo"
+version = "0.1.0"
+permissions = ["custom_tabs"]
+[compatibility]
+os = ["windows", "macos", "linux"]
+[[contributes.tabs]]
+id = "demo"
+name = "Demo"
+wasm = "demo.wasm"
+"#,
+        )
+        .expect("manifest");
+
+        let mut disabled = Catalog::default();
+        disabled.load_dir(&root, WINDOWS, |_| false);
+        assert!(disabled.skipped.is_empty(), "{:?}", disabled.skipped);
+        assert_eq!(disabled.plugins.len(), 1);
+        assert!(disabled.plugins[0].is_wasm);
+        assert!(disabled.tabs.is_empty());
+
+        let mut enabled = Catalog::default();
+        enabled.load_dir(&root, WINDOWS, |_| true);
+        assert!(matches!(
+            enabled.skipped.as_slice(),
+            [(id, Skip::Invalid(ManifestError::Tab { id: tab_id, .. }))]
+                if id == "example.demo" && tab_id == "demo"
+        ));
+        assert!(enabled.tabs.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -14,9 +14,9 @@ pub mod release;
 mod remote;
 mod runtime;
 
-pub use executable::install_executable;
-pub use large::LargeFile;
-pub use runtime::{runtime_pin, runtime_sha256};
+pub use executable::{Layer, Runtime, install_executable};
+pub use large::{Cancel, LargeFile};
+pub use runtime::{Parts, runtime_pin, runtime_sha256};
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -73,6 +73,8 @@ pub enum Error {
     },
     /// The cache could not be written.
     Io(io::Error),
+    /// The download was cancelled.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
@@ -82,6 +84,7 @@ impl fmt::Display for Error {
             Self::Archive(err) => write!(f, "the archive could not be read: {err}"),
             Self::Mismatch { .. } => f.write_str("the download did not match its pinned checksum"),
             Self::Io(err) => write!(f, "the file could not be saved: {err}"),
+            Self::Cancelled => f.write_str("the download was cancelled"),
         }
     }
 }

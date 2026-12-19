@@ -1,33 +1,32 @@
-//! The one download indicator: whatever `blitz-fetch` is fetching, as pills in the ribbon,
-//! filled with slanted stripes that move like a construction barrier.
-//!
-//! Element has no download status. The pill takes the place and type of Element's
-//! `SettingsWarning` but stays muted and inert, since nothing needs doing. The stripes follow
-//! the familiar striped progress bar (Bootstrap's `progress-bar-striped`, macOS's indeterminate
-//! bar): without a known size they fill the pill, with one they fill only the done part. Reduced
-//! motion keeps them still.
-//!
-//! Each pill has a fixed width, so the ribbon does not shift while a label changes, and its label
-//! is short and centered: "Downloading Nanbeige4.3 3B", with the bar itself showing how far it
-//! got. The filled part and its stripes are painted as paths clipped to the pill's rounded
-//! outline, because content masks in GPUI are rectangles and would leave square corners.
-
-use super::theme::Palette;
-use crate::Blitz;
+//! One striped progress track shared by all active transfers. Each occupies a horizontal
+//! band, clipped to the outer corners. Partial fills have a straight moving edge.
+use super::{
+    icons::{self, icon},
+    tabs::{TAB_LINE_HEIGHT, TabMetrics},
+    theme::Palette,
+};
+use crate::{
+    Blitz, Text,
+    builtin::{Builtin, Phase},
+};
+use blitz_settings::AiMode;
 use gpui::{
     AnyElement, Bounds, IntoElement, ParentElement, PathBuilder, Pixels, Point, SharedString,
-    Styled, Window, canvas, div, point, px,
+    Styled, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use std::time::{Duration, Instant};
 
-/// Wide enough for "Downloading" and a model's name; longer labels end in an ellipsis.
-const WIDTH: f32 = 200.;
-const HEIGHT: f32 = 20.;
+/// The onboarding track has its label outside the fill.
+const GATE_HEIGHT: f32 = 6.;
+/// Half the ribbon and a little more, so the gate reads as centered in the window.
+const GATE_LIFT: f32 = 40.;
 /// The distance between two stripes, and the width of one.
 const PERIOD: f32 = 8.;
 const STRIPE: f32 = 4.;
 /// How fast the stripes travel, in pixels per second.
 const SPEED: f32 = 16.;
+/// The room between the ribbon's track and what follows it, the window controls included.
+pub(super) const RIBBON_GAP: f32 = 12.;
 /// Checking a cached file takes a moment too; only longer work shows.
 const DELAY: Duration = Duration::from_millis(400);
 /// Straight pieces per rounded corner, enough for a smooth edge at the largest radius.
@@ -41,8 +40,8 @@ pub(crate) struct Download {
     pub progress: Option<f32>,
 }
 
-/// Everything being fetched for this window: fonts, managed shells, the built-in model and an
-/// update of Blitz itself.
+/// Everything being fetched for this window: fonts, managed shells, plugin tools, the built-in
+/// model and an update of Blitz itself.
 fn current(app: &Blitz, cx: &gpui::App) -> Vec<Download> {
     let mut downloads = Vec::new();
     let mut names: Vec<String> = app
@@ -52,21 +51,20 @@ fn current(app: &Blitz, cx: &gpui::App) -> Vec<Download> {
         .map(|name| name.to_string())
         .collect();
     names.extend(app.installing.iter().map(|(_, name)| name.clone()));
-    if !names.is_empty() {
-        downloads.push(Download {
-            label: label(app, &names.join(", ")),
-            progress: None,
-        });
-    }
+    names.extend(app.tool_downloads.iter().cloned());
+    downloads.extend(names.into_iter().map(|name| Download {
+        label: name.into(),
+        progress: None,
+    }));
     if let Some((name, done, total)) = app.builtin_download(cx) {
         downloads.push(Download {
-            label: label(app, &name),
+            label: name.into(),
             progress: share(done, total),
         });
     }
     if let Some((version, done, total)) = cx.global::<crate::update::Updater>().downloading() {
         downloads.push(Download {
-            label: label(app, &format!("Blitz {version}")),
+            label: format!("Blitz {version}").into(),
             progress: share(done, total),
         });
     }
@@ -82,7 +80,7 @@ fn share(done: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| (done as f32 / total as f32).clamp(0., 1.))
 }
 
-/// The pills, or nothing while nothing has been downloading for long.
+/// The shared track, or nothing while nothing has been downloading for long.
 pub(super) fn view(app: &mut Blitz, window: &mut Window, cx: &gpui::App) -> Option<AnyElement> {
     let downloads = current(app, cx);
     let now = Instant::now();
@@ -105,44 +103,159 @@ pub(super) fn view(app: &mut Blitz, window: &mut Window, cx: &gpui::App) -> Opti
     } else {
         (now.duration_since(since).as_secs_f32() * SPEED) % PERIOD
     };
+    let title = label(app, &names(&downloads));
+    let title = if downloads.len() > 1 {
+        format!("{} · {}", downloads.len(), title).into()
+    } else {
+        title
+    };
+    // As large as a tab, labelled like the active one: the shared tab metrics.
+    let metrics = TabMetrics::from_app(app);
     Some(
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(4.))
-            .mr(px(4.))
-            .children(downloads.into_iter().map(|d| pill(p, d, shift)))
+        track(p, downloads, title, shift, metrics.height, metrics)
+            .mr(px(RIBBON_GAP))
             .into_any_element(),
     )
 }
 
-fn pill(p: Palette, download: Download, shift: f32) -> AnyElement {
-    let radius = p.nested_radius().min(HEIGHT / 2.);
-    let fill = download.progress.unwrap_or(1.);
+fn names(downloads: &[Download]) -> String {
+    downloads
+        .iter()
+        .map(|d| d.label.as_ref())
+        .collect::<Vec<&str>>()
+        .join(", ")
+}
+
+/// The first-run gate: the Blitz mark, one thin track and a centered status line under it.
+/// The track is always there, striped across while the remaining work has no known size, so
+/// nothing shifts as downloads start and finish. With every size known, it fills by the
+/// average share done.
+pub(super) fn preparation(app: &mut Blitz, window: &mut Window, cx: &gpui::App) -> AnyElement {
+    let p = app.palette();
+    let metrics = TabMetrics::from_app(app);
+    let downloads = current(app, cx);
+    let now = Instant::now();
+    let since = *app.ui.downloads.get_or_insert(now);
+    let reduced = app.ui.reduced.unwrap_or(false);
+    if !reduced {
+        window.request_animation_frame();
+    }
+    let shift = if reduced {
+        0.
+    } else {
+        (now.duration_since(since).as_secs_f32() * SPEED) % PERIOD
+    };
+    let progress = overall(&downloads);
+    let builtin = cx.global::<Builtin>();
+    let status: SharedString = if !downloads.is_empty() {
+        label(app, &names(&downloads))
+    } else if app.ai_mode() == AiMode::Builtin && builtin.phase() == Phase::Starting {
+        let name = builtin.name().unwrap_or_default().to_owned();
+        app.format(Text::StartingModel, &[("name", &name)]).into()
+    } else {
+        SharedString::default()
+    };
+    let bar = Download {
+        label: SharedString::default(),
+        progress,
+    };
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .px(px(16.))
+        // Sit a little above the middle, which reads as centered under the ribbon.
+        .pb(px(GATE_LIFT))
+        .child(icon(icons::LOGO, 32., p.fg()))
+        .child(
+            div()
+                .mt(px(24.))
+                .w_full()
+                .max_w(px(metrics.width))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(metrics.font_size))
+                .line_height(px(TAB_LINE_HEIGHT))
+                .text_color(p.muted())
+                .child(track(
+                    p,
+                    vec![bar],
+                    SharedString::default(),
+                    shift,
+                    GATE_HEIGHT,
+                    metrics,
+                ))
+                // Wraps rather than cutting off a long list of names; one line stays reserved.
+                .child(
+                    div()
+                        .w_full()
+                        .min_h(px(TAB_LINE_HEIGHT))
+                        .text_center()
+                        .child(status),
+                ),
+        )
+        .into_any_element()
+}
+
+/// The average share done, when every transfer knows its size.
+fn overall(downloads: &[Download]) -> Option<f32> {
+    let shares = downloads
+        .iter()
+        .map(|d| d.progress)
+        .collect::<Option<Vec<f32>>>()?;
+    (!shares.is_empty()).then(|| shares.iter().sum::<f32>() / shares.len() as f32)
+}
+
+fn track(
+    p: Palette,
+    downloads: Vec<Download>,
+    title: SharedString,
+    shift: f32,
+    height: f32,
+    metrics: TabMetrics,
+) -> gpui::Div {
+    // The tab radius, capped only by this track's own height: at tab height the corners
+    // match a tab's, and the thin gate track keeps pill ends (square at a zero radius).
+    let radius = metrics.radius_at(height);
     let tint = p.accent().opacity(0.10);
     let stripes = p.accent().opacity(0.22);
     div()
         .relative()
         .flex_none()
-        .w(px(WIDTH))
-        .h(px(HEIGHT))
+        .w(px(metrics.width))
+        .max_w_full()
+        .h(px(height))
         .px(px(8.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(radius))
         .bg(p.hover())
-        .text_size(px(11.))
-        .text_color(p.muted())
+        .text_size(px(metrics.font_size))
+        .line_height(px(TAB_LINE_HEIGHT))
+        .text_color(p.active_fg())
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                    let shapes = Fill::new(size, radius, fill, shift);
-                    paint(window, bounds, std::slice::from_ref(&shapes.done), tint);
-                    paint(window, bounds, &shapes.stripes(), stripes);
+                    let band = size.1 / downloads.len() as f32;
+                    for (i, download) in downloads.iter().enumerate() {
+                        let shapes = Fill::band(
+                            size,
+                            radius,
+                            download.progress.unwrap_or(1.),
+                            shift,
+                            i as f32 * band,
+                            (i + 1) as f32 * band,
+                        );
+                        paint(window, bounds, std::slice::from_ref(&shapes.done), tint);
+                        paint(window, bounds, &shapes.stripes(), stripes);
+                    }
                 },
             )
             .absolute()
@@ -150,16 +263,17 @@ fn pill(p: Palette, download: Download, shift: f32) -> AnyElement {
             .left_0()
             .size_full(),
         )
-        .child(
-            div()
-                .relative()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(download.label),
-        )
-        .into_any_element()
+        .when(!title.is_empty(), |d| {
+            d.child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title),
+            )
+        })
 }
 
 /// Paints polygons, in coordinates relative to `bounds`, in one color.
@@ -194,13 +308,28 @@ struct Fill {
 }
 
 impl Fill {
-    fn new((width, height): (f32, f32), radius: f32, share: f32, shift: f32) -> Self {
+    fn band(
+        (width, height): (f32, f32),
+        radius: f32,
+        share: f32,
+        shift: f32,
+        top: f32,
+        bottom: f32,
+    ) -> Self {
         let pill = rounded(width, height, radius);
         let done_width = width * share.clamp(0., 1.);
         let done = if done_width <= 0. {
             Vec::new()
         } else {
-            clip(&rounded(done_width, height, radius), &pill)
+            clip(
+                &[
+                    (0., top),
+                    (done_width, top),
+                    (done_width, bottom),
+                    (0., bottom),
+                ],
+                &pill,
+            )
         };
         Self {
             done,
@@ -290,6 +419,10 @@ fn clip(subject: &[(f32, f32)], window: &[(f32, f32)]) -> Vec<(f32, f32)> {
 mod tests {
     use super::*;
 
+    /// The default maximum tab width, which the ribbon's track takes.
+    const WIDTH: f32 = 180.;
+    const HEIGHT: f32 = 26.;
+
     /// Whether every point lies inside the clockwise convex outline, give or take rounding.
     fn within(points: &[(f32, f32)], outline: &[(f32, f32)]) -> bool {
         points.iter().all(|&p| {
@@ -307,7 +440,7 @@ mod tests {
         let pill = rounded(WIDTH, HEIGHT, 7.);
         for share in [0.01, 0.3, 1.] {
             for shift in [0., 3., 7.9] {
-                let fill = Fill::new((WIDTH, HEIGHT), 7., share, shift);
+                let fill = Fill::band((WIDTH, HEIGHT), 7., share, shift, 0., HEIGHT);
                 assert!(within(&fill.done, &pill));
                 for band in fill.stripes() {
                     assert!(within(&band, &pill), "share {share}, shift {shift}");
@@ -318,7 +451,7 @@ mod tests {
 
     #[test]
     fn the_corners_are_rounded_and_the_stripes_reach_both_ends() {
-        let fill = Fill::new((WIDTH, HEIGHT), 7., 1., 0.);
+        let fill = Fill::band((WIDTH, HEIGHT), 7., 1., 0., 0., HEIGHT);
         // The top-left corner of the box is outside a rounded outline.
         assert!(!within(&[(0.2, 0.2)], &fill.done));
         let stripes = fill.stripes();
@@ -336,8 +469,69 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_fills_keep_square_inner_edges_and_separate_bands() {
+        // At the tab radius: the outer corners round like a tab, the inner edges stay square.
+        let upper = Fill::band((WIDTH, HEIGHT), 7., 0.5, 0., 0., 10.);
+        let lower = Fill::band((WIDTH, HEIGHT), 7., 0.3, 0., 10., HEIGHT);
+        assert!(upper.done.contains(&(WIDTH / 2., 0.)));
+        assert!(upper.done.contains(&(WIDTH / 2., 10.)));
+        assert!(upper.done.iter().all(|p| p.1 <= 10.));
+        assert!(lower.done.iter().all(|p| p.1 >= 10.));
+    }
+
+    #[test]
+    fn the_gate_shows_a_share_only_when_every_size_is_known() {
+        let d = |progress| Download {
+            label: SharedString::default(),
+            progress,
+        };
+        assert_eq!(overall(&[]), None);
+        assert_eq!(overall(&[d(Some(0.2)), d(None)]), None);
+        assert_eq!(overall(&[d(Some(0.2)), d(Some(0.6))]), Some(0.4));
+    }
+
+    #[test]
+    fn the_track_takes_the_tab_metrics_in_every_state() {
+        let metrics = TabMetrics {
+            width: WIDTH,
+            height: HEIGHT,
+            radius: 7.,
+            font_size: 12.,
+        };
+        // The ribbon track is a tab: its width, height, radius and font size.
+        assert_eq!(
+            (
+                metrics.width,
+                metrics.height,
+                metrics.radius_at(metrics.height),
+                metrics.font_size,
+            ),
+            (WIDTH, HEIGHT, 7., 12.)
+        );
+        // Square stays square, a large radius stays a pill at tab height, and the thin
+        // gate track caps the same radius at half its height.
+        assert_eq!(
+            TabMetrics {
+                radius: 0.,
+                ..metrics
+            }
+            .radius_at(HEIGHT),
+            0.
+        );
+        assert_eq!(
+            TabMetrics {
+                radius: 13.,
+                ..metrics
+            }
+            .radius_at(HEIGHT),
+            HEIGHT / 2.
+        );
+        assert_eq!(metrics.radius_at(GATE_HEIGHT), GATE_HEIGHT / 2.);
+    }
+
+    #[test]
     fn nothing_done_paints_nothing() {
-        let fill = Fill::new((WIDTH, HEIGHT), 7., 0., 0.);
+        let fill = Fill::band((WIDTH, HEIGHT), 7., 0., 0., 0., HEIGHT);
         assert!(fill.done.is_empty() && fill.stripes().is_empty());
     }
 }

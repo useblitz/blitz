@@ -1,0 +1,134 @@
+id = "blitz.xonsh"
+name = "Xonsh"
+version = "0.25.0"
+license = "BSD-2-Clause"
+description = "A private Xonsh installation with its own Python, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Xonsh publishes no standalone builds, so each package is a python-build-standalone CPython
+# with the pure-Python xonsh, prompt_toolkit, Pygments and wcwidth wheels from PyPI unpacked
+# into `site`. The entry is a copy of the interpreter named after the shell. Recompute the pins
+# with `cargo run -p blitz-fetch --example pin -- --runtime-archive URL --layer WHEEL site ...
+# --entry MEMBER ENTRY` on a case-sensitive file system: the Linux builds hold terminfo names
+# that differ only in case.
+#
+# The bootstrap runs isolated (-I) and writes no bytecode into the pinned runtime (-B): it moves
+# Python's cache into the profile, which also holds Xonsh's config, rc files and history. On
+# Windows it reports the directory through OSC 9;9, since Xonsh's OSC 7 URL has no slash before
+# the drive there.
+[[contributes.shells]]
+id = "xonsh"
+name = "Xonsh"
+description = "Python and the shell in one language. Pipe commands into Python and back."
+# Xonsh logo, the xonsh GitHub organization's avatar: https://avatars.githubusercontent.com/u/17418188
+icon = "xonsh.png"
+args = [
+  "-I", "-B", "-c",
+  '''
+import os, sys
+p = os.environ['BLITZ_SHELL_PROFILE']
+sys.path[:0] = [os.path.join(os.path.dirname(sys.prefix), 'site')]
+sys.pycache_prefix = os.path.join(p, 'pyc')
+sys.dont_write_bytecode = False
+os.environ.update(
+    XONSH_CONFIG_DIR=p,
+    XONSH_DATA_DIR=os.path.join(p, 'data'),
+    XONSHRC=os.path.join(p, 'rc.xsh'),
+    XONSHRC_DIR=os.path.join(p, 'rc.d'),
+)
+if os.name == 'nt':
+    import xonsh.prompt.env
+    def report_directory(**_):
+        out = sys.__stdout__
+        if out is not None and out.isatty():
+            out.write('\x1b]9;9;"' + os.getcwd() + '"\x1b\\')
+            out.flush()
+    xonsh.prompt.env.emit_osc7 = report_directory
+from xonsh.main import main
+main()
+'''
+]
+env = { BLITZ_SHELL_PROFILE = "${profile}" }
+
+[[contributes.shells.layers]]
+archive = "https://files.pythonhosted.org/packages/95/9c/9ec1d96d7837d4dc6b26b2e5aeaf994f726b4f767d7f1dcf355b15f7330c/xonsh-0.25.0-py313-none-any.whl"
+archive_sha256 = "959d4411c7552e69c01e878c6355865c19ef8068f700d9122f5943e8f3f6feb1"
+into = "site"
+
+[[contributes.shells.layers]]
+archive = "https://files.pythonhosted.org/packages/54/6f/84908cad2d6aa5144abcf7b42709fe4fdb459bc640ec7ac5786e7693dabc/prompt_toolkit-3.0.53-py3-none-any.whl"
+archive_sha256 = "01c0891d7f9237d5e339f7d3e42cdae80b7534abb1c7c0e3352efba6231492f2"
+into = "site"
+
+[[contributes.shells.layers]]
+archive = "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl"
+archive_sha256 = "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"
+into = "site"
+
+[[contributes.shells.layers]]
+archive = "https://files.pythonhosted.org/packages/d0/fa/11b9b721d6e4026b4552b5f344e1c115b08684bfb42824d790c060434799/wcwidth-0.9.6-py3-none-any.whl"
+archive_sha256 = "a1e564ff7fc57c735e8d798048c2be7ccad6f6e8caa5e2e44979ec56b98aa85c"
+into = "site"
+
+[[contributes.shells.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+archive_sha256 = "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+member = "python/python.exe"
+entry = "python/xonsh.exe"
+sha256 = "274dff0b8761e624c25141c8f3e9167dae2484cc7645055d367a277f58ce4557"
+runtime_sha256 = "d123b6d0ffa1a8ed14da452304bab6a052e54185ef5900b979b56b50dc76d26a"
+
+[[contributes.shells.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz"
+archive_sha256 = "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+member = "python/python.exe"
+entry = "python/xonsh.exe"
+sha256 = "05fcc62b0acf477e87c829d760a0d983ee27503e7f6eab8d1c4e00276708ecc6"
+runtime_sha256 = "314955cf921322bd326447218ee49e1edf90b7ed25ae7d553012b83cfe79dde1"
+
+[[contributes.shells.packages]]
+os = "macos"
+arch = "x86_64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz"
+archive_sha256 = "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0"
+member = "python/bin/python3.13"
+entry = "python/bin/xonsh"
+sha256 = "e980a76cc6ff378df352d8911870f8f143a7e09f3a2217f9f70de1d8b9d08de3"
+runtime_sha256 = "1eb19c423175c9e6fc1df49a4628177a06dfc9a8fdca33531fbbdd0b10d6ff70"
+
+[[contributes.shells.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
+archive_sha256 = "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
+member = "python/bin/python3.13"
+entry = "python/bin/xonsh"
+sha256 = "a0aa36c828963a644da9922a8a6a18c790c50f8bf7dc2a603f8a7c5327e92ac8"
+runtime_sha256 = "b24519f0caecdd5b70abee5f4fd4e9246b84c0be671eb7e1f14d1ebc1cb81cf9"
+
+[[contributes.shells.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+archive_sha256 = "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7"
+member = "python/bin/python3.13"
+entry = "python/bin/xonsh"
+sha256 = "c8408e4906cc521fa62f2cf9f4ec3f180251027ed1afe76d7d6128bc9d4bf9b5"
+runtime_sha256 = "dc5debacf6c69d2e0ae02acd2ddbfa904abf3936fe787ba465693f55463eb5e7"
+
+[[contributes.shells.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+archive_sha256 = "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d"
+member = "python/bin/python3.13"
+entry = "python/bin/xonsh"
+sha256 = "d489e883ca221eb56b901f43d7f66de2475740e873e71be9d0b0f1d4e2f621c2"
+runtime_sha256 = "2075971e81b9eca8ce6b0b420e1f9883b7a70f1bb48e7567a4fd316f6aaa6ea7"

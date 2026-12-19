@@ -1,0 +1,44 @@
+id = "blitz.vim-elflord"
+name = "Vim Elflord"
+version = "0.1.0"
+description = "A unified Vim Elflord theme for the Blitz interface and terminal."
+license = "MIT OR Apache-2.0"
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+
+[contributes.theme.ui]
+background = "#000000"
+foreground = "#00ffff"
+active_text = "#00ffff"
+muted = "#00a6a6"
+border = "#002e2e"
+hover = "#000f0f"
+active = "#001f1f"
+accent = "#00cdcd"
+danger = "#cd0000"
+warning = "#cdcd00"
+
+[contributes.theme.terminal]
+foreground = "#00ffff"
+cursor = "#00ffff"
+black = "#000000"
+white = "#e5e5e5"
+
+[contributes.theme.syntax]
+keyword = "#cd0000"
+string = "#00cd00"
+function = "#cdcd00"
+variable = "#0040f2"
+constant = "#cd00cd"
+type_name = "#00cdcd"
+comment = "#7f7f7f"
+
+[contributes.theme.bright]
+red = "#ff0000"
+green = "#00ff00"
+yellow = "#ffff00"
+blue = "#5c5cff"
+magenta = "#ff00ff"
+cyan = "#00ffff"
+white = "#ffffff"
