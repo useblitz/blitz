@@ -32,6 +32,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   and paging settings exported as `BAT_THEME`, `BAT_STYLE` and `BAT_PAGING` to new tabs.
   The theme defaults to the terminal's own colors, the style to bat's default, and paging
   to never, because Windows ships no `less` pager.
+- Give the try plugin settings for what the pinned try script reads: commit
+  automatically (`-y`, off by default, so try still asks first), no network access
+  (`-x`), one pattern excluded from its summary and commit (`-E`), and the shell it
+  runs commands with (`TRY_SHELL`). PowerShell (`& try`) and Xonsh startup wrappers
+  pass the configured flags before your own, so an explicit `-n` still wins; Nushell
+  cannot define a command named `try`, so there `^try` runs it without the settings.
 
 ## [0.2.0] - 2026-12-19
 
