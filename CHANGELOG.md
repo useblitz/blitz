@@ -4,6 +4,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Changed
+
+- Download large files, such as built-in models and update archives, with up to four parallel
+  range requests instead of one sequential stream. Completed segments are recorded next to
+  the partial file, so an interrupted transfer resumes where it stopped; older partial files
+  resume from their existing prefix. Servers that ignore ranges still fall back to a single
+  stream, and the full SHA-256 check before publication is unchanged.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
