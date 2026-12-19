@@ -359,6 +359,10 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.bat/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
         files: &[(
             "Geist.ttf",
@@ -1910,20 +1914,36 @@ mod tests {
             "blitz.hyperfine/hyperfine",
             "blitz.eza/eza",
             "blitz.direnv/direnv",
+            "blitz.bat/bat",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
         assert_eq!(
             tools(Os::Windows, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+            [
+                "blitz.hyperfine/hyperfine",
+                "blitz.direnv/direnv",
+                "blitz.bat/bat"
+            ]
         );
         assert_eq!(
             tools(Os::Macos, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+            [
+                "blitz.hyperfine/hyperfine",
+                "blitz.direnv/direnv",
+                "blitz.bat/bat"
+            ]
         );
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            let mut linux = all.to_vec();
-            linux.push("blitz.try/try");
-            assert_eq!(tools(Os::Linux, arch), linux);
+            assert_eq!(
+                tools(Os::Linux, arch),
+                [
+                    "blitz.hyperfine/hyperfine",
+                    "blitz.eza/eza",
+                    "blitz.direnv/direnv",
+                    "blitz.try/try",
+                    "blitz.bat/bat",
+                ]
+            );
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog

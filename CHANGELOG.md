@@ -12,6 +12,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+- Add bat 0.27.0 as an opt-in tool plugin for Windows, macOS and Linux, with theme, style
+  and paging settings exported as `BAT_THEME`, `BAT_STYLE` and `BAT_PAGING` to new tabs.
+  The theme defaults to the terminal's own colors, the style to bat's default, and paging
+  to never, because Windows ships no `less` pager.
 
 ## [0.2.0] - 2026-12-19
 

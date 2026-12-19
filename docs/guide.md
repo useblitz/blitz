@@ -124,6 +124,9 @@ before that finishes start without it.
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
 - [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
   its changes before committing them. It is available on Linux only.
+- [bat 0.27.0](https://github.com/sharkdp/bat) prints files with syntax highlighting and Git
+  markers. Its theme, style and paging can be set under **Settings → Plugins**; paging defaults
+  to never, because bat's default pager `less` is not part of Windows.
 
 ## Search and links
 

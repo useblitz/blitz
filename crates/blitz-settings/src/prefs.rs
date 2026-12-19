@@ -41,6 +41,7 @@ impl Prefs {
                 | "blitz.eza"
                 | "blitz.direnv"
                 | "blitz.try"
+                | "blitz.bat"
         )
     }
 
@@ -158,6 +159,7 @@ mod tests {
             "blitz.eza",
             "blitz.direnv",
             "blitz.try",
+            "blitz.bat",
         ] {
             assert!(!Prefs::default().plugin_enabled(id));
             assert!(!prefs.plugin_enabled(id));
