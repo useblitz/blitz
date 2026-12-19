@@ -1,0 +1,111 @@
+id = "blitz.hollywood"
+name = "hollywood"
+version = "1.26.0"
+license = "MIT OR Apache-2.0"
+description = "Fills the terminal with Hollywood-style technobabble in tmux panes, and needs tmux or byobu plus helper programs such as atop, bat, cmatrix, figlet, htop, jp2a, mplayer, pv, speedometer and tree."
+
+# hollywood is a bash script that execs the widgets beside it, so it needs a POSIX system.
+[compatibility]
+os = ["linux"]
+arch = ["x86_64", "aarch64"]
+
+# The 1.26 tag archive from https://github.com/dustinkirkland/hollywood, Apache-2.0. GitHub
+# tag archives have no recorded digest, so the archive pin is from two identical downloads.
+# The whole tree installs pinned by runtime_sha256, because bin/hollywood execs the widgets in
+# lib/hollywood beside it, and the map and mplayer widgets read share/hollywood beside them.
+[[contributes.tools]]
+id = "hollywood"
+name = "hollywood"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/dustinkirkland/hollywood/archive/refs/tags/1.26.tar.gz"
+archive_sha256 = "badc452c9b483ed35f0640ab4841ac4779153dfd291ae69bfecff72cd035e3ee"
+member = "hollywood-1.26/bin/hollywood"
+sha256 = "2c07853cdb44edc7f3a002104a0d9f17418ea76e6ff3fca7a9cd0e01cca18eea"
+runtime_sha256 = "ec586478e1ce39fd98214fe429f704c93a75ad1a8dc42de09d67b9cd88ad44d9"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/dustinkirkland/hollywood/archive/refs/tags/1.26.tar.gz"
+archive_sha256 = "badc452c9b483ed35f0640ab4841ac4779153dfd291ae69bfecff72cd035e3ee"
+member = "hollywood-1.26/bin/hollywood"
+sha256 = "2c07853cdb44edc7f3a002104a0d9f17418ea76e6ff3fca7a9cd0e01cca18eea"
+runtime_sha256 = "ec586478e1ce39fd98214fe429f704c93a75ad1a8dc42de09d67b9cd88ad44d9"
+
+# hollywood takes only -s/--splits and -d/--delay; `auto` passes nothing, so the script keeps
+# its own defaults (twice the processor count of splits, a delay of 10).
+[[contributes.settings]]
+key = "splits"
+name = "Splits"
+description = "How many panes hollywood opens, unless automatic."
+kind = "choice"
+default = "auto"
+choices = [
+  { value = "auto", label = "Automatic" },
+  { value = "1", label = "1" },
+  { value = "2", label = "2" },
+  { value = "3", label = "3" },
+  { value = "4", label = "4" },
+  { value = "6", label = "6" },
+  { value = "8", label = "8" },
+  { value = "12", label = "12" },
+]
+
+[[contributes.settings]]
+key = "delay"
+name = "Delay"
+description = "Seconds between reshuffling hollywood's panes, unless automatic."
+kind = "choice"
+default = "auto"
+choices = [
+  { value = "auto", label = "Automatic" },
+  { value = "1", label = "1 second" },
+  { value = "5", label = "5 seconds" },
+  { value = "10", label = "10 seconds" },
+  { value = "30", label = "30 seconds" },
+  { value = "60", label = "60 seconds" },
+]
+
+# The wrappers shadow the PATH entry so the settings reach hollywood ahead of the user's own
+# arguments, which stay last and win if both name the same option (the last one parsed does).
+[[contributes.shell_init]]
+shells = ["blitz.powershell/pwsh"]
+script = '''
+function hollywood {
+    $hollywood_flags = @()
+    if ('${setting:splits}' -ne 'auto') { $hollywood_flags += @('-s', '${setting:splits}') }
+    if ('${setting:delay}' -ne 'auto') { $hollywood_flags += @('-d', '${setting:delay}') }
+    & '${tool:hollywood}' @hollywood_flags @args
+}
+'''
+
+[[contributes.shell_init]]
+shells = ["blitz.nushell/nu"]
+script = '''
+def hollywood [--splits(-s): string, --delay(-d): string, ...rest: string] {
+    mut flags = []
+    if '${setting:splits}' != 'auto' { $flags = $flags ++ ['-s', '${setting:splits}'] }
+    if '${setting:delay}' != 'auto' { $flags = $flags ++ ['-d', '${setting:delay}'] }
+    if $splits != null { $flags = $flags ++ ['-s', $splits] }
+    if $delay != null { $flags = $flags ++ ['-d', $delay] }
+    ^'${tool:hollywood}' ...$flags ...$rest
+}
+'''
+
+[[contributes.shell_init]]
+shells = ["blitz.xonsh/xonsh"]
+script = '''
+def hollywood(args):
+    flags = []
+    if '${setting:splits}' != 'auto':
+        flags += ['-s', '${setting:splits}']
+    if '${setting:delay}' != 'auto':
+        flags += ['-d', '${setting:delay}']
+    import subprocess
+    subprocess.run(['${tool:hollywood}'] + flags + list(args))
+
+aliases['hollywood'] = hollywood
+'''

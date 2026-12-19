@@ -1153,12 +1153,17 @@ impl Manifest {
                     os: package.os,
                     arch: Some(package.arch),
                 };
+                // A runtime pin installs the archive's whole tree, like a portable shell:
+                // it needs the member the pinned tree is searched for and a valid pin.
                 if !self.supports(target)
                     || !targets.insert((package.os, package.arch))
                     || !package.valid_source()
                     || package.member.as_deref().is_some_and(|m| m.contains('\\'))
-                    || package.runtime_sha256.is_some()
                     || package.entry.is_some()
+                    || package
+                        .runtime_sha256
+                        .as_deref()
+                        .is_some_and(|pin| !valid_pin(pin) || package.member.is_none())
                 {
                     return Err(fail("has invalid or ambiguous packages"));
                 }
@@ -1523,9 +1528,15 @@ mod tests {
                 "https://example.com/eza-arm64",
                 "https://example.com/eza?raw",
             ),
+            ("member = \"eza\"", "member = \"eza\"\nentry = \"eza-copy\""),
+            // A runtime pin needs a member in an archive and a valid pin.
+            (
+                "archive = \"https://example.com/eza-arm64\"",
+                "archive = \"https://example.com/eza-arm64\"\nruntime_sha256 = \"{a}\"",
+            ),
             (
                 "member = \"eza\"",
-                "member = \"eza\"\nruntime_sha256 = \"{a}\"",
+                "member = \"eza\"\nruntime_sha256 = \"xyz\"",
             ),
             ("arch = \"aarch64\"", "arch = \"x86_64\""),
         ] {
@@ -1536,6 +1547,30 @@ mod tests {
             );
         }
         assert!(Manifest::parse(&manifest("os = [\"windows\"]", &tool)).is_err());
+    }
+
+    #[test]
+    fn a_tool_may_install_a_whole_archive_tree() {
+        // Arrange: a tool whose program needs the files beside it, pinned as one tree.
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let tool = format!(
+            "[[contributes.tools]]\nid = \"hollywood\"\nname = \"hollywood\"\n\
+             [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
+             archive = \"https://example.com/hollywood.tar.gz\"\narchive_sha256 = \"{a}\"\n\
+             member = \"hollywood-1.26/bin/hollywood\"\nsha256 = \"{b}\"\n\
+             runtime_sha256 = \"{c}\""
+        );
+        let linux = "os = [\"linux\"]";
+        // Act
+        let plugin = Manifest::parse(&manifest(linux, &tool)).expect("valid tree tool");
+        // Assert: the member sits in a folder of the tree, as a portable runtime's does.
+        let package = &plugin.contributes.tools[0].packages[0];
+        assert_eq!(package.runtime_sha256.as_deref(), Some(c.as_str()));
+        assert_eq!(package.program(), Some("hollywood-1.26/bin/hollywood"));
+        assert_eq!(
+            package.archive_member(),
+            Some((a.as_str(), "hollywood-1.26/bin/hollywood"))
+        );
     }
 
     #[test]
