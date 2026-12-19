@@ -28,9 +28,9 @@ use std::{
 
 pub use blitz_core::Launch;
 pub use manifest::{
-    BarSearchSpec, Compatibility, Contributions, FontFileSpec, FontKind, FontSpec, LayerSpec,
-    LocalizationSpec, Manifest, ManifestError, ModelSpec, Package, Permission, RuntimeSpec,
-    ShellSpec, SoundSpec, TabSpec, ToolSpec,
+    BarSearchSpec, ChoiceSpec, Compatibility, Contributions, FontFileSpec, FontKind, FontSpec,
+    LayerSpec, LocalizationSpec, Manifest, ManifestError, ModelSpec, Package, Permission,
+    RuntimeSpec, SettingKind, SettingSpec, ShellInitSpec, ShellSpec, SoundSpec, TabSpec, ToolSpec,
 };
 pub use platform::{Arch, Os, Platform};
 
@@ -483,6 +483,12 @@ pub struct Shell {
     pub icon: Option<Icon>,
     /// The resolved program, arguments and environment.
     pub launch: Launch,
+    /// File extension of the generated init file this shell sources at startup, such as
+    /// `ps1`. `None` means the shell takes no plugin init snippets.
+    pub init: Option<String>,
+    /// The shell's profile folder: where `${profile}` expands, and where the generated
+    /// init file is written. Empty when no data folder is known.
+    pub profile: PathBuf,
     /// Installation to prepare before handing a launch to the server.
     pub managed: Option<ManagedProgram>,
 }
@@ -734,6 +740,10 @@ pub struct PluginInfo {
     pub is_wasm: bool,
     /// Whether this plugin puts command-line tools on `PATH`.
     pub has_tools: bool,
+    /// User settings this plugin declares, shown under its row in Settings.
+    pub settings: Vec<SettingSpec>,
+    /// Startup snippets this plugin sources into the shells it names.
+    pub shell_init: Vec<ShellInitSpec>,
     /// Optional SVG/PNG icon bytes for the plugin itself (taken from its first tab or shell).
     pub icon: Option<OwnedIcon>,
 }
@@ -928,6 +938,8 @@ impl Catalog {
                 permissions: manifest.permissions.clone(),
                 is_wasm,
                 has_tools: !tools.is_empty(),
+                settings: manifest.contributes.settings.clone(),
+                shell_init: manifest.contributes.shell_init.clone(),
                 icon: plugin_icon,
             });
             self.tabs.extend(tabs);
@@ -991,6 +1003,8 @@ impl Catalog {
                         permissions: manifest.permissions.clone(),
                         is_wasm,
                         has_tools: !tools.is_empty(),
+                        settings: manifest.contributes.settings.clone(),
+                        shell_init: manifest.contributes.shell_init.clone(),
                         icon: plugin_icon,
                     });
                     catalog.tools.extend(tools);
@@ -1243,11 +1257,17 @@ fn contributions(
         };
         let mut args = spec.args.clone();
         let mut env = spec.env.clone();
-        let (path, managed) = if spec.packages.is_empty() {
+        let (path, managed, profile) = if spec.packages.is_empty() {
             let Some(path) = spec.program.iter().find_map(|p| program(p)) else {
                 continue;
             };
-            (path, None)
+            // A system shell has no managed profile, but the generated init file still
+            // lives under the same per-shell profile folder a managed one would use.
+            let profile = blitz_fetch::Store::data_dir()
+                .and_then(|data| std::path::absolute(data).ok())
+                .map(|data| data.join("profiles").join(&manifest.id).join(&spec.id))
+                .unwrap_or_default();
+            (path, None, profile)
         } else {
             let Some(package) = spec
                 .packages
@@ -1286,8 +1306,9 @@ fn contributions(
                     package: package.clone(),
                     layers: spec.layers.clone(),
                     program: path,
-                    profile,
+                    profile: profile.clone(),
                 }),
+                profile,
             )
         };
         shells.push(Shell {
@@ -1296,6 +1317,8 @@ fn contributions(
             description: spec.description.clone(),
             icon,
             managed,
+            init: spec.init.clone(),
+            profile,
             launch: Launch {
                 program: path,
                 args,

@@ -171,9 +171,21 @@ pub fn apply(launch: &mut Launch, bin_dir: Option<&Path>) {
     if let Some(dir) = bin_dir {
         prepend_path(&mut launch.env, dir);
     }
-    if is_nushell(&launch.program) && !has_nushell_command(&launch.args) {
-        launch.args.push("-e".into());
-        launch.args.push(NUSHELL_OPEN_WRAPPER.into());
+    if is_nushell(&launch.program) && !has_nushell_wrapper(&launch.args) {
+        // One -e holds both definitions: a launch may already carry one for Blitz's own
+        // startup work, so extend that command instead of adding a second -e.
+        if let Some(command) = launch
+            .args
+            .iter_mut()
+            .skip_while(|arg| !matches!(arg.as_str(), "-e" | "--execute"))
+            .nth(1)
+        {
+            command.push_str("; ");
+            command.push_str(NUSHELL_OPEN_WRAPPER);
+        } else if !has_nushell_command(&launch.args) {
+            launch.args.push("-e".into());
+            launch.args.push(NUSHELL_OPEN_WRAPPER.into());
+        }
     }
 }
 
@@ -234,6 +246,10 @@ fn is_nushell(program: &Path) -> bool {
 fn has_nushell_command(args: &[String]) -> bool {
     args.iter()
         .any(|arg| matches!(arg.as_str(), "-c" | "--commands" | "-e" | "--execute"))
+}
+
+fn has_nushell_wrapper(args: &[String]) -> bool {
+    args.iter().any(|arg| arg.contains(NUSHELL_OPEN_WRAPPER))
 }
 
 #[cfg(test)]
@@ -304,6 +320,23 @@ mod tests {
         };
         apply(&mut script, None);
         assert_eq!(script.args, ["-c", "echo hi"]);
+
+        // An existing -e keeps its command and gains the wrapper in the same command.
+        let mut sourced = Launch {
+            program: PathBuf::from("nu"),
+            args: vec!["-e".into(), "source $env.BLITZ_SHELL_INIT".into()],
+            ..Launch::default()
+        };
+        apply(&mut sourced, None);
+        assert_eq!(
+            sourced.args,
+            [
+                "-e",
+                &format!("source $env.BLITZ_SHELL_INIT; {NUSHELL_OPEN_WRAPPER}")
+            ]
+        );
+        apply(&mut sourced, None);
+        assert_eq!(sourced.args.len(), 2);
     }
 
     #[test]

@@ -4,6 +4,15 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Let plugins declare user settings (`[[contributes.settings]]`: toggle, choice or text,
+  with an optional environment variable each) shown as real controls under the plugin's
+  row in Settings > Plugins, stored in `prefs.json` and applied to new tabs, and startup
+  snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
+  `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
+  key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

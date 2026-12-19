@@ -48,6 +48,8 @@ pub(super) enum Command {
     OpenPluginTab(usize),
     SettingsFile,
     Setting(crate::settings::Field, usize),
+    /// Chooses one value of a plugin setting: plugin index, setting index, choice index.
+    PluginSetting(usize, usize, usize),
     Category(usize),
     /// Splits the focused pane toward a side.
     Split(Side),
@@ -240,7 +242,10 @@ impl Menu {
     pub fn setting_choices(&self) -> bool {
         (self.query.is_some() && self.bar.is_none())
             || self.items.first().is_some_and(|item| {
-                matches!(item.command, Command::Setting(..) | Command::Category(_))
+                matches!(
+                    item.command,
+                    Command::Setting(..) | Command::PluginSetting(..) | Command::Category(_)
+                )
             })
     }
 
@@ -729,6 +734,33 @@ impl Blitz {
         menu
     }
 
+    /// The checked menu for one plugin choice setting, anchored like the settings choices.
+    pub fn plugin_choices(
+        &self,
+        plugin_index: usize,
+        setting_index: usize,
+        plugin: &blitz_plugins::PluginInfo,
+        setting: &blitz_plugins::SettingSpec,
+        position: Point<Pixels>,
+    ) -> Menu {
+        let current = self.plugin_setting_value(&plugin.id, setting);
+        let items = setting
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(i, choice)| {
+                let mut item = Item::new(
+                    Command::PluginSetting(plugin_index, setting_index, i),
+                    choice.label.clone(),
+                    "",
+                );
+                item.checked = choice.value == current;
+                item
+            })
+            .collect();
+        Menu::select(position, items)
+    }
+
     /// The ready update: which version and what a restart does to running shells, then the
     /// restart itself. Nothing while no update is ready.
     pub fn update_menu(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<Menu> {
@@ -1009,6 +1041,9 @@ impl Blitz {
                 if let Some(menu) = &mut self.menu {
                     menu.check(command);
                 }
+            }
+            PluginSetting(plugin_index, setting_index, choice_index) => {
+                self.choose_plugin_setting(plugin_index, setting_index, choice_index, cx);
             }
             Category(group) => self.settings.select_group(group),
             Rename(id) => self.dispatch(Action::Rename(id), w, cx),

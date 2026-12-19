@@ -6,7 +6,11 @@ use crate::{
 };
 use blitz_settings::{AiMode, AntiAliasing, CursorStyle, Level, Settings};
 use gpui::{Context, Pixels, Point, ScrollHandle};
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
 pub const SETTINGS: TabId = TabId(0);
 
@@ -495,6 +499,10 @@ pub enum Target {
     PluginSwitch(usize),
     PluginPermission(usize, blitz_plugins::Permission),
     PluginRemove(usize),
+    /// A plugin setting's control, by catalog plugin index and setting index.
+    PluginSetting(usize, usize),
+    /// Resets one plugin setting to its declared default.
+    PluginSettingReset(usize, usize),
     /// Checks for an update on the Updates page, or restarts into the ready one.
     Update,
     Control(Field),
@@ -510,6 +518,10 @@ pub struct Page {
     pub keyboard_navigation: bool,
     pub query: TextEdit,
     pub draft: Option<(Field, TextEdit)>,
+    /// The text being edited for a plugin setting, by plugin and setting index.
+    pub plugin_draft: Option<((usize, usize), TextEdit)>,
+    /// Where each plugin choice control sits, for anchoring its menu.
+    pub plugin_anchors: HashMap<(usize, usize), Rc<Cell<Point<Pixels>>>>,
     pub plugin_repo: TextEdit,
     pub plugin_installing: bool,
     pub plugin_status: Option<(bool, String)>,
@@ -534,6 +546,8 @@ impl Default for Page {
             keyboard_navigation: false,
             query: TextEdit::new(String::new()),
             draft: None,
+            plugin_draft: None,
+            plugin_anchors: HashMap::new(),
             plugin_repo: TextEdit::new(String::new()),
             plugin_installing: false,
             plugin_status: None,
@@ -607,6 +621,7 @@ impl Page {
     pub fn focus_search(&mut self) {
         self.setup = None;
         self.draft = None;
+        self.plugin_draft = None;
         self.focus = Target::Search;
         self.query.move_to(0, false);
         self.query.move_to(self.query.text.len(), true);
@@ -617,6 +632,7 @@ impl Page {
             && self.focus != Target::Search
             && self.focus != Target::PluginInstall
             && self.draft.is_none()
+            && self.plugin_draft.is_none()
             && text.chars().any(|c| !c.is_control())
         {
             self.focus_search();
@@ -628,6 +644,7 @@ impl Page {
         self.query = TextEdit::new(String::new());
         self.focus = Target::Idle;
         self.draft = None;
+        self.plugin_draft = None;
         self.scroll.set_offset(Point::default());
     }
     pub fn value(&self, field: Field, s: &Settings) -> String {
@@ -648,6 +665,7 @@ impl Page {
 
 impl Blitz {
     pub fn commit_setting(&mut self, cx: &mut Context<Self>) {
+        self.commit_plugin_draft(cx);
         if let Some((field, edit)) = self.settings.draft.take() {
             let value = edit.text.trim().to_owned();
             if value != self.settings.value(field, &self.config.settings) {
@@ -655,6 +673,67 @@ impl Blitz {
             }
             cx.notify();
         }
+    }
+    /// Commits a plugin text setting being edited (Enter or blur); Escape cancels instead
+    /// by dropping the draft without calling this.
+    pub fn commit_plugin_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(((plugin_index, setting_index), edit)) = self.settings.plugin_draft.take() {
+            let value = edit.text.trim().to_owned();
+            if let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
+                && value != self.plugin_setting_value(&plugin.id, &setting)
+            {
+                self.save_plugin_setting(&plugin.id, &setting, value, cx);
+            }
+            cx.notify();
+        }
+    }
+    /// One plugin setting by catalog and setting index, cloned for use across borrows.
+    pub fn plugin_setting_at(
+        &self,
+        plugin_index: usize,
+        setting_index: usize,
+    ) -> Option<(blitz_plugins::PluginInfo, blitz_plugins::SettingSpec)> {
+        let plugin = self.shells.plugins.get(plugin_index)?;
+        let setting = plugin.settings.get(setting_index)?;
+        Some((plugin.clone(), setting.clone()))
+    }
+    /// Stores one plugin setting in prefs, off the UI thread like other menu choices.
+    /// Storing the declared default removes the stored entry.
+    pub fn save_plugin_setting(
+        &mut self,
+        plugin_id: &str,
+        setting: &blitz_plugins::SettingSpec,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.config
+            .prefs
+            .set_plugin_setting(plugin_id, &setting.key, &value, &setting.default);
+        self.config.save_prefs(cx);
+    }
+    /// Whether a plugin setting stands away from its declared default (Reset shows then).
+    pub fn plugin_setting_changed(
+        &self,
+        plugin_id: &str,
+        setting: &blitz_plugins::SettingSpec,
+    ) -> bool {
+        self.plugin_setting_value(plugin_id, setting) != setting.default
+    }
+    pub fn choose_plugin_setting(
+        &mut self,
+        plugin_index: usize,
+        setting_index: usize,
+        choice_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
+            && let Some(choice) = setting.choices.get(choice_index)
+            && choice.value != self.plugin_setting_value(&plugin.id, &setting)
+        {
+            let value = choice.value.clone();
+            self.save_plugin_setting(&plugin.id, &setting, value, cx);
+        }
+        cx.notify();
     }
     pub fn choose_setting(&mut self, field: Field, index: usize, cx: &mut Context<Self>) {
         let options = field.options(self);
@@ -720,6 +799,48 @@ impl Blitz {
             }
             Target::File => self.open_settings_file(cx),
             Target::PluginInstall => {}
+            Target::PluginSetting(plugin_index, setting_index) => {
+                let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
+                else {
+                    return;
+                };
+                use blitz_plugins::SettingKind;
+                match setting.kind {
+                    SettingKind::Toggle => {
+                        let on = self.plugin_setting_value(&plugin.id, &setting) == "true";
+                        let next = (!on).to_string();
+                        self.save_plugin_setting(&plugin.id, &setting, next, cx);
+                    }
+                    SettingKind::Text => {
+                        let value = self.plugin_setting_value(&plugin.id, &setting);
+                        self.settings.plugin_draft =
+                            Some(((plugin_index, setting_index), TextEdit::new(value)));
+                    }
+                    SettingKind::Choice => {
+                        let anchor = self
+                            .settings
+                            .plugin_anchors
+                            .entry((plugin_index, setting_index))
+                            .or_default()
+                            .get();
+                        self.menu = Some(self.plugin_choices(
+                            plugin_index,
+                            setting_index,
+                            &plugin,
+                            &setting,
+                            anchor,
+                        ));
+                    }
+                }
+            }
+            Target::PluginSettingReset(plugin_index, setting_index) => {
+                self.settings.focus = Target::PluginSetting(plugin_index, setting_index);
+                if let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
+                {
+                    let default = setting.default.clone();
+                    self.save_plugin_setting(&plugin.id, &setting, default, cx);
+                }
+            }
             Target::Plugin(index)
             | Target::PluginSwitch(index)
             | Target::PluginPermission(index, _)
@@ -798,7 +919,12 @@ impl Blitz {
             .plugins
             .iter()
             .enumerate()
-            .filter(|(_, plugin)| plugin.is_wasm || plugin.has_tools || !plugin.is_bundled())
+            .filter(|(_, plugin)| {
+                plugin.is_wasm
+                    || plugin.has_tools
+                    || !plugin.settings.is_empty()
+                    || !plugin.is_bundled()
+            })
     }
     pub fn focus_next_setting(&mut self, back: bool) {
         let mut order = if self.settings.setup.is_some() {
@@ -840,6 +966,12 @@ impl Blitz {
                 if self.settings.open_plugins.contains(&plugin.id) {
                     let permissions = plugin.permissions.iter().filter(|p| p.is_implemented());
                     order.extend(permissions.map(|&p| Target::PluginPermission(index, p)));
+                    for (setting_index, setting) in plugin.settings.iter().enumerate() {
+                        order.push(Target::PluginSetting(index, setting_index));
+                        if self.plugin_setting_changed(&plugin.id, setting) {
+                            order.push(Target::PluginSettingReset(index, setting_index));
+                        }
+                    }
                     if !plugin.is_bundled() {
                         order.push(Target::PluginRemove(index));
                     }
@@ -875,6 +1007,8 @@ impl Blitz {
             Target::Plugin(i)
             | Target::PluginSwitch(i)
             | Target::PluginPermission(i, _)
+            | Target::PluginSetting(i, _)
+            | Target::PluginSettingReset(i, _)
             | Target::PluginRemove(i) => {
                 if let Some(row) = self.managed_plugins().position(|(index, _)| index == i) {
                     self.settings.scroll.scroll_to_item(row + 2);

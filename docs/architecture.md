@@ -198,6 +198,59 @@ and a launch prepends the folders of installed tools to `PATH`. Tabs opened befo
 finishes start without that tool. A failed setup is reported in Settings and retried with the
 next tab.
 
+A plugin that contributes tools (or any plugin) may also declare user settings and shell
+startup snippets. A setting is a `[[contributes.settings]]` table with a snake-case `key`
+(unique in the plugin), a `name` label, an optional one-line `description`, a `kind` of
+`toggle`, `choice` or `text`, and a string `default` (`"true"`/`"false"` for a toggle, one
+of the choices for a choice). A choice lists `choices` of `{ value, label }` pairs; toggles
+and text must not. Any setting may name an `env` variable exported to new tabs while the
+plugin is on: a toggle exports `env_on` (default `"1"`) while on and `env_off` while off,
+where an empty or missing off value leaves the variable unset; a choice exports its value;
+empty text leaves it unset. `env` must be a valid variable name, and `env_on`/`env_off`
+are toggle-only and need an `env`. Settings appear in Settings > Plugins under the
+plugin's expandable row, after its permissions, as the same switch, checked choice menu
+and inline text edit the other settings rows use, with a Reset beside a value away from
+its default. A plugin with settings appears in that list even without tools or tabs.
+Values live in `prefs.json` as `plugin_settings` (plugin id, then key, then string);
+storing the default removes the entry, unknown keys are ignored, and a stored choice
+outside its list falls back to the default. Changes apply to new tabs.
+
+A `[[contributes.shell_init]]` table hooks a snippet into startup: `shells` names Blitz
+shell ids such as `blitz.powershell/pwsh`, `script` is the snippet in that shell's
+language, and an optional `when` names a toggle setting of the same plugin that must be
+on. Placeholders in `script` expand at launch: `${tool:<id>}` becomes the absolute path
+of that tool's installed program (quoting it safely for the shell is the plugin author's
+job) and `${setting:<key>}` becomes the setting's current value; either may be qualified
+as `<plugin-id>/<id>` for another plugin. Parse-time validation rejects unknown kinds,
+duplicate keys, a choice default outside its choices, choices on a non-choice, invalid
+env names, a `when` naming an unknown or non-toggle setting, and placeholders naming
+unknown tools or settings of the same plugin. At launch, for every switched-on plugin
+whose tools are installed, Blitz exports the setting variables, collects the snippets
+for the shell being launched in plugin order (skipping a snippet whose tool is not
+installed yet), and writes their concatenation to `blitz-init.<ext>` in that shell's
+profile folder, rewriting it only when the content changes, and sets `BLITZ_SHELL_INIT`
+to it; with no snippets the file is removed and the variable left unset. The write is
+done synchronously on the launch path because the environment must name the file before
+the shell starts; it is one small file, read, compared and written only on change.
+
+Each shell declares whether it takes snippets with `init = "<ext>"` on its
+`[[contributes.shells]]` entry and sources the file in its own startup:
+
+- PowerShell 7 and Windows PowerShell 5.1 dot-source `$env:BLITZ_SHELL_INIT` after the
+  user profile and before `$__BlitzPrompt = ${function:prompt}`, so Blitz's OSC 9;9
+  wrapper still wraps a prompt the snippets installed, such as Starship's.
+- Nushell runs an interactive `-e` after `--config-home` has loaded the user's own
+  `config.nu` and `env.nu`: `if $env.BLITZ_SHELL_INIT? != null { source
+  $env.BLITZ_SHELL_INIT }`. This keeps the user's config working untouched (unlike a
+  replacement `--config` file) and needs no XDG redirection for vendor autoload dirs.
+  The `open` forwarding definition is appended to this same `-e` command.
+- Xonsh's bootstrap is plain Python and cannot run Xonsh syntax, so it copies the file
+  into `rc.d` in the profile, which Xonsh sources in Xonsh mode after `rc.xsh`, and
+  removes the copy once no snippet names a file.
+- Command Prompt declares no `init`: it has no sourced startup file Blitz can hook, so
+  snippets never apply there, though its tools still land on `PATH` and its setting
+  variables are still exported.
+
 ### Ask AI
 
 `blitz-ai` speaks the OpenAI-compatible protocol and knows nothing of GPUI or settings. The

@@ -23,6 +23,10 @@ pub struct Prefs {
     /// Explicit per-plugin permission overrides (`plugin_id -> permission_key -> granted`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_permissions: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Per-plugin setting values (`plugin_id -> setting_key -> value`). A value equal to
+    /// the setting's declared default is not stored, so absence means the default.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Prefs {
@@ -86,6 +90,33 @@ impl Prefs {
     pub fn forget_plugin(&mut self, plugin_id: &str) {
         self.clear_plugin_choice(plugin_id);
         self.plugin_permissions.remove(plugin_id);
+        self.plugin_settings.remove(plugin_id);
+    }
+
+    /// The stored value of one plugin setting, or `None` when it stands at its default.
+    pub fn plugin_setting(&self, plugin_id: &str, key: &str) -> Option<&str> {
+        self.plugin_settings
+            .get(plugin_id)
+            .and_then(|settings| settings.get(key))
+            .map(String::as_str)
+    }
+
+    /// Stores one plugin setting value. Storing the declared `default` removes the entry,
+    /// and an empty plugin map is dropped, so `prefs.json` stays free of defaults.
+    pub fn set_plugin_setting(&mut self, plugin_id: &str, key: &str, value: &str, default: &str) {
+        if value == default {
+            if let Some(settings) = self.plugin_settings.get_mut(plugin_id) {
+                settings.remove(key);
+                if settings.is_empty() {
+                    self.plugin_settings.remove(plugin_id);
+                }
+            }
+            return;
+        }
+        self.plugin_settings
+            .entry(plugin_id.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value.to_owned());
     }
 
     /// Reads preferences. A missing, unreadable or malformed file means none are set, because
@@ -138,6 +169,35 @@ mod tests {
             prefs.forget_plugin(id);
             assert!(!prefs.plugin_enabled(id));
         }
+    }
+
+    #[test]
+    fn plugin_settings_store_non_defaults_and_forget_with_the_plugin() {
+        // Arrange
+        let mut prefs = Prefs::default();
+        // Act
+        prefs.set_plugin_setting("blitz.bat", "theme", "GitHub", "ansi");
+        prefs.set_plugin_setting("blitz.bat", "theme", "ansi", "ansi");
+        prefs.set_plugin_setting("blitz.bat", "prompt", "true", "true");
+        // Assert: storing a default leaves nothing behind.
+        assert_eq!(prefs.plugin_setting("blitz.bat", "theme"), None);
+        assert!(prefs.plugin_settings.is_empty());
+        // Act
+        prefs.set_plugin_setting("blitz.bat", "theme", "GitHub", "ansi");
+        prefs.set_plugin_setting("blitz.other", "x", "y", "");
+        // Assert
+        assert_eq!(prefs.plugin_setting("blitz.bat", "theme"), Some("GitHub"));
+        assert_eq!(prefs.plugin_setting("blitz.bat", "missing"), None);
+        assert_eq!(prefs.plugin_setting("blitz.missing", "theme"), None);
+        let text = serde_json::to_string(&prefs).expect("serializes");
+        assert!(text.contains("\"GitHub\""), "{text}");
+        let loaded: Prefs = serde_json::from_str(&text).expect("round trip");
+        assert_eq!(loaded, prefs);
+        // Act: forgetting the plugin drops its settings too, and only its own.
+        prefs.forget_plugin("blitz.bat");
+        // Assert
+        assert_eq!(prefs.plugin_setting("blitz.bat", "theme"), None);
+        assert_eq!(prefs.plugin_setting("blitz.other", "x"), Some("y"));
     }
 
     #[test]

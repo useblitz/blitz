@@ -166,6 +166,13 @@ disclosure: any number of rows may be open, and Enter or Space toggles them.
   own settings and are not repeated here. Nothing is labeled by origin.
 - **Keyboard.** Tab or the arrows visit the field, each row, its switch, and, when open, every
   permission and Remove.
+- **Plugin settings.** A plugin may declare settings, shown after the permissions in the
+  same nested rail: a toggle uses the settings switch, a choice the checked menu anchored
+  under its control, and text the inline edit that commits on Enter or blur and cancels on
+  Escape. Reset sits beside a value away from its default, and a muted line says changes
+  apply to new tabs. No new component: Element's `SettingRow` and switch/select/text-field
+  patterns cover all three kinds, and Affect UI has no closer pattern for manifest-driven
+  settings than its Switch, Select and Text Field, which the rows above already adapt.
 
 Enabled WebAssembly plugins that declare custom tabs add a row to the new-tab popover and open
 non-terminal tabs with their own 15 px Radix-style icon. SQLite Browser uses a custom database

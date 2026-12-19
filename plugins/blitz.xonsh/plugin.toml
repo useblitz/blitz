@@ -25,6 +25,7 @@ name = "Xonsh"
 description = "Python and the shell in one language. Pipe commands into Python and back."
 # Xonsh logo, the xonsh GitHub organization's avatar: https://avatars.githubusercontent.com/u/17418188
 icon = "xonsh.png"
+init = "xsh"
 args = [
   "-I", "-B", "-c",
   '''
@@ -47,6 +48,17 @@ if os.name == 'nt':
             out.write('\x1b]9;9;"' + os.getcwd() + '"\x1b\\')
             out.flush()
     xonsh.prompt.env.emit_osc7 = report_directory
+# Plugin init snippets arrive as the generated blitz-init.xsh named by BLITZ_SHELL_INIT.
+# Plain Python cannot run xonsh syntax, so copy it into rc.d, which xonsh sources in
+# xonsh mode after rc.xsh; drop the stale copy once no snippet names a file.
+import shutil
+_init = os.environ.get('BLITZ_SHELL_INIT')
+_rc_dest = os.path.join(p, 'rc.d', 'blitz-init.xsh')
+if _init and os.path.isfile(_init):
+    os.makedirs(os.path.dirname(_rc_dest), exist_ok=True)
+    shutil.copyfile(_init, _rc_dest)
+elif os.path.exists(_rc_dest):
+    os.remove(_rc_dest)
 from xonsh.main import main
 main()
 '''

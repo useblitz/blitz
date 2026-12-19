@@ -12,12 +12,15 @@ id = "pwsh"
 name = "PowerShell"
 description = "Cross-platform PowerShell 7. Commands pass .NET objects, with Windows tooling close at hand."
 icon = "pwsh.png"
+# Plugin init snippets arrive as the generated blitz-init.ps1 named by BLITZ_SHELL_INIT.
+init = "ps1"
 args = [
   "-NoLogo", "-NoProfile", "-NoExit", "-Command",
   '''
   $PROFILE = Join-Path $env:BLITZ_SHELL_PROFILE profile.ps1
   Set-PSReadLineOption -HistorySavePath (Join-Path $env:BLITZ_SHELL_PROFILE history.txt)
   if (Test-Path -LiteralPath $PROFILE -PathType Leaf) { . $PROFILE }
+  if ($env:BLITZ_SHELL_INIT -and (Test-Path -LiteralPath $env:BLITZ_SHELL_INIT -PathType Leaf)) { . $env:BLITZ_SHELL_INIT }
   $__BlitzPrompt = ${function:prompt}
   function global:prompt {
     $loc = $executionContext.SessionState.Path.CurrentLocation
@@ -88,11 +91,13 @@ id = "windows-powershell"
 name = "Windows PowerShell"
 description = "PowerShell 5.1, built into Windows. Older, but every script written for Windows runs."
 icon = "windows-powershell.png"
+init = "ps1"
 os = ["windows"]
 program = "${SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 args = [
   "-NoLogo", "-NoExit", "-Command",
   '''
+  if ($env:BLITZ_SHELL_INIT -and (Test-Path -LiteralPath $env:BLITZ_SHELL_INIT -PathType Leaf)) { . $env:BLITZ_SHELL_INIT }
   $__BlitzPrompt = ${function:prompt}
   function global:prompt {
     $loc = $executionContext.SessionState.Path.CurrentLocation

@@ -161,6 +161,20 @@ pub enum ManifestError {
         /// What is wrong.
         reason: String,
     },
+    /// A plugin setting is declared incompletely or unsafely.
+    #[error("setting `{key}`: {reason}")]
+    Setting {
+        /// The offending setting key.
+        key: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A shell-init snippet is declared incompletely or unsafely.
+    #[error("shell_init: {reason}")]
+    ShellInit {
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 /// A parsed and validated `plugin.toml`.
@@ -231,6 +245,133 @@ pub struct Contributions {
     /// Command-line programs put on `PATH` in every new tab, whatever the shell.
     #[serde(default)]
     pub tools: Vec<ToolSpec>,
+    /// User settings shown as controls under this plugin's row in Settings.
+    #[serde(default)]
+    pub settings: Vec<SettingSpec>,
+    /// Startup snippets sourced by the shells they name, in declaration order.
+    #[serde(default)]
+    pub shell_init: Vec<ShellInitSpec>,
+}
+
+/// What kind of control a plugin setting shows.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingKind {
+    /// A switch. The default is `"true"` or `"false"`.
+    Toggle,
+    /// One choice from a menu. The default must be one of the choices.
+    Choice,
+    /// A one-line text field.
+    Text,
+}
+
+/// One value a choice setting can take, and its menu label.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChoiceSpec {
+    /// The stored value, exported to `env` when the setting has one.
+    pub value: String,
+    /// The label shown in the menu and on the closed control.
+    pub label: String,
+}
+
+/// A user setting a plugin declares. Values live in `prefs.json` under the plugin's id;
+/// storing the default removes the entry, so a missing entry always means the default.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SettingSpec {
+    /// Snake-case key, unique within the plugin.
+    pub key: String,
+    /// Label shown in Settings.
+    pub name: String,
+    /// Optional one-line explanation shown under the label.
+    #[serde(default)]
+    pub description: String,
+    /// The control to show.
+    pub kind: SettingKind,
+    /// The default value as a string: `"true"`/`"false"` for a toggle, one of the choices
+    /// for a choice, anything for text.
+    pub default: String,
+    /// The values a choice offers. Empty for toggles and text.
+    #[serde(default)]
+    pub choices: Vec<ChoiceSpec>,
+    /// Optional environment variable exported to new tabs while the plugin is on.
+    #[serde(default)]
+    pub env: Option<String>,
+    /// Toggle only: the value of `env` while on. Defaults to `"1"`.
+    #[serde(default)]
+    pub env_on: Option<String>,
+    /// Toggle only: the value of `env` while off. Empty or missing leaves it unset.
+    #[serde(default)]
+    pub env_off: Option<String>,
+}
+
+impl SettingSpec {
+    /// The effective value: the stored one when it is valid for this setting, else the
+    /// default. Stale or out-of-list stored values therefore fall back to the default.
+    pub fn value<'a>(&'a self, stored: Option<&'a str>) -> &'a str {
+        let Some(stored) = stored else {
+            return &self.default;
+        };
+        let valid = match self.kind {
+            SettingKind::Toggle => matches!(stored, "true" | "false"),
+            SettingKind::Choice => self.choices.iter().any(|c| c.value == stored),
+            SettingKind::Text => true,
+        };
+        if valid { stored } else { &self.default }
+    }
+
+    /// Whether a toggle setting is on, given its stored value.
+    pub fn is_on(&self, stored: Option<&str>) -> bool {
+        self.kind == SettingKind::Toggle && self.value(stored) == "true"
+    }
+
+    /// The environment value to export for `env`, or `None` to leave the variable unset:
+    /// a toggle exports its on/off value (the off value may be empty, meaning unset),
+    /// a choice exports its value, and empty text leaves the variable unset.
+    pub fn env_value(&self, stored: Option<&str>) -> Option<String> {
+        self.env.as_ref()?;
+        let value = self.value(stored);
+        match self.kind {
+            SettingKind::Toggle if value == "true" => {
+                Some(self.env_on.as_deref().unwrap_or("1").to_owned())
+            }
+            SettingKind::Toggle => match self.env_off.as_deref() {
+                Some(off) if !off.is_empty() => Some(off.to_owned()),
+                _ => None,
+            },
+            SettingKind::Choice => Some(value.to_owned()),
+            SettingKind::Text => (!value.is_empty()).then(|| value.to_owned()),
+        }
+    }
+
+    /// The menu label for a choice value.
+    pub fn choice_label(&self, value: &str) -> Option<&str> {
+        self.choices
+            .iter()
+            .find(|choice| choice.value == value)
+            .map(|choice| choice.label.as_str())
+    }
+}
+
+/// A startup snippet one plugin sources into the shells it names. Blitz concatenates the
+/// snippets for the shell being launched, in plugin order, into a generated init file in
+/// that shell's profile folder. Placeholders: `${tool:<tool-id>}` expands to the absolute
+/// path of that tool's installed program (quoting it safely for the target shell is the
+/// plugin author's job), and `${setting:<key>}` expands to the setting's current value.
+/// A tool id or setting key may be qualified as `<plugin-id>/<id>` to name another
+/// plugin's; a snippet whose tool is not installed yet is skipped.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ShellInitSpec {
+    /// Blitz shell ids the snippet applies to, such as `blitz.powershell/pwsh`.
+    pub shells: Vec<String>,
+    /// Optional key of a toggle setting on this plugin: the snippet is included only
+    /// while that setting is on.
+    #[serde(default)]
+    pub when: Option<String>,
+    /// The snippet text, in the target shell's language.
+    pub script: String,
 }
 
 /// A command-line program installed privately and put on `PATH` for new tabs. Its id is the
@@ -566,6 +707,10 @@ pub struct ShellSpec {
     /// Arguments after the program.
     #[serde(default)]
     pub args: Vec<String>,
+    /// File extension of the generated `blitz-init.<ext>` file this shell sources at
+    /// startup, such as `ps1` for PowerShell. Absent means the shell has no init support.
+    #[serde(default)]
+    pub init: Option<String>,
     /// Extra environment.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -671,6 +816,86 @@ fn kebab(part: &str) -> bool {
         })
 }
 
+/// A snake-case key such as `bat_theme`: lowercase words joined by single underscores.
+fn snake_case(key: &str) -> bool {
+    !key.is_empty()
+        && key.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !key.ends_with('_')
+        && !key.contains("__")
+}
+
+/// An environment variable name: a letter or underscore, then letters, digits, underscores.
+fn env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A namespaced plugin id such as `blitz.powershell`.
+fn plugin_id(id: &str) -> bool {
+    let parts: Vec<_> = id.split('.').collect();
+    parts.len() >= 2 && parts.iter().all(|part| kebab(part))
+}
+
+/// A Blitz shell id such as `blitz.powershell/pwsh`.
+fn shell_id(id: &str) -> bool {
+    id.split_once('/')
+        .is_some_and(|(plugin, shell)| plugin_id(plugin) && kebab(shell))
+}
+
+/// A `${tool:...}` name: a tool of this plugin, or a qualified `plugin-id/tool-id`, whose
+/// existence on this platform only the launch expansion can judge.
+fn tool_ref(name: &str, tools: &HashSet<&String>) -> bool {
+    if kebab(name) {
+        return tools.iter().any(|tool| tool.as_str() == name);
+    }
+    name.split_once('/')
+        .is_some_and(|(plugin, tool)| plugin_id(plugin) && kebab(tool))
+}
+
+/// A `${setting:...}` name: a setting of this plugin, or qualified `plugin-id/key`.
+fn setting_ref(name: &str, settings: &HashSet<&String>) -> bool {
+    if snake_case(name) {
+        return settings.iter().any(|key| key.as_str() == name);
+    }
+    name.split_once('/')
+        .is_some_and(|(plugin, key)| plugin_id(plugin) && snake_case(key))
+}
+
+/// The `${tool:...}` and `${setting:...}` placeholders in a script, as `(is_tool, name)`.
+/// Other `${...}` expansions belong to the target shell and are left alone.
+fn placeholders(script: &str) -> Result<Vec<(bool, String)>, String> {
+    let mut found = Vec::new();
+    let mut rest = script;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some((is_tool, after)) = strip_placeholder(after) else {
+            rest = after;
+            continue;
+        };
+        let Some(end) = after.find('}') else {
+            let kind = if is_tool { "tool" } else { "setting" };
+            return Err(format!("unterminated `${{{kind}:...}}` placeholder"));
+        };
+        found.push((is_tool, after[..end].to_owned()));
+        rest = &after[end + 1..];
+    }
+    Ok(found)
+}
+
+fn strip_placeholder(after: &str) -> Option<(bool, &str)> {
+    if let Some(rest) = after.strip_prefix("tool:") {
+        Some((true, rest))
+    } else {
+        after.strip_prefix("setting:").map(|rest| (false, rest))
+    }
+}
+
 impl Manifest {
     /// Parses and validates a manifest.
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
@@ -764,6 +989,17 @@ impl Manifest {
                 && (!relative(icon) || !(icon.ends_with(".svg") || icon.ends_with(".png")))
             {
                 return Err(ManifestError::Icon(icon.clone()));
+            }
+            if let Some(ext) = &shell.init
+                && (ext.is_empty()
+                    || !ext
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    || !ext.bytes().next().is_some_and(|b| b.is_ascii_lowercase()))
+            {
+                return Err(ManifestError::ShellInit {
+                    reason: format!("shell `{}` has invalid init extension `{ext}`", shell.id),
+                });
             }
         }
         // Downloads are stored per plugin under their file names, so names must not collide.
@@ -924,6 +1160,115 @@ impl Manifest {
                     || package.entry.is_some()
                 {
                     return Err(fail("has invalid or ambiguous packages"));
+                }
+            }
+        }
+        let mut setting_keys = HashSet::new();
+        for setting in &self.contributes.settings {
+            let fail = |reason: &str| ManifestError::Setting {
+                key: setting.key.clone(),
+                reason: reason.into(),
+            };
+            if !snake_case(&setting.key) {
+                return Err(fail("key must be snake_case"));
+            }
+            if !setting_keys.insert(&setting.key) {
+                return Err(fail("key is declared twice"));
+            }
+            if setting.name.trim().is_empty() {
+                return Err(fail("name must not be empty"));
+            }
+            if setting.description.contains('\n') {
+                return Err(fail("description must be one line"));
+            }
+            match setting.kind {
+                SettingKind::Toggle => {
+                    if !matches!(setting.default.as_str(), "true" | "false") {
+                        return Err(fail("a toggle default must be \"true\" or \"false\""));
+                    }
+                    if !setting.choices.is_empty() {
+                        return Err(fail("only a choice setting may list choices"));
+                    }
+                }
+                SettingKind::Choice => {
+                    let mut values = HashSet::new();
+                    for choice in &setting.choices {
+                        if choice.value.is_empty() || choice.label.trim().is_empty() {
+                            return Err(fail("every choice needs a value and a label"));
+                        }
+                        if !values.insert(&choice.value) {
+                            return Err(fail("choice values must be unique"));
+                        }
+                    }
+                    if setting.choices.is_empty() {
+                        return Err(fail("a choice setting needs at least one choice"));
+                    }
+                    if !values.contains(&setting.default) {
+                        return Err(fail("the default must be one of the choices"));
+                    }
+                    if setting.env_on.is_some() || setting.env_off.is_some() {
+                        return Err(fail("env_on and env_off are only for toggles"));
+                    }
+                }
+                SettingKind::Text => {
+                    if !setting.choices.is_empty() {
+                        return Err(fail("only a choice setting may list choices"));
+                    }
+                    if setting.env_on.is_some() || setting.env_off.is_some() {
+                        return Err(fail("env_on and env_off are only for toggles"));
+                    }
+                }
+            }
+            if let Some(env) = &setting.env
+                && !env_name(env)
+            {
+                return Err(fail("env must be a valid environment variable name"));
+            }
+            if setting.env.is_none() && (setting.env_on.is_some() || setting.env_off.is_some()) {
+                return Err(fail("env_on and env_off need an env variable"));
+            }
+        }
+        for snippet in &self.contributes.shell_init {
+            let fail = |reason: String| ManifestError::ShellInit { reason };
+            if snippet.shells.is_empty() {
+                return Err(fail("a shell_init snippet must name a shell".into()));
+            }
+            let mut shells = HashSet::new();
+            for shell in &snippet.shells {
+                if !shell_id(shell) {
+                    return Err(fail(format!(
+                        "shell `{shell}` must be a Blitz shell id such as `blitz.powershell/pwsh`"
+                    )));
+                }
+                if !shells.insert(shell) {
+                    return Err(fail(format!("shell `{shell}` is listed twice")));
+                }
+            }
+            if let Some(when) = &snippet.when {
+                let setting = self
+                    .contributes
+                    .settings
+                    .iter()
+                    .find(|setting| &setting.key == when)
+                    .ok_or_else(|| fail(format!("`when` names unknown setting `{when}`")))?;
+                if setting.kind != SettingKind::Toggle {
+                    return Err(fail(format!("`when` setting `{when}` must be a toggle")));
+                }
+            }
+            if snippet.script.trim().is_empty() {
+                return Err(fail("a shell_init script must not be empty".into()));
+            }
+            for (is_tool, name) in placeholders(&snippet.script).map_err(fail)? {
+                if is_tool {
+                    if !tool_ref(&name, &tool_ids) {
+                        return Err(fail(format!(
+                            "placeholder `${{tool:{name}}}` names an unknown tool"
+                        )));
+                    }
+                } else if !setting_ref(&name, &setting_keys) {
+                    return Err(fail(format!(
+                        "placeholder `${{setting:{name}}}` names an unknown setting"
+                    )));
                 }
             }
         }
@@ -1232,6 +1577,137 @@ mod tests {
             .replace("os = \"linux\"", "os = \"windows\"")
             .replace("python/bin/xonsh", "python/xonsh.exe");
         assert!(Manifest::parse(&manifest("os = [\"windows\"]", &windows)).is_ok());
+    }
+
+    const PLUGIN_SETTINGS: &str = "[[contributes.tools]]\nid = \"starship\"\nname = \"Starship\"\n\
+        [[contributes.tools.packages]]\nos = \"linux\"\narch = \"x86_64\"\n\
+        archive = \"https://example.com/starship.tgz\"\narchive_sha256 = \"4444444444444444444444444444444444444444444444444444444444444444\"\n\
+        member = \"starship\"\nsha256 = \"5555555555555555555555555555555555555555555555555555555555555555\"\n\
+        [[contributes.settings]]\nkey = \"prompt\"\nname = \"Prompt\"\nkind = \"toggle\"\ndefault = \"true\"\nenv = \"STARSHIP_PROMPT\"\n\
+        [[contributes.settings]]\nkey = \"theme\"\nname = \"Theme\"\ndescription = \"Colors for highlighted code.\"\nkind = \"choice\"\ndefault = \"ansi\"\n\
+        choices = [ { value = \"ansi\", label = \"Terminal colors\" }, { value = \"GitHub\", label = \"GitHub\" } ]\nenv = \"BAT_THEME\"\n\
+        [[contributes.shell_init]]\nshells = [\"blitz.powershell/pwsh\", \"blitz.nushell/nu\"]\nwhen = \"prompt\"\n\
+        script = \"init ${tool:starship} with ${setting:theme}\"";
+
+    #[test]
+    fn settings_and_shell_init_parse_and_resolve_values() {
+        // Arrange / Act
+        let plugin = Manifest::parse(&manifest("os = [\"linux\"]", PLUGIN_SETTINGS))
+            .expect("valid settings and shell_init");
+        let settings = &plugin.contributes.settings;
+        // Assert: defaults stand in for missing or stale stored values.
+        assert_eq!(settings[0].value(None), "true");
+        assert_eq!(settings[0].value(Some("false")), "false");
+        assert_eq!(settings[0].value(Some("yes")), "true");
+        assert_eq!(settings[1].value(Some("GitHub")), "GitHub");
+        assert_eq!(settings[1].value(Some("gone")), "ansi");
+        assert_eq!(settings[1].choice_label("ansi"), Some("Terminal colors"));
+        // Assert: env export follows the kind.
+        assert_eq!(settings[0].env_value(None), Some("1".into()));
+        assert_eq!(settings[0].env_value(Some("false")), None);
+        assert_eq!(settings[1].env_value(None), Some("ansi".into()));
+        let snippet = &plugin.contributes.shell_init[0];
+        assert_eq!(snippet.when.as_deref(), Some("prompt"));
+        assert!(snippet.shells.contains(&"blitz.nushell/nu".to_string()));
+    }
+
+    #[test]
+    fn settings_are_checked() {
+        // Arrange
+        let linux = "os = [\"linux\"]";
+        let setting = |body: &str| manifest(linux, &format!("[[contributes.settings]]\n{body}"));
+        // Act / Assert: every malformed declaration is a Setting error.
+        for body in [
+            // key must be snake_case and unique
+            "key = \"Theme\"\nname = \"T\"\nkind = \"text\"\ndefault = \"\"",
+            "key = \"1theme\"\nname = \"T\"\nkind = \"text\"\ndefault = \"\"",
+            // name must not be empty
+            "key = \"theme\"\nname = \" \"\nkind = \"text\"\ndefault = \"\"",
+            // a toggle default is true/false, and toggles list no choices
+            "key = \"on\"\nname = \"On\"\nkind = \"toggle\"\ndefault = \"yes\"",
+            "key = \"on\"\nname = \"On\"\nkind = \"toggle\"\ndefault = \"true\"\nchoices = [ { value = \"a\", label = \"A\" } ]",
+            // a choice default must be listed, values are unique, env_on is toggle-only
+            "key = \"theme\"\nname = \"T\"\nkind = \"choice\"\ndefault = \"gone\"\nchoices = [ { value = \"ansi\", label = \"Ansi\" } ]",
+            "key = \"theme\"\nname = \"T\"\nkind = \"choice\"\ndefault = \"ansi\"\nchoices = [ { value = \"ansi\", label = \"A\" }, { value = \"ansi\", label = \"B\" } ]",
+            "key = \"theme\"\nname = \"T\"\nkind = \"choice\"\ndefault = \"ansi\"\nchoices = [ { value = \"ansi\", label = \"A\" } ]\nenv_on = \"1\"",
+            "key = \"k\"\nname = \"K\"\nkind = \"text\"\ndefault = \"\"\nchoices = [ { value = \"a\", label = \"A\" } ]",
+            // env names must be valid, and env_on needs an env
+            "key = \"theme\"\nname = \"T\"\nkind = \"text\"\ndefault = \"\"\nenv = \"1BAT\"",
+            "key = \"theme\"\nname = \"T\"\nkind = \"text\"\ndefault = \"\"\nenv = \"BAT-THEME\"",
+            "key = \"on\"\nname = \"On\"\nkind = \"toggle\"\ndefault = \"true\"\nenv_on = \"1\"",
+            // description is one line
+            "key = \"theme\"\nname = \"T\"\ndescription = \"two\\nlines\"\nkind = \"text\"\ndefault = \"\"",
+        ] {
+            assert!(
+                matches!(
+                    Manifest::parse(&setting(body)),
+                    Err(ManifestError::Setting { .. })
+                ),
+                "{body}"
+            );
+        }
+        // Duplicate keys are rejected.
+        let one = "key = \"theme\"\nname = \"T\"\nkind = \"text\"\ndefault = \"\"";
+        let twice = manifest(
+            linux,
+            &format!("[[contributes.settings]]\n{one}\n[[contributes.settings]]\n{one}"),
+        );
+        assert!(matches!(
+            Manifest::parse(&twice),
+            Err(ManifestError::Setting { .. })
+        ));
+        // An unknown kind does not parse.
+        let unknown = setting("key = \"k\"\nname = \"K\"\nkind = \"slider\"\ndefault = \"\"");
+        assert!(matches!(
+            Manifest::parse(&unknown),
+            Err(ManifestError::Syntax(_))
+        ));
+    }
+
+    #[test]
+    fn shell_init_is_checked() {
+        // Arrange
+        let linux = "os = [\"linux\"]";
+        let snippet = |body: &str| {
+            manifest(
+                linux,
+                &format!("{PLUGIN_SETTINGS}\n[[contributes.shell_init]]\n{body}"),
+            )
+        };
+        // Act / Assert
+        for body in [
+            // shells must be Blitz shell ids, listed once
+            "shells = []\nscript = \"x\"",
+            "shells = [\"pwsh\"]\nscript = \"x\"",
+            "shells = [\"blitz.powershell\"]\nscript = \"x\"",
+            "shells = [\"blitz.powershell/PowerShell\"]\nscript = \"x\"",
+            "shells = [\"blitz.powershell/pwsh\", \"blitz.powershell/pwsh\"]\nscript = \"x\"",
+            // when must name a toggle setting of this plugin
+            "shells = [\"blitz.powershell/pwsh\"]\nwhen = \"missing\"\nscript = \"x\"",
+            "shells = [\"blitz.powershell/pwsh\"]\nwhen = \"theme\"\nscript = \"x\"",
+            // placeholders must name this plugin's tools and settings
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"${tool:missing}\"",
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"${tool:Bad Tool}\"",
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"${setting:missing}\"",
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"${setting:Theme}\"",
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"${tool:starship\"",
+            // script must not be empty
+            "shells = [\"blitz.powershell/pwsh\"]\nscript = \"  \"",
+        ] {
+            assert!(
+                matches!(
+                    Manifest::parse(&snippet(body)),
+                    Err(ManifestError::ShellInit { .. })
+                ),
+                "{body}"
+            );
+        }
+        // Other shell expansions and qualified references are fine.
+        let ok = snippet(
+            "shells = [\"blitz.powershell/pwsh\"]\n\
+             script = \"${function:prompt} ${tool:blitz.eza/eza} ${setting:blitz.eza/theme}\"",
+        );
+        assert!(Manifest::parse(&ok).is_ok());
     }
 
     #[test]

@@ -14,7 +14,16 @@ name = "Nushell"
 description = "A modern shell where commands pass tables, not text. Friendly errors, the same on every system."
 # Nushell logo from Wikimedia Commons: https://upload.wikimedia.org/wikipedia/commons/7/7d/Logo_of_nushell_shell.svg
 icon = "nu.svg"
-args = ["--config-home", "${profile}"]
+init = "nu"
+# Plugin init snippets arrive as the generated blitz-init.nu named by BLITZ_SHELL_INIT.
+# The -e runs after --config-home has loaded the user's own config.nu and env.nu, so it
+# keeps that config working untouched while still letting a prompt snippet replace the
+# prompt. One -e only: the open-command wiring appends its definition to this same
+# command instead of adding a second one.
+args = [
+  "--config-home", "${profile}", "-e",
+  "if $env.BLITZ_SHELL_INIT? != null { source $env.BLITZ_SHELL_INIT }",
+]
 
 [[contributes.shells.packages]]
 os = "macos"

@@ -265,6 +265,10 @@ texts! {
     PluginInstalling => ("plugins.installing", "Installing…"),
     PluginInstalled => ("plugins.installed", "Installed {name}. Allow its permissions below."),
     PluginRemove => ("plugins.remove", "Remove"),
+    PluginSettingsNewTabs => (
+        "plugins.settings_new_tabs",
+        "Changes apply to new tabs.",
+    ),
     ToolSetupFailed => (
         "plugins.tool_setup_failed",
         "{name} could not be installed. {error}. Open a new tab to retry.",

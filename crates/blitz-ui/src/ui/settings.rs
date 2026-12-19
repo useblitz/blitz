@@ -700,6 +700,26 @@ fn plugin_row(
                 )),
         );
     }
+    for (setting_index, setting) in plugin.settings.iter().enumerate() {
+        details = details.child(plugin_setting_row(
+            app,
+            index,
+            setting_index,
+            plugin,
+            setting,
+            window,
+            cx,
+        ));
+    }
+    if !plugin.settings.is_empty() {
+        details = details.child(
+            div()
+                .px(px(8.))
+                .py(px(2.))
+                .text_color(p.muted())
+                .child(app.tr(Text::PluginSettingsNewTabs)),
+        );
+    }
     let origin = match &plugin.source {
         blitz_plugins::PluginSource::Installed {
             repo: Some(repo), ..
@@ -729,6 +749,151 @@ fn plugin_row(
             }),
     );
     item.child(details)
+}
+
+/// One plugin-declared setting inside the plugin's details: a switch, a checked choice
+/// menu, or an inline text edit, dressed like the settings rows above it. Reset appears
+/// beside a value standing away from its declared default, as in those rows.
+fn plugin_setting_row(
+    app: &mut Blitz,
+    index: usize,
+    setting_index: usize,
+    plugin: &blitz_plugins::PluginInfo,
+    setting: &blitz_plugins::SettingSpec,
+    window: &mut Window,
+    cx: &mut Context<Blitz>,
+) -> AnyElement {
+    let p = app.palette();
+    let target = Target::PluginSetting(index, setting_index);
+    let value = app.plugin_setting_value(&plugin.id, setting);
+    let mut title = div()
+        .flex()
+        .items_center()
+        .min_h(px(24.))
+        .gap(px(6.))
+        .child(setting.name.clone());
+    if app.plugin_setting_changed(&plugin.id, setting) {
+        title = title.child(
+            button(app, Target::PluginSettingReset(index, setting_index), cx)
+                .h(px(24.))
+                .px(px(4.))
+                .text_size(px(11.))
+                .text_color(p.accent())
+                .gap(px(3.))
+                .child(icon(icons::RESET, icons::SIZE, p.accent()))
+                .child(app.tr(Text::Reset)),
+        );
+    }
+    let mut copy = div().min_w_0().flex_1().flex().flex_col().child(title);
+    if !setting.description.is_empty() {
+        copy = copy.child(
+            div()
+                .text_color(p.muted())
+                .child(setting.description.clone()),
+        );
+    }
+    use blitz_plugins::SettingKind;
+    match setting.kind {
+        SettingKind::Toggle => button(app, target, cx)
+            .h_auto()
+            .w_full()
+            .gap(px(12.))
+            .py(px(4.))
+            .child(copy)
+            .child(plugin_switch(
+                app,
+                target,
+                value == "true",
+                SwitchSize::Regular,
+                window,
+            ))
+            .into_any_element(),
+        SettingKind::Choice | SettingKind::Text => {
+            let control = if setting.kind == SettingKind::Choice {
+                let anchor = app
+                    .settings
+                    .plugin_anchors
+                    .entry((index, setting_index))
+                    .or_default()
+                    .clone();
+                let open = app.settings.focus == target
+                    && app.menu.as_ref().is_some_and(|menu| menu.setting_choices());
+                let label = setting.choice_label(&value).unwrap_or(&value).to_owned();
+                button(app, target, cx)
+                    .relative()
+                    .w(px(174.))
+                    .border_1()
+                    .border_color(if open { p.accent() } else { p.border() })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .child(icon(icons::CHEVRON, icons::SIZE, p.muted()))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), _, _| {
+                                anchor.set(point(bounds.center().x, bounds.bottom()))
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            } else {
+                let editing = app
+                    .settings
+                    .plugin_draft
+                    .as_ref()
+                    .is_some_and(|(at, _)| *at == (index, setting_index));
+                let mut control = button(app, target, cx)
+                    .relative()
+                    .w(px(174.))
+                    .border_1()
+                    .border_color(if editing { p.accent() } else { p.border() });
+                if editing {
+                    control = control.cursor_text().child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(16.))
+                            .overflow_hidden()
+                            .children(tabs::settings_field(app, cx)),
+                    );
+                } else {
+                    control = control.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .when(value.is_empty(), |d| d.text_color(p.muted()))
+                            .child(if value.is_empty() {
+                                app.tr(Text::None)
+                            } else {
+                                value.clone().into()
+                            }),
+                    );
+                }
+                control
+            };
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .gap(px(12.))
+                .px(px(8.))
+                .py(px(4.))
+                .child(copy)
+                .child(control)
+                .into_any_element()
+        }
+    }
 }
 
 /// The repository field: GitHub's mark in front, Install at the end once there is something to

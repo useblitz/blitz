@@ -382,8 +382,10 @@ impl Blitz {
             Some(&self.settings.query)
         } else if self.settings.focus == Target::PluginInstall {
             Some(&self.settings.plugin_repo)
+        } else if let Some((_, edit)) = self.settings.draft.as_ref() {
+            Some(edit)
         } else {
-            self.settings.draft.as_ref().map(|(_, edit)| edit)
+            self.settings.plugin_draft.as_ref().map(|(_, edit)| edit)
         }
     }
     pub fn editor_mut(&mut self) -> Option<&mut TextEdit> {
@@ -412,8 +414,10 @@ impl Blitz {
             Some(&mut self.settings.query)
         } else if self.settings.focus == Target::PluginInstall {
             Some(&mut self.settings.plugin_repo)
+        } else if let Some((_, edit)) = self.settings.draft.as_mut() {
+            Some(edit)
         } else {
-            self.settings.draft.as_mut().map(|(_, edit)| edit)
+            self.settings.plugin_draft.as_mut().map(|(_, edit)| edit)
         }
     }
     /// Writes to the active shell. Input moves the view to the prompt, so it clears the
@@ -646,7 +650,9 @@ impl Blitz {
                     self.focus_next_setting(m.shift);
                 }
                 "escape" => {
-                    if self.settings.draft.take().is_none() {
+                    if self.settings.plugin_draft.take().is_some() {
+                        // Cancelling a plugin text edit keeps its previous value.
+                    } else if self.settings.draft.take().is_none() {
                         if self.gated() {
                             return true;
                         } else if self.settings.setup.is_some() {
@@ -656,7 +662,11 @@ impl Blitz {
                         }
                     }
                 }
-                "enter" if self.settings.draft.is_some() => self.commit_setting(cx),
+                "enter"
+                    if self.settings.draft.is_some() || self.settings.plugin_draft.is_some() =>
+                {
+                    self.commit_setting(cx)
+                }
                 "enter" if focus == Target::PluginInstall => self.install_plugin_from_repo(cx),
                 "left" | "right" if matches!(focus, Target::Group(_)) => {
                     self.settings.move_group(key == "left");
