@@ -329,8 +329,13 @@ OpenAI-compatible API, and `[[contributes.models]]`, a GGUF file pinned by URL r
 SHA-256 and size, with the runtime it needs and arguments that tune it. Runtime packages are
 portable runtimes with a required `runtime_sha256`, installed like managed shells under
 `downloads/<plugin>/<runtime>/<sha256>/`. The member may sit in a folder of the archive. The
-model goes to `downloads/<plugin>/<file>`, streamed in 64 MB ranges that resume after an
-interruption, and a `.verified` stamp of pin, size and modification time spares hashing
+model goes to `downloads/<plugin>/<file>`, fetched in 64 MB segments with up to four ranged
+requests in flight and written at their offsets into a preallocated `.partial` file. A
+`.partial.segments` sidecar records each segment only once its bytes are written and synced,
+so an interruption resumes from the completed segments; a `.partial` left by an older version
+resumes from its contiguous prefix. A server that answers a range request with the whole file
+falls the download back to one sequential stream. The completed file is hashed in order before
+it is published, and a `.verified` stamp of pin, size and modification time spares hashing
 gigabytes on every start. [ADR 0003](decisions/0003-built-in-model-runtime.md) explains why the
 runtime is llama.cpp's `llama-server`. Stopping the built-in model cancels active model
 transfers, runtime downloads, installer lock waits and server startup. Partial model downloads
@@ -376,7 +381,8 @@ downloading, ready, up to date, or the failure's reason), and the page's changel
 `CHANGELOG.md` embedded at build time, parsed into versions, sections and entries. A
 newer stable version for this platform's `{os}-{arch}` key, hosted under this project's
 releases, must match the release workflow's tag and platform filename. `Store::fetch_large`
-resumes downloads in `downloads/blitz/`. The ribbon shows progress. Even for a cached download,
+downloads with the same parallel segmented transfers and resumes them in `downloads/blitz/`.
+The ribbon shows progress. Even for a cached download,
 `blitz_fetch::release::Staged` checks the archive's size and SHA-256 against the manifest before
 extracting both programs into `.blitz-update/` beside the installed ones. It records each
 program's digest in memory and checks both files again before moving either installed program.
