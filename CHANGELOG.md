@@ -12,6 +12,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+- Give the try plugin settings for what the pinned try script reads: commit
+  automatically (`-y`, off by default, so try still asks first), no network access
+  (`-x`), one pattern excluded from its summary and commit (`-E`), and the shell it
+  runs commands with (`TRY_SHELL`). PowerShell (`& try`) and Xonsh startup wrappers
+  pass the configured flags before your own, so an explicit `-n` still wins; Nushell
+  cannot define a command named `try`, so there `^try` runs it without the settings.
 
 ## [0.2.0] - 2026-12-19
 

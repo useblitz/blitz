@@ -253,6 +253,16 @@ Each shell declares whether it takes snippets with `init = "<ext>"` on its
   snippets never apply there, though its tools still land on `PATH` and its setting
   variables are still exported.
 
+The `try` plugin is the first tool to use both mechanisms. Its settings map onto what
+the pinned script reads: `commit_automatically` (off by default) adds `-y`,
+`no_network` adds `-x`, `exclude_pattern` adds one `-E` pattern, and `shell` exports
+`TRY_SHELL`, the one environment variable try honors. Its PowerShell and Xonsh
+snippets define a `try` wrapper that puts the configured flags before the user's
+arguments, so an explicit `-n` still overrides a configured `-y`. PowerShell parses
+bare `try` as its try statement, so there the wrapper is called as `& try`. Nushell
+gets no wrapper: `try` is a parser keyword there, so no command of that name can be
+defined or aliased, and `^try` invokes the tool on `PATH` without the settings.
+
 ### Ask AI
 
 `blitz-ai` speaks the OpenAI-compatible protocol and knows nothing of GPUI or settings. The
