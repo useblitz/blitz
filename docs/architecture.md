@@ -149,8 +149,14 @@ the archive before parsing it and the executable before publishing it atomically
 the cache. A valid cached binary needs no network. Opening a new tab retries a failed setup.
 Closing a pending tab prevents a late launch. Only the resolved launch goes to the server.
 Ordinary downloads share one process-wide HTTP connection pool, so files from the same host
-reuse a connection; cancellable downloads use private agents instead, because cancelling one
-shuts down the agents attached to its signal and must never close the shared pool.
+reuse a connection. Cancellable downloads cannot use it, because cancelling a signal shuts
+down the agents attached to it and must never close the shared pool. Each cancellation
+scope instead owns an agent created on first use, so every download under one install (its
+archive and each runtime layer) reuses that scope's connections. A child scope, such as one
+batch of layers, shares its parent's pool: cancelling the child shuts the pool down to
+interrupt the batch, but does not cancel the parent, whose next download creates a fresh
+pool. Cancelling a scope refuses any later download under it. Large downloads keep their
+own agents, because their body timeouts differ.
 
 For a portable distribution, `runtime_sha256` pins the whole installation. The frontend
 stages regular files in a temporary directory, checks the executable and the complete tree,

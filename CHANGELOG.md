@@ -7,8 +7,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 ### Changed
 
 - Download runtime layers concurrently (up to four at a time), reuse HTTP connections across
-  ordinary downloads, and read remote archive members in larger 8 MiB ranged blocks with a
-  bounded cache.
+  ordinary downloads and within each cancellable install, and read remote archive members in
+  larger 8 MiB ranged blocks with a bounded cache.
 
 ## [0.2.0] - 2026-12-19
 

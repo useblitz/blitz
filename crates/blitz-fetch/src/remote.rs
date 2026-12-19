@@ -1,6 +1,6 @@
 //! Reading a remote file whole, or a zip member out of it by byte range.
 
-use crate::{Error, MAX_FILE, agent, private_agent};
+use crate::{Error, MAX_FILE, agent};
 use std::io::{self, Read, Seek, SeekFrom};
 use ureq::ResponseExt;
 
@@ -52,13 +52,10 @@ impl Http {
         Self::with_agent(url, agent())
     }
 
-    /// A cancellable download, on a private agent: attaching the shared agent to a
-    /// `Cancel` would let one cancelled download shut down the pool for every other.
-    pub(crate) fn private(url: &str) -> Self {
-        Self::with_agent(url, private_agent())
-    }
-
-    fn with_agent(url: &str, agent: ureq::Agent) -> Self {
+    /// A download on the given agent. Cancellable downloads pass their scope's agent:
+    /// attaching the shared agent to a `Cancel` would let one cancelled download shut
+    /// down the pool for every other.
+    pub(crate) fn with_agent(url: &str, agent: ureq::Agent) -> Self {
         Self {
             agent,
             url: url.to_owned(),

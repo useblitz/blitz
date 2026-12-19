@@ -126,16 +126,19 @@ fn fetch_with_cancel(asset: &Asset<'_>, cancel: &Cancel) -> Result<Vec<u8>, Erro
     fetch_inner(asset, Some(cancel))
 }
 
-/// Ordinary downloads reuse the shared agent's connection pool. A cancellable download must
-/// use a private agent instead: cancelling shuts down every agent attached to the signal,
-/// ureq clones share one pool, and shutting down the shared pool would break every other
-/// download in the process.
+/// Ordinary downloads reuse the shared agent's connection pool. A cancellable download
+/// uses its scope's own pool instead (`Cancel::agent`): cancelling shuts down every
+/// agent attached to the signal, ureq clones share one pool, and shutting down the
+/// shared pool would break every other download in the process. Downloads under one
+/// scope (an install's archive and layers) still reuse its connections.
 fn fetch_inner(asset: &Asset<'_>, cancel: Option<&Cancel>) -> Result<Vec<u8>, Error> {
     if !asset.url.starts_with("https://") {
         return Err(Error::Network(format!("{} is not https", asset.url)));
     }
     let source = match cancel {
-        Some(_) => remote::Http::private(asset.url),
+        Some(cancel) => {
+            remote::Http::with_agent(asset.url, cancel.agent().ok_or(Error::Cancelled)?)
+        }
         None => remote::Http::new(asset.url),
     };
     let _transfer = match cancel {
@@ -272,15 +275,16 @@ fn shared_agent() -> ureq::Agent {
         .clone()
 }
 
-/// A fresh agent for a cancellable download, so cancelling it cannot shut down the shared
-/// pool. Its own segments and layers still reuse its connections while it runs.
-fn private_agent() -> ureq::Agent {
+/// A fresh agent for one cancellation scope, so cancelling it cannot shut down the
+/// shared pool. Cancellable downloads under the scope reuse its connections while it
+/// runs. Created lazily by `Cancel::agent`, never attached to a scope it does not own.
+fn scoped_agent() -> ureq::Agent {
     agent_with(Some(Duration::from_secs(300)))
 }
 
 /// One agent for ordinary requests: the OS TLS stack and roots on macOS and Windows, rustls
 /// with Mozilla's roots elsewhere, and timeouts so a stalled server fails instead of hanging.
-/// Never attach this to a [`Cancel`]; use [`private_agent`] for cancellable downloads.
+/// Never attach this to a [`Cancel`]; use the scope's own agent (`Cancel::agent`) instead.
 fn agent() -> ureq::Agent {
     shared_agent()
 }
@@ -332,15 +336,17 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_private_download_leaves_the_shared_agent_usable() {
-        // Arrange: the shared agent ordinary downloads reuse, a private agent like the one a
-        // cancellable download attaches to its signal, and that signal.
+    fn cancelling_a_scoped_download_leaves_the_shared_agent_usable() {
+        // Arrange: the shared agent ordinary downloads reuse, the scoped agent a
+        // cancellable download uses and attaches to its signal, and that signal.
         let shared = shared_agent();
         assert_eq!(shared.config().max_idle_connections_per_host(), 8);
         assert_eq!(shared.config().max_idle_age(), Duration::from_secs(90));
-        let private = private_agent();
         let cancel = Cancel::new();
-        let _transfer = cancel.attach(&private).expect("attached before cancel");
+        let scoped = cancel.agent().expect("agent before cancel");
+        assert_eq!(scoped.config().max_idle_connections_per_host(), 8);
+        assert_eq!(scoped.config().max_idle_age(), Duration::from_secs(90));
+        let _transfer = cancel.attach(&scoped).expect("attached before cancel");
         // A cancelled cancellable download is refused before any request is made.
         let asset = Asset {
             url: "https://127.0.0.1:1/file",
@@ -355,14 +361,20 @@ mod tests {
         ));
         // Act: cancel, which shuts down every agent attached to the signal.
         cancel.cancel();
-        // Assert: the private agent really was shut down, so it refuses new requests without
-        // connecting, while the shared pool still tries a real connection (refused on this
-        // loopback port) instead of reporting itself shut down.
+        // Assert: the scoped agent really was shut down, so it refuses new requests
+        // without connecting, while the shared pool still tries a real connection
+        // (refused on this loopback port) instead of reporting itself shut down. The
+        // cancelled scope also refuses to hand out an agent or start a download again.
         let refused = |agent: &ureq::Agent| match agent.get("https://127.0.0.1:1/").call() {
             Err(ureq::Error::Io(err)) => err.kind(),
             other => panic!("expected a refused loopback connection, got {other:?}"),
         };
-        assert_eq!(refused(&private), io::ErrorKind::NotConnected);
+        assert_eq!(refused(&scoped), io::ErrorKind::NotConnected);
+        assert!(cancel.agent().is_none());
+        assert!(matches!(
+            fetch_with_cancel(&asset, &cancel),
+            Err(Error::Cancelled)
+        ));
         assert_eq!(refused(&shared), io::ErrorKind::ConnectionRefused);
         assert_eq!(refused(&shared_agent()), io::ErrorKind::ConnectionRefused);
     }
