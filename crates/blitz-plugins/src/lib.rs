@@ -360,6 +360,10 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.hollywood/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.starship/plugin.toml"),
         files: &[],
     },
@@ -377,7 +381,6 @@ pub const BUNDLED: &[Bundle] = &[
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.bat/plugin.toml"),
-        manifest: include_str!("../../../plugins/blitz.hollywood/plugin.toml"),
         files: &[],
     },
     Bundle {
@@ -1964,11 +1967,10 @@ mod tests {
         assert_eq!(tools(Os::Macos, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::X86_64), without_eza);
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            // try is Linux only and comes right after direnv.
+            // try and hollywood are Linux only and come right after direnv.
             let mut linux = all.to_vec();
             linux.insert(3, "blitz.try/try");
-            linux.push("blitz.try/try");
-            linux.push("blitz.hollywood/hollywood");
+            linux.insert(4, "blitz.hollywood/hollywood");
             assert_eq!(tools(Os::Linux, arch), linux);
         }
         // The tree tool's program lies at its member path inside its pinned tree, for
