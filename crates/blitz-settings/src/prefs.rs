@@ -40,6 +40,7 @@ impl Prefs {
                 | "blitz.hyperfine"
                 | "blitz.eza"
                 | "blitz.direnv"
+                | "blitz.zoxide"
                 | "blitz.try"
         )
     }
@@ -157,6 +158,7 @@ mod tests {
             "blitz.hyperfine",
             "blitz.eza",
             "blitz.direnv",
+            "blitz.zoxide",
             "blitz.try",
         ] {
             assert!(!Prefs::default().plugin_enabled(id));

@@ -122,6 +122,11 @@ before that finishes start without it.
   per directory. It needs its hook in your shell profile, for example
   `direnv hook pwsh | Out-String | Invoke-Expression` in PowerShell; see
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
+- [zoxide 0.11.0](https://github.com/ajeetdsouza/zoxide) jumps to folders you have visited
+  by keyword. Blitz hooks it into PowerShell, Nushell and Xonsh for you (Command Prompt
+  has no startup file to hook), and its settings choose between `z` and `zi` or replacing
+  `cd`, echo the matched folder, exclude folders and resolve symlinks when storing them.
+  Its database stays in zoxide's default folder.
 - [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
   its changes before committing them. It is available on Linux only.
 

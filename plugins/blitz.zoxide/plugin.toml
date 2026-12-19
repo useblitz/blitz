@@ -1,0 +1,193 @@
+id = "blitz.zoxide"
+name = "zoxide"
+version = "0.11.0"
+license = "MIT OR Apache-2.0"
+description = "Jumps to folders you have visited before by keyword, once hooked into your shell."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Official releases from https://github.com/ajeetdsouza/zoxide, MIT (SPDX: MIT). The archive
+# pins match the digests GitHub records for each release asset. Linux uses the static musl
+# builds. Nothing here names a database location, so zoxide keeps its data in its default
+# per-OS folder and the database survives a Blitz reinstall.
+[[contributes.tools]]
+id = "zoxide"
+name = "zoxide"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-pc-windows-msvc.zip"
+archive_sha256 = "cfc6e70f4daa794502023f90eb810756e678e90c7c98d8b95e55c26daa25c6e8"
+member = "zoxide.exe"
+sha256 = "a82860f903d957cb2e390cc038ae4c31c217ab6d836c759b1e6c4d4dca876f14"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-aarch64-pc-windows-msvc.zip"
+archive_sha256 = "210038c6290280dacb5c7bc2d35a1da2dc22a2fc3d315b9f61e3cb2331fafd37"
+member = "zoxide.exe"
+sha256 = "5b18d27b9fbe83dbac45faed4e4aeb0850ff685ccad57c35143f518284d30998"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "x86_64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-apple-darwin.tar.gz"
+archive_sha256 = "e14c3f17aa93ff5b4478c96ed46fe364b3723a342c8cb2d9255c94b02f75ed76"
+member = "zoxide"
+sha256 = "043041a3ce5f54755617120b74bb4b1b23853ab2e4cfba7e19d4b7b792fdf69f"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-aarch64-apple-darwin.tar.gz"
+archive_sha256 = "9839424d03dd917b1042f5a2382d23f8681d190542a3983c81a653265db3b1a8"
+member = "zoxide"
+sha256 = "e34336b24a3f196bb2951cc2e4abea11f527340e19f63323ce3c711ab572eb22"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-x86_64-unknown-linux-musl.tar.gz"
+archive_sha256 = "566b8401ac2bf1bb8e3c7f823fc7061624b86ad330862ba99bcebd478dce19b0"
+member = "zoxide"
+sha256 = "35a46dccb9ea79963146a97edfd6d16ecc53a71a7154a3cfe63280ab23a2411e"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/ajeetdsouza/zoxide/releases/download/v0.11.0/zoxide-0.11.0-aarch64-unknown-linux-musl.tar.gz"
+archive_sha256 = "e45793bd38b9ef8aedfda080180a8e34a34ff09a66b0c01f4c610d7ef0ee1bf5"
+member = "zoxide"
+sha256 = "b3ea4fa26ff32b45fe8250146b53c7e1503b5dcc517157e713579cbd849ceee1"
+
+# The command choice feeds `--cmd` in the PowerShell and Xonsh init calls below and the
+# alias names in the inlined Nushell init, so `cd` yields `cd`/`cdi` there exactly as
+# `zoxide init <shell> --cmd cd` does, and `z` yields `z`/`zi`.
+[[contributes.settings]]
+key = "command"
+name = "Command"
+description = "Jump with z and zi, or replace cd (cdi jumps interactively)."
+kind = "choice"
+default = "z"
+choices = [
+  { value = "z", label = "z and zi" },
+  { value = "cd", label = "Replace cd" },
+]
+
+[[contributes.settings]]
+key = "echo"
+name = "Echo"
+description = "Print the matched directory before navigating to it."
+kind = "toggle"
+default = "false"
+env = "_ZO_ECHO"
+env_on = "1"
+
+[[contributes.settings]]
+key = "exclude"
+name = "Exclude directories"
+description = "Globs to skip, separated by ; on Windows and : elsewhere."
+kind = "text"
+default = ""
+env = "_ZO_EXCLUDE_DIRS"
+
+[[contributes.settings]]
+key = "resolve_symlinks"
+name = "Resolve symlinks"
+description = "Resolve symlinks when storing directories in the database."
+kind = "toggle"
+default = "false"
+env = "_ZO_RESOLVE_SYMLINKS"
+env_on = "1"
+
+# PowerShell: the documented init call, with the command choice as `--cmd`. The code it
+# generates calls `zoxide` by name, so it relies on the tool folder Blitz puts on `PATH`,
+# and it chains onto the prompt it finds. Blitz sources this file before capturing that
+# prompt for its own OSC 9;9 wrapper, so directory reporting keeps working through it.
+[[contributes.shell_init]]
+shells = ["blitz.powershell/pwsh", "blitz.powershell/windows-powershell"]
+script = '''
+Invoke-Expression (& "${tool:zoxide}" init powershell --cmd ${setting:command} | Out-String)
+'''
+
+# Nushell: `zoxide init nushell` inlined (the output is static apart from the program
+# path and the alias names). Sourcing a runtime-generated file in the same parse is
+# impossible because `source` only takes a parse-time constant, but Blitz's generated
+# init file is itself sourced, so the code can live here directly. The single-quoted
+# tool path keeps backslashes literal on Windows. The footer that tells users to save
+# and source `~/.zoxide.nu` is dropped: Blitz sources this file instead.
+[[contributes.shell_init]]
+shells = ["blitz.nushell/nu"]
+script = '''
+# Code generated by zoxide. DO NOT EDIT.
+
+# =============================================================================
+#
+# Hook configuration for zoxide.
+#
+
+# Initialize hook to add new entries to the database.
+export-env {
+  $env.config = (
+    $env.config?
+    | default {}
+    | upsert hooks { default {} }
+    | upsert hooks.env_change { default {} }
+    | upsert hooks.env_change.PWD { default [] }
+  )
+  let __zoxide_hooked = (
+    $env.config.hooks.env_change.PWD | any { try { get __zoxide_hook } catch { false } }
+  )
+  if $nu.history-enabled and not $__zoxide_hooked {
+    $env.config.hooks.env_change.PWD = ($env.config.hooks.env_change.PWD | append {
+      __zoxide_hook: true,
+      code: {|old, dir| if ($old | is-not-empty) { ^'${tool:zoxide}' add -- $dir }}
+    })
+  }
+}
+
+# =============================================================================
+#
+# When using zoxide with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+export def --env --wrapped __zoxide_z [...rest: directory] {
+  match $rest {
+    [] => { cd ~ },
+    [ '-' ] => { cd - },
+    [ $arg ] if (try { cd $arg; true } catch { false }) => {},
+    _ => {
+      cd (^'${tool:zoxide}' query --exclude $env.PWD -- ...$rest | str trim -r -c "\n")
+    }
+  }
+}
+
+# Jump to a directory using interactive search.
+export def --env --wrapped __zoxide_zi [...rest: string] {
+  cd $'(^'${tool:zoxide}' query --interactive -- ...$rest | str trim -r -c "\n")'
+}
+
+# =============================================================================
+#
+# Commands for zoxide. Disable these using --no-cmd.
+#
+
+export alias ${setting:command} = __zoxide_z
+export alias ${setting:command}i = __zoxide_zi
+'''
+
+# Xonsh: the documented `execx($(zoxide init xonsh), ...)` call. A quoted absolute path
+# does not parse in subprocess mode, so `@(r"...")` embeds the tool path as an
+# expression instead; the generated code still locates `zoxide` on `PATH`, which Blitz
+# puts its folder on before launch. The raw string keeps Windows backslashes literal.
+[[contributes.shell_init]]
+shells = ["blitz.xonsh/xonsh"]
+script = '''
+execx($(@(r"${tool:zoxide}") init xonsh --cmd ${setting:command}),
+      'exec', __xonsh__.ctx, filename='zoxide')
+'''

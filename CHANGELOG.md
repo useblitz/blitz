@@ -12,6 +12,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+- Add the opt-in zoxide tool plugin (0.11.0, for Windows, macOS and Linux) with shell
+  init for PowerShell, Nushell and Xonsh, and settings for the jump command (`z` and
+  `zi`, or replacing `cd`), echoing the matched folder, excluded folders and resolving
+  symlinks when storing folders.
 
 ## [0.2.0] - 2026-12-19
 
