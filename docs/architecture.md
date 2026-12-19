@@ -148,6 +148,15 @@ the archive before parsing it and the executable before publishing it atomically
 `downloads/<plugin>/<shell>/<sha256>/`. Concurrent installers lock that directory and recheck
 the cache. A valid cached binary needs no network. Opening a new tab retries a failed setup.
 Closing a pending tab prevents a late launch. Only the resolved launch goes to the server.
+Ordinary downloads share one process-wide HTTP connection pool, so files from the same host
+reuse a connection. Cancellable downloads cannot use it, because cancelling a signal shuts
+down the agents attached to it and must never close the shared pool. Each cancellation
+scope instead owns an agent created on first use, so every download under one install (its
+archive and each runtime layer) reuses that scope's connections. A child scope, such as one
+batch of layers, shares its parent's pool: cancelling the child shuts the pool down to
+interrupt the batch, but does not cancel the parent, whose next download creates a fresh
+pool. Cancelling a scope refuses any later download under it. Large downloads keep their
+own agents, because their body timeouts differ.
 
 For a portable distribution, `runtime_sha256` pins the whole installation. The frontend
 stages regular files in a temporary directory, checks the executable and the complete tree,
@@ -163,8 +172,11 @@ file system.
 
 A portable runtime may add `[[contributes.shells.layers]]`: further HTTPS archives, such as
 Python wheels (`.whl` unpacks as ZIP), each pinned by SHA-256 and unpacked into the relative
-folder `into`. An `entry` names a copy of the member that Blitz creates inside the runtime,
-such as `python/xonsh.exe`, so a shell run by a general interpreter still has its own program
+folder `into`. Layers download up to four at a time; the first failure cancels the rest and
+nothing is published unless every layer verified. Members read out of a remote archive use
+8 MiB range blocks, with only the two most recently used blocks kept in memory. An `entry`
+names a copy of the member that Blitz creates inside the runtime, such as `python/xonsh.exe`,
+so a shell run by a general interpreter still has its own program
 name for titles, quoting and Ask AI. The runtime pin covers the layers and the entry. Pass
 `--layer URL FOLDER` and `--entry MEMBER ENTRY` after `--runtime-archive` to pin such a runtime.
 Xonsh runs this way: python-build-standalone with the xonsh, prompt_toolkit, Pygments and

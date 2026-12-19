@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, UNIX_EPOCH},
@@ -14,7 +14,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Store, large_agent};
+use crate::{Error, Store, large_agent, scoped_agent};
 
 /// One request asks for at most this much, so its time limit allows slow connections.
 const SEGMENT: u64 = 64 << 20;
@@ -45,6 +45,38 @@ pub struct Cancel {
 struct CancelInner {
     cancelled: AtomicBool,
     agents: Mutex<Vec<(u64, ureq::Agent)>>,
+    children: Mutex<Vec<Weak<CancelInner>>>,
+    pool: Arc<Pool>,
+}
+
+/// The connection pool every ordinary download under one cancellation scope shares.
+/// Children share their parent's pool, so an install's archive and its layers reuse one
+/// connection. Cancelling a child shuts the pool down to interrupt its transfers and
+/// clears it; the parent is not cancelled, so its next download creates a fresh pool
+/// instead of reusing the shut-down one. A `Mutex<Option<_>>`, not a `OnceLock`, because
+/// the pool must be replaceable after a child shuts it down.
+struct Pool {
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Pool {
+    fn new() -> Self {
+        Self {
+            agent: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<ureq::Agent>> {
+        self.agent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Drops the current agent, if any, so the next caller creates a fresh pool. Shutting
+    /// the returned agent down is the caller's job, outside the lock.
+    fn take(&self) -> Option<ureq::Agent> {
+        self.lock().take()
+    }
 }
 
 impl Default for Cancel {
@@ -53,6 +85,8 @@ impl Default for Cancel {
             inner: Arc::new(CancelInner {
                 cancelled: AtomicBool::new(false),
                 agents: Mutex::new(Vec::new()),
+                children: Mutex::new(Vec::new()),
+                pool: Arc::new(Pool::new()),
             }),
         }
     }
@@ -76,6 +110,58 @@ impl Cancel {
         for (_, agent) in agents {
             agent.shutdown();
         }
+        // The scope's own pool stops too, interrupting downloads in flight under it. A
+        // child shares its parent's pool, so cancelling a child also shuts that pool
+        // down; clearing it lets the parent's next download start a fresh one.
+        if let Some(agent) = self.inner.pool.take() {
+            agent.shutdown();
+        }
+        // Children (such as one batch of runtime layers) stop with their parent, without
+        // cancelling it when they finish or fail on their own.
+        let children = {
+            let mut children = self.lock_children();
+            std::mem::take(&mut *children)
+        };
+        for child in children {
+            if let Some(child) = child.upgrade() {
+                Cancel { inner: child }.cancel();
+            }
+        }
+    }
+
+    /// A signal cancelled when this one is, and independently otherwise: cancelling the
+    /// child does not cancel the parent. A child of an already cancelled parent starts
+    /// cancelled.
+    pub(crate) fn child(&self) -> Self {
+        // The child shares the parent's pool (see [`Pool`]): its transfers reuse the
+        // connections the parent already opened, and cancelling the child shuts the
+        // pool down without cancelling the parent.
+        let child = Self {
+            inner: Arc::new(CancelInner {
+                cancelled: AtomicBool::new(false),
+                agents: Mutex::new(Vec::new()),
+                children: Mutex::new(Vec::new()),
+                pool: Arc::clone(&self.inner.pool),
+            }),
+        };
+        {
+            let mut children = self.lock_children();
+            children.retain(|weak| weak.upgrade().is_some());
+            children.push(Arc::downgrade(&child.inner));
+        }
+        // Rechecked after registering, so a parent cancelled between the checks still
+        // cancels the child.
+        if self.is_cancelled() {
+            child.cancel();
+        }
+        child
+    }
+
+    fn lock_children(&self) -> MutexGuard<'_, Vec<Weak<CancelInner>>> {
+        self.inner
+            .children
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Whether the signal has been cancelled.
@@ -115,6 +201,23 @@ impl Cancel {
 
     fn detach(&self, id: u64) {
         self.lock_agents().retain(|(other, _)| *other != id);
+    }
+
+    /// The agent cancellable downloads under this scope share, created on first use with
+    /// the shared agent's configuration. `None` once this scope is cancelled: a
+    /// cancelled scope's agent is never reused, even though a parent whose child shut
+    /// the shared pool down gets a fresh one here.
+    pub(crate) fn agent(&self) -> Option<ureq::Agent> {
+        let mut slot = self.inner.pool.lock();
+        // Checked under the pool lock, so a scope cancelled while this waits cannot
+        // have a fresh agent created for it after its pool was shut down.
+        if self.is_cancelled() {
+            return None;
+        }
+        if slot.is_none() {
+            *slot = Some(scoped_agent());
+        }
+        slot.clone()
     }
 }
 
@@ -434,6 +537,76 @@ mod tests {
             assert!(matches!(waiter.join(), Ok(Err(Error::Cancelled))));
         });
         Ok(())
+    }
+
+    #[test]
+    fn a_child_cancel_follows_its_parent_but_not_the_reverse() {
+        // Arrange
+        let parent = Cancel::new();
+        let child = parent.child();
+        let sibling = parent.child();
+        // Act & assert: cancelling the child leaves the parent and its other child alone.
+        child.cancel();
+        assert!(child.is_cancelled());
+        assert!(!parent.is_cancelled());
+        assert!(!sibling.is_cancelled());
+        // Act & assert: cancelling the parent cancels every child, including later ones.
+        parent.cancel();
+        assert!(sibling.is_cancelled());
+        assert!(parent.child().is_cancelled());
+    }
+
+    /// How a loopback request to `agent` fails: `NotConnected` if the agent was shut
+    /// down, `ConnectionRefused` if it really tried to connect to the closed port.
+    fn refused(agent: &ureq::Agent) -> io::ErrorKind {
+        match agent.get("https://127.0.0.1:1/").call() {
+            Err(ureq::Error::Io(err)) => err.kind(),
+            other => panic!("expected a refused loopback connection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn downloads_under_one_scope_and_its_children_share_one_pool() {
+        // Arrange: a parent scope, a child scope, and one agent from each, plus a
+        // second clone from the parent. Clones of one agent share a pool; separate
+        // agents do not, so shutting the pool down through the child must refuse
+        // requests on the parent's agents too.
+        let parent = Cancel::new();
+        let child = parent.child();
+        let first = parent.agent().expect("parent agent");
+        let second = parent.agent().expect("parent agent again");
+        let child_agent = child.agent().expect("child agent");
+        // Act: cancel only the child, as a failing layer batch does.
+        child.cancel();
+        // Assert: every agent above now refuses without connecting (one shared pool),
+        // the child hands out no agent, but the parent is not cancelled and its next
+        // agent is a fresh, usable pool that really tries to connect.
+        assert_eq!(refused(&first), io::ErrorKind::NotConnected);
+        assert_eq!(refused(&second), io::ErrorKind::NotConnected);
+        assert_eq!(refused(&child_agent), io::ErrorKind::NotConnected);
+        assert!(child.agent().is_none());
+        assert!(!parent.is_cancelled());
+        let fresh = parent.agent().expect("parent agent after child cancel");
+        assert_eq!(refused(&fresh), io::ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn cancelling_one_scope_leaves_another_scope_usable() {
+        // Arrange: two independent scopes, each with its agent already created.
+        let cancelled = Cancel::new();
+        let surviving = Cancel::new();
+        let cancelled_agent = cancelled.agent().expect("cancelled scope agent");
+        let surviving_agent = surviving.agent().expect("surviving scope agent");
+        // Act
+        cancelled.cancel();
+        // Assert: the cancelled scope's agent refuses without connecting and the
+        // scope hands out no new agent, while the other scope's agent still tries a
+        // real connection and keeps handing out usable agents.
+        assert_eq!(refused(&cancelled_agent), io::ErrorKind::NotConnected);
+        assert!(cancelled.agent().is_none());
+        assert_eq!(refused(&surviving_agent), io::ErrorKind::ConnectionRefused);
+        let again = surviving.agent().expect("surviving scope agent again");
+        assert_eq!(refused(&again), io::ErrorKind::ConnectionRefused);
     }
 
     #[test]
