@@ -1,15 +1,19 @@
 //! Reading a remote file whole, or a zip member out of it by byte range.
 
-use crate::{Error, MAX_FILE, agent};
-use std::{
-    collections::HashMap,
-    io::{self, Read, Seek, SeekFrom},
-};
+use crate::{Error, MAX_FILE, agent, private_agent};
+use std::io::{self, Read, Seek, SeekFrom};
 use ureq::ResponseExt;
 
 /// Range requests fetch this much at a time, so reading an archive's index and a few members
-/// takes a handful of requests.
-const BLOCK: u64 = 1 << 20;
+/// takes a handful of requests, with about eight times fewer serial round trips than a
+/// 1 MiB block when reading a member out of a large archive.
+const BLOCK: u64 = 8 << 20;
+
+/// Blocks kept in memory, most recently used last. Reading is mostly sequential, with seeks
+/// back to the archive index, so the current block and its neighbours are the useful ones;
+/// older blocks are fetched again if a later seek needs them. At [`BLOCK`] bytes each this
+/// bounds the cache at 16 MiB however large the archive is.
+const MAX_CACHED_BLOCKS: usize = 2;
 
 /// A file that can be read by byte range.
 pub trait Ranged {
@@ -43,9 +47,20 @@ fn body(response: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Vec<u8
 }
 
 impl Http {
+    /// An ordinary download, reusing the shared agent's connection pool.
     pub(crate) fn new(url: &str) -> Self {
+        Self::with_agent(url, agent())
+    }
+
+    /// A cancellable download, on a private agent: attaching the shared agent to a
+    /// `Cancel` would let one cancelled download shut down the pool for every other.
+    pub(crate) fn private(url: &str) -> Self {
+        Self::with_agent(url, private_agent())
+    }
+
+    fn with_agent(url: &str, agent: ureq::Agent) -> Self {
         Self {
-            agent: agent(),
+            agent,
             url: url.to_owned(),
             size: None,
         }
@@ -98,12 +113,13 @@ impl Ranged for Http {
     }
 }
 
-/// Seekable reads over a ranged source, fetched in cached blocks.
+/// Seekable reads over a ranged source, fetched in cached blocks. The cache holds at most
+/// [`MAX_CACHED_BLOCKS`] blocks, least recently used first, so memory stays bounded.
 struct Blocks<R> {
     source: R,
     size: u64,
     pos: u64,
-    cache: HashMap<u64, Vec<u8>>,
+    cache: Vec<(u64, Vec<u8>)>,
 }
 
 impl<R: Ranged> Read for Blocks<R> {
@@ -112,7 +128,12 @@ impl<R: Ranged> Read for Blocks<R> {
             return Ok(0);
         }
         let index = self.pos / BLOCK;
-        if !self.cache.contains_key(&index) {
+        // Touching or inserting a block makes it the most recently used one, kept last, so
+        // the block we copy from is always the last entry.
+        if let Some(at) = self.cache.iter().position(|(cached, _)| *cached == index) {
+            let block = self.cache.remove(at);
+            self.cache.push(block);
+        } else {
             let start = index * BLOCK;
             let end = (start + BLOCK).min(self.size);
             let bytes = self
@@ -125,9 +146,12 @@ impl<R: Ranged> Read for Blocks<R> {
                     "the server sent a short range",
                 ));
             }
-            self.cache.insert(index, bytes);
+            self.cache.push((index, bytes));
+            if self.cache.len() > MAX_CACHED_BLOCKS {
+                self.cache.remove(0);
+            }
         }
-        let block = &self.cache[&index];
+        let block = &self.cache.last().expect("the current block").1;
         let offset = (self.pos - index * BLOCK) as usize;
         let n = buf.len().min(block.len() - offset);
         buf[..n].copy_from_slice(&block[offset..offset + n]);
@@ -156,7 +180,7 @@ fn archive<R: Ranged>(mut source: R) -> Result<zip::ZipArchive<Blocks<R>>, Error
         source,
         size,
         pos: 0,
-        cache: HashMap::new(),
+        cache: Vec::new(),
     };
     zip::ZipArchive::new(blocks).map_err(|err| Error::Archive(err.to_string()))
 }
@@ -252,5 +276,38 @@ mod tests {
         assert!(matches!(missing, Err(Error::Archive(_))));
         let both = read_members(&mut source, &["ttf/Mono-Regular.ttf", "ttf/Big.ttf"]);
         assert_eq!(both.expect("reads both"), [wanted, big]);
+    }
+
+    #[test]
+    fn the_block_cache_stays_bounded_and_refetches_evicted_blocks() {
+        // Arrange: a source spanning more blocks than the cache can hold.
+        let blocks = MAX_CACHED_BLOCKS as u64 + 1;
+        let mut source = Memory {
+            bytes: vec![9u8; (blocks * BLOCK) as usize],
+            requests: 0,
+        };
+        let mut read = Blocks {
+            source: &mut source,
+            size: blocks * BLOCK,
+            pos: 0,
+            cache: Vec::new(),
+        };
+        let mut byte = [0u8; 1];
+        // Act: read one byte from each block in turn.
+        for index in 0..blocks {
+            read.seek(SeekFrom::Start(index * BLOCK)).expect("seeks");
+            read.read_exact(&mut byte).expect("reads");
+            assert_eq!(byte, [9]);
+            assert!(read.cache.len() <= MAX_CACHED_BLOCKS);
+        }
+        // Assert: only the most recent blocks remain, and the evicted first block is fetched
+        // again on demand rather than remembered without limit.
+        let retained: Vec<u64> = read.cache.iter().map(|(index, _)| *index).collect();
+        assert_eq!(retained, vec![blocks - 2.min(blocks), blocks - 1]);
+        let before = read.source.requests;
+        read.seek(SeekFrom::Start(0)).expect("seeks back");
+        read.read_exact(&mut byte).expect("reads again");
+        assert_eq!(read.source.requests, before + 1);
+        assert_eq!(read.cache.len(), MAX_CACHED_BLOCKS);
     }
 }

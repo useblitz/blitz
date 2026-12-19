@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, UNIX_EPOCH},
@@ -45,6 +45,7 @@ pub struct Cancel {
 struct CancelInner {
     cancelled: AtomicBool,
     agents: Mutex<Vec<(u64, ureq::Agent)>>,
+    children: Mutex<Vec<Weak<CancelInner>>>,
 }
 
 impl Default for Cancel {
@@ -53,6 +54,7 @@ impl Default for Cancel {
             inner: Arc::new(CancelInner {
                 cancelled: AtomicBool::new(false),
                 agents: Mutex::new(Vec::new()),
+                children: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -76,6 +78,42 @@ impl Cancel {
         for (_, agent) in agents {
             agent.shutdown();
         }
+        // Children (such as one batch of runtime layers) stop with their parent, without
+        // cancelling it when they finish or fail on their own.
+        let children = {
+            let mut children = self.lock_children();
+            std::mem::take(&mut *children)
+        };
+        for child in children {
+            if let Some(child) = child.upgrade() {
+                Cancel { inner: child }.cancel();
+            }
+        }
+    }
+
+    /// A signal cancelled when this one is, and independently otherwise: cancelling the
+    /// child does not cancel the parent. A child of an already cancelled parent starts
+    /// cancelled.
+    pub(crate) fn child(&self) -> Self {
+        let child = Self::new();
+        {
+            let mut children = self.lock_children();
+            children.retain(|weak| weak.upgrade().is_some());
+            children.push(Arc::downgrade(&child.inner));
+        }
+        // Rechecked after registering, so a parent cancelled between the checks still
+        // cancels the child.
+        if self.is_cancelled() {
+            child.cancel();
+        }
+        child
+    }
+
+    fn lock_children(&self) -> MutexGuard<'_, Vec<Weak<CancelInner>>> {
+        self.inner
+            .children
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Whether the signal has been cancelled.
@@ -434,6 +472,23 @@ mod tests {
             assert!(matches!(waiter.join(), Ok(Err(Error::Cancelled))));
         });
         Ok(())
+    }
+
+    #[test]
+    fn a_child_cancel_follows_its_parent_but_not_the_reverse() {
+        // Arrange
+        let parent = Cancel::new();
+        let child = parent.child();
+        let sibling = parent.child();
+        // Act & assert: cancelling the child leaves the parent and its other child alone.
+        child.cancel();
+        assert!(child.is_cancelled());
+        assert!(!parent.is_cancelled());
+        assert!(!sibling.is_cancelled());
+        // Act & assert: cancelling the parent cancels every child, including later ones.
+        parent.cancel();
+        assert!(sibling.is_cancelled());
+        assert!(parent.child().is_cancelled());
     }
 
     #[test]

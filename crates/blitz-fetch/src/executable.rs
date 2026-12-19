@@ -4,6 +4,11 @@ use std::{
     fs,
     io::{self, Cursor, Read, Write},
     path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
 };
 
 use flate2::read::GzDecoder;
@@ -113,17 +118,14 @@ pub fn install_executable_cancellable(
     }
     let bytes = download(&archive, cancel)?;
     if let Some(runtime) = runtime {
-        let layers = runtime
+        // Layers download concurrently and are all verified before anything is published,
+        // exactly as when they arrived one after another.
+        let downloaded = download_layers(runtime.layers, cancel)?;
+        let layers: Vec<_> = runtime
             .layers
             .iter()
-            .map(|layer| {
-                let bytes = download(&layer.archive, cancel)?;
-                Ok((layer.archive.url, bytes, layer.into))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        let layers: Vec<_> = layers
-            .iter()
-            .map(|(url, bytes, into)| (*url, bytes.as_slice(), *into))
+            .zip(&downloaded)
+            .map(|(layer, bytes)| (layer.archive.url, bytes.as_slice(), layer.into))
             .collect();
         let target = runtime.entry.unwrap_or(program.path);
         return crate::runtime::publish(
@@ -140,6 +142,110 @@ pub fn install_executable_cancellable(
         );
     }
     install_from_archive(destination, archive.url, &bytes, program)
+}
+
+/// How many runtime layers download at once.
+const MAX_LAYER_DOWNLOADS: usize = 4;
+
+/// Downloads and verifies the layers with at most [`MAX_LAYER_DOWNLOADS`] transfers at
+/// once, in the layers' own order. The first failure cancels the rest through a child
+/// signal, so the caller's own signal is untouched by a layer that merely fails, while a
+/// cancelled caller still stops every layer at once. Nothing is returned (and so nothing
+/// can be published) unless every layer arrived verified.
+fn download_layers(layers: &[Layer<'_>], cancel: &Cancel) -> Result<Vec<Vec<u8>>, Error> {
+    download_layers_with(layers, cancel, download)
+}
+
+fn download_layers_with<F>(
+    layers: &[Layer<'_>],
+    cancel: &Cancel,
+    download: F,
+) -> Result<Vec<Vec<u8>>, Error>
+where
+    F: Fn(&Asset<'_>, &Cancel) -> Result<Vec<u8>, Error> + Sync + Send,
+{
+    if layers.is_empty() || cancel.is_cancelled() {
+        return if cancel.is_cancelled() && !layers.is_empty() {
+            Err(Error::Cancelled)
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    let batch = cancel.child();
+    let next = AtomicUsize::new(0);
+    let (sender, receiver) = mpsc::channel();
+    let mut downloaded: Vec<Option<Vec<u8>>> = layers.iter().map(|_| None).collect();
+    let mut first_error: Option<Error> = None;
+    thread::scope(|scope| {
+        let workers = MAX_LAYER_DOWNLOADS.min(layers.len());
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let batch = &batch;
+            let next = &next;
+            let download = &download;
+            scope.spawn(move || {
+                loop {
+                    if batch.is_cancelled() {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(layer) = layers.get(index) else {
+                        break;
+                    };
+                    match download(&layer.archive, batch) {
+                        Ok(bytes) => {
+                            if sender.send(Ok((index, bytes))).is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            // First failure stops the workers still in flight; each of
+                            // them reports its own cancelled error, which the collector
+                            // below ignores behind this first one.
+                            let first = !batch.is_cancelled();
+                            batch.cancel();
+                            let _ = sender.send(if first {
+                                Err((index, err))
+                            } else {
+                                Err((index, Error::Cancelled))
+                            });
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        drop(sender);
+        // Collect until every worker has finished and dropped its sender.
+        for message in &receiver {
+            match message {
+                Ok((index, bytes)) => downloaded[index] = Some(bytes),
+                Err((_, err)) => {
+                    // The first failure wins, but a real failure still replaces a
+                    // cancellation that happened to be reported ahead of it.
+                    let replace = match (&first_error, &err) {
+                        (None, _) => true,
+                        (Some(Error::Cancelled), Error::Cancelled) => false,
+                        (Some(Error::Cancelled), _) => true,
+                        (Some(_), _) => false,
+                    };
+                    if replace {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+    });
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    if cancel.is_cancelled() || batch.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    downloaded
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Error::Cancelled)
 }
 
 /// Downloads and verifies one file, stopping if `cancel` fires.
@@ -413,6 +519,96 @@ mod tests {
             Err(Error::Archive(_))
         ));
         Ok(())
+    }
+
+    fn layer<'a>(url: &'a str, pin: &'a str) -> Layer<'a> {
+        Layer {
+            archive: Asset {
+                url,
+                member: None,
+                sha256: pin,
+            },
+            into: "site",
+        }
+    }
+
+    #[test]
+    fn layers_download_concurrently_up_to_the_cap_and_keep_their_order() {
+        // Arrange: eight layers whose fake downloads finish in reverse order.
+        let pins: Vec<String> = (0..8).map(|i| i.to_string()).collect();
+        let layers: Vec<_> = pins
+            .iter()
+            .map(|pin| layer("https://example.com/layer", pin))
+            .collect();
+        let current = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        // Act
+        let downloaded = download_layers_with(&layers, &Cancel::new(), |asset, _| {
+            let index: usize = asset.sha256.parse().expect("the layer index");
+            let now = current.fetch_add(1, Ordering::Relaxed) + 1;
+            peak.fetch_max(now, Ordering::Relaxed);
+            // Earlier layers take longest, so completion order differs from input order.
+            std::thread::sleep(std::time::Duration::from_millis(10 * (8 - index) as u64));
+            current.fetch_sub(1, Ordering::Relaxed);
+            Ok(vec![index as u8])
+        })
+        .expect("downloads");
+        // Assert: results stay in layer order, downloads overlapped, and never more than
+        // the cap ran at once.
+        let order: Vec<u8> = downloaded.iter().map(|bytes| bytes[0]).collect();
+        assert_eq!(order, (0..8).collect::<Vec<u8>>());
+        assert!(peak.load(Ordering::Relaxed) > 1, "downloads overlapped");
+        assert!(peak.load(Ordering::Relaxed) <= MAX_LAYER_DOWNLOADS);
+    }
+
+    #[test]
+    fn the_first_layer_failure_cancels_the_rest_without_cancelling_the_caller() {
+        // Arrange: layer 1 fails at once; the others would take far longer unless cancelled.
+        let pins = ["0", "1", "2", "3"];
+        let layers: Vec<_> = pins
+            .iter()
+            .map(|pin| layer("https://example.com/layer", pin))
+            .collect();
+        let caller = Cancel::new();
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        // Act
+        let started = std::time::Instant::now();
+        let failed = download_layers_with(&layers, &caller, |asset, cancel| {
+            if asset.sha256 == "1" {
+                return Err(Error::Network("layer 1 refused".into()));
+            }
+            while !cancel.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if started.elapsed() > std::time::Duration::from_secs(10) {
+                    break;
+                }
+            }
+            stopped.store(cancel.is_cancelled(), Ordering::Relaxed);
+            Err(Error::Cancelled)
+        });
+        // Assert: the real failure wins, the rest stopped promptly, and the caller's own
+        // signal was not cancelled by a layer that merely failed.
+        assert!(matches!(failed, Err(Error::Network(ref err)) if err.contains("layer 1")));
+        assert!(stopped.load(Ordering::Relaxed));
+        assert!(!caller.is_cancelled());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_cancelled_caller_cancels_every_layer_and_an_empty_list_downloads_nothing() {
+        // Arrange
+        let layers = [layer("https://example.com/layer", "0")];
+        let cancel = Cancel::new();
+        cancel.cancel();
+        // Act & assert
+        assert!(matches!(
+            download_layers_with(&layers, &cancel, |_, _| Ok(vec![1])),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(
+            download_layers_with(&[], &Cancel::new(), |_, _| Ok(vec![1])).ok(),
+            Some(Vec::<Vec<u8>>::new())
+        );
     }
 
     #[test]

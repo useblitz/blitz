@@ -148,6 +148,9 @@ the archive before parsing it and the executable before publishing it atomically
 `downloads/<plugin>/<shell>/<sha256>/`. Concurrent installers lock that directory and recheck
 the cache. A valid cached binary needs no network. Opening a new tab retries a failed setup.
 Closing a pending tab prevents a late launch. Only the resolved launch goes to the server.
+Ordinary downloads share one process-wide HTTP connection pool, so files from the same host
+reuse a connection; cancellable downloads use private agents instead, because cancelling one
+shuts down the agents attached to its signal and must never close the shared pool.
 
 For a portable distribution, `runtime_sha256` pins the whole installation. The frontend
 stages regular files in a temporary directory, checks the executable and the complete tree,
@@ -163,8 +166,11 @@ file system.
 
 A portable runtime may add `[[contributes.shells.layers]]`: further HTTPS archives, such as
 Python wheels (`.whl` unpacks as ZIP), each pinned by SHA-256 and unpacked into the relative
-folder `into`. An `entry` names a copy of the member that Blitz creates inside the runtime,
-such as `python/xonsh.exe`, so a shell run by a general interpreter still has its own program
+folder `into`. Layers download up to four at a time; the first failure cancels the rest and
+nothing is published unless every layer verified. Members read out of a remote archive use
+8 MiB range blocks, with only the two most recently used blocks kept in memory. An `entry`
+names a copy of the member that Blitz creates inside the runtime, such as `python/xonsh.exe`,
+so a shell run by a general interpreter still has its own program
 name for titles, quoting and Ask AI. The runtime pin covers the layers and the entry. Pass
 `--layer URL FOLDER` and `--entry MEMBER ENTRY` after `--runtime-archive` to pin such a runtime.
 Xonsh runs this way: python-build-standalone with the xonsh, prompt_toolkit, Pygments and

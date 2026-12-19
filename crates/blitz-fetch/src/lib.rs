@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -118,20 +119,34 @@ pub fn download(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
 
 /// Downloads a file without checking it, to learn a new pin. Only for maintainers.
 pub fn fetch_unverified(asset: &Asset<'_>) -> Result<Vec<u8>, Error> {
-    fetch_with_cancel(asset, &Cancel::new())
+    fetch_inner(asset, None)
 }
 
 fn fetch_with_cancel(asset: &Asset<'_>, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    fetch_inner(asset, Some(cancel))
+}
+
+/// Ordinary downloads reuse the shared agent's connection pool. A cancellable download must
+/// use a private agent instead: cancelling shuts down every agent attached to the signal,
+/// ureq clones share one pool, and shutting down the shared pool would break every other
+/// download in the process.
+fn fetch_inner(asset: &Asset<'_>, cancel: Option<&Cancel>) -> Result<Vec<u8>, Error> {
     if !asset.url.starts_with("https://") {
         return Err(Error::Network(format!("{} is not https", asset.url)));
     }
-    let source = remote::Http::new(asset.url);
-    let _transfer = cancel.attach(&source.agent).ok_or(Error::Cancelled)?;
+    let source = match cancel {
+        Some(_) => remote::Http::private(asset.url),
+        None => remote::Http::new(asset.url),
+    };
+    let _transfer = match cancel {
+        Some(cancel) => Some(cancel.attach(&source.agent).ok_or(Error::Cancelled)?),
+        None => None,
+    };
     let result = match asset.member {
         None => source.whole(),
         Some(member) => read_member(source, member),
     };
-    if cancel.is_cancelled() {
+    if cancel.is_some_and(Cancel::is_cancelled) {
         Err(Error::Cancelled)
     } else {
         result
@@ -245,14 +260,34 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&partial, path)
 }
 
-/// One agent for every request: the OS TLS stack and roots on macOS and Windows, rustls with
-/// Mozilla's roots elsewhere, and timeouts so a stalled server fails instead of hanging.
-fn agent() -> ureq::Agent {
+/// The one agent ordinary downloads share, so sequential files from the same host reuse a
+/// connection instead of paying a TCP and TLS handshake each time. It must never be attached
+/// to a [`Cancel`]: `Cancel::cancel` shuts its agents down, and ureq clones share one pool,
+/// so a cancelled download would close connections every other download relies on.
+static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn shared_agent() -> ureq::Agent {
+    SHARED_AGENT
+        .get_or_init(|| agent_with(Some(Duration::from_secs(300))))
+        .clone()
+}
+
+/// A fresh agent for a cancellable download, so cancelling it cannot shut down the shared
+/// pool. Its own segments and layers still reuse its connections while it runs.
+fn private_agent() -> ureq::Agent {
     agent_with(Some(Duration::from_secs(300)))
 }
 
+/// One agent for ordinary requests: the OS TLS stack and roots on macOS and Windows, rustls
+/// with Mozilla's roots elsewhere, and timeouts so a stalled server fails instead of hanging.
+/// Never attach this to a [`Cancel`]; use [`private_agent`] for cancellable downloads.
+fn agent() -> ureq::Agent {
+    shared_agent()
+}
+
 /// An agent for files that take longer than any fixed limit on a slow connection. A stalled
-/// connection still fails, by the operating system's own timeouts.
+/// connection still fails, by the operating system's own timeouts. Always private, because
+/// large downloads are cancellable.
 fn large_agent() -> ureq::Agent {
     agent_with(None)
 }
@@ -272,6 +307,11 @@ fn agent_with(body: Option<Duration>) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_recv_body(body)
+        // Concurrent downloads (runtime layers, fonts) may hold several connections to one
+        // host at once; keep a few idle afterwards for the next sequential file.
+        .max_idle_connections(32)
+        .max_idle_connections_per_host(8)
+        .max_idle_age(Duration::from_secs(90))
         .build()
         .into()
 }
@@ -289,6 +329,42 @@ mod tests {
             verify(b"x", empty),
             Err(Error::Mismatch { actual, .. }) if actual != empty
         ));
+    }
+
+    #[test]
+    fn cancelling_a_private_download_leaves_the_shared_agent_usable() {
+        // Arrange: the shared agent ordinary downloads reuse, a private agent like the one a
+        // cancellable download attaches to its signal, and that signal.
+        let shared = shared_agent();
+        assert_eq!(shared.config().max_idle_connections_per_host(), 8);
+        assert_eq!(shared.config().max_idle_age(), Duration::from_secs(90));
+        let private = private_agent();
+        let cancel = Cancel::new();
+        let _transfer = cancel.attach(&private).expect("attached before cancel");
+        // A cancelled cancellable download is refused before any request is made.
+        let asset = Asset {
+            url: "https://127.0.0.1:1/file",
+            member: None,
+            sha256: "",
+        };
+        let pre_cancelled = Cancel::new();
+        pre_cancelled.cancel();
+        assert!(matches!(
+            fetch_with_cancel(&asset, &pre_cancelled),
+            Err(Error::Cancelled)
+        ));
+        // Act: cancel, which shuts down every agent attached to the signal.
+        cancel.cancel();
+        // Assert: the private agent really was shut down, so it refuses new requests without
+        // connecting, while the shared pool still tries a real connection (refused on this
+        // loopback port) instead of reporting itself shut down.
+        let refused = |agent: &ureq::Agent| match agent.get("https://127.0.0.1:1/").call() {
+            Err(ureq::Error::Io(err)) => err.kind(),
+            other => panic!("expected a refused loopback connection, got {other:?}"),
+        };
+        assert_eq!(refused(&private), io::ErrorKind::NotConnected);
+        assert_eq!(refused(&shared), io::ErrorKind::ConnectionRefused);
+        assert_eq!(refused(&shared_agent()), io::ErrorKind::ConnectionRefused);
     }
 
     #[test]
