@@ -240,9 +240,11 @@ Each shell declares whether it takes snippets with `init = "<ext>"` on its
   user profile and before `$__BlitzPrompt = ${function:prompt}`, so Blitz's OSC 9;9
   wrapper still wraps a prompt the snippets installed, such as Starship's.
 - Nushell runs an interactive `-e` after `--config-home` has loaded the user's own
-  `config.nu` and `env.nu`: `if $env.BLITZ_SHELL_INIT? != null { source
-  $env.BLITZ_SHELL_INIT }`. This keeps the user's config working untouched (unlike a
-  replacement `--config` file) and needs no XDG redirection for vendor autoload dirs.
+  `config.nu` and `env.nu`. Nushell's `source` only accepts a parse-time constant, so the
+  command builds the path from `$nu.default-config-dir`, which `--config-home` sets to the
+  profile, and sources `null`, which does nothing, when the file is absent. This keeps the
+  user's config working untouched (unlike a replacement `--config` file) and needs no XDG
+  redirection for vendor autoload dirs.
   The `open` forwarding definition is appended to this same `-e` command.
 - Xonsh's bootstrap is plain Python and cannot run Xonsh syntax, so it copies the file
   into `rc.d` in the profile, which Xonsh sources in Xonsh mode after `rc.xsh`, and

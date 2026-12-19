@@ -15,14 +15,15 @@ description = "A modern shell where commands pass tables, not text. Friendly err
 # Nushell logo from Wikimedia Commons: https://upload.wikimedia.org/wikipedia/commons/7/7d/Logo_of_nushell_shell.svg
 icon = "nu.svg"
 init = "nu"
-# Plugin init snippets arrive as the generated blitz-init.nu named by BLITZ_SHELL_INIT.
-# The -e runs after --config-home has loaded the user's own config.nu and env.nu, so it
-# keeps that config working untouched while still letting a prompt snippet replace the
-# prompt. One -e only: the open-command wiring appends its definition to this same
-# command instead of adding a second one.
+# Plugin init snippets arrive as the generated blitz-init.nu in the profile folder, which
+# --config-home makes $nu.default-config-dir. `source` only takes a parse-time constant, so
+# the path is built from that constant rather than read from BLITZ_SHELL_INIT, and `null`
+# sources nothing when no snippet applies. The -e runs after the user's own config.nu and
+# env.nu have loaded, so that config keeps working while a prompt snippet can still replace
+# the prompt. One -e only: the open-command wiring appends its definition to this command.
 args = [
   "--config-home", "${profile}", "-e",
-  "if $env.BLITZ_SHELL_INIT? != null { source $env.BLITZ_SHELL_INIT }",
+  "const blitz_init = ($nu.default-config-dir | path join blitz-init.nu); source (if ($blitz_init | path exists) { $blitz_init } else { null })",
 ]
 
 [[contributes.shells.packages]]
