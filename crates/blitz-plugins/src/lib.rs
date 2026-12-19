@@ -359,6 +359,10 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.oh-my-posh/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
         files: &[(
             "Geist.ttf",
@@ -1910,19 +1914,28 @@ mod tests {
             "blitz.hyperfine/hyperfine",
             "blitz.eza/eza",
             "blitz.direnv/direnv",
+            "blitz.oh-my-posh/oh-my-posh",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
         assert_eq!(
             tools(Os::Windows, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+            [
+                "blitz.hyperfine/hyperfine",
+                "blitz.direnv/direnv",
+                "blitz.oh-my-posh/oh-my-posh",
+            ]
         );
         assert_eq!(
             tools(Os::Macos, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
+            [
+                "blitz.hyperfine/hyperfine",
+                "blitz.direnv/direnv",
+                "blitz.oh-my-posh/oh-my-posh",
+            ]
         );
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let mut linux = all.to_vec();
-            linux.push("blitz.try/try");
+            linux.insert(3, "blitz.try/try");
             assert_eq!(tools(Os::Linux, arch), linux);
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);

@@ -12,6 +12,9 @@ This project follows Keep a Changelog and Semantic Versioning.
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+- Put [Oh My Posh](https://ohmyposh.dev) 33.4.2 on `PATH` with an opt-in tool plugin:
+  choose an official theme or your own config file or URL, and Blitz hooks its prompt
+  into PowerShell, Nushell and Xonsh.
 
 ## [0.2.0] - 2026-12-19
 

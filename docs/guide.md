@@ -124,6 +124,10 @@ before that finishes start without it.
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
 - [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
   its changes before committing them. It is available on Linux only.
+- [Oh My Posh 33.4.2](https://github.com/JanDeDobbeleer/oh-my-posh) renders a themed prompt in
+  PowerShell, Nushell and Xonsh. Pick an official theme or your own config file or URL under
+  the plugin's settings; a chosen theme downloads once from the matching Oh My Posh release
+  and is then cached. It does not hook Command Prompt.
 
 ## Search and links
 
