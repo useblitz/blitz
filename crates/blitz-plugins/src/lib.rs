@@ -356,6 +356,7 @@ pub const BUNDLED: &[Bundle] = &[
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.starship/plugin.toml"),
+        manifest: include_str!("../../../plugins/blitz.zoxide/plugin.toml"),
         files: &[],
     },
     Bundle {
@@ -1920,6 +1921,7 @@ mod tests {
             "blitz.direnv/direnv",
             "blitz.starship/starship",
             "blitz.oh-my-posh/oh-my-posh",
+            "blitz.zoxide/zoxide",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
         assert_eq!(
@@ -1929,6 +1931,7 @@ mod tests {
                 "blitz.direnv/direnv",
                 "blitz.starship/starship",
                 "blitz.oh-my-posh/oh-my-posh",
+                "blitz.zoxide/zoxide",
             ]
         );
         assert_eq!(
@@ -1938,6 +1941,7 @@ mod tests {
                 "blitz.direnv/direnv",
                 "blitz.starship/starship",
                 "blitz.oh-my-posh/oh-my-posh",
+                "blitz.zoxide/zoxide",
             ]
         );
         for arch in [Arch::X86_64, Arch::Aarch64] {

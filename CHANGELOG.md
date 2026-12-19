@@ -19,6 +19,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Put [Oh My Posh](https://ohmyposh.dev) 33.4.2 on `PATH` with an opt-in tool plugin:
   choose an official theme or your own config file or URL, and Blitz hooks its prompt
   into PowerShell, Nushell and Xonsh.
+- Add the opt-in zoxide tool plugin (0.11.0, for Windows, macOS and Linux) with shell
+  init for PowerShell, Nushell and Xonsh, and settings for the jump command (`z` and
+  `zi`, or replacing `cd`), echoing the matched folder, excluded folders and resolving
+  symlinks when storing folders.
 
 ## [0.2.0] - 2026-12-19
 
