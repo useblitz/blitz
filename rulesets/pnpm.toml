@@ -1,0 +1,8 @@
+# pnpm ruleset.
+tool = "pnpm"
+
+[[env]]
+name = "npm_config_fetch_retries"
+value = "4"
+docs = "https://pnpm.io/settings"
+why = "Default is 2; extra attempts only follow a failed registry fetch."

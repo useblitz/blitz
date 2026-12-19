@@ -411,6 +411,11 @@ texts! {
         "Search command and directory history in the Command Bar, and remember visited folders.",
     ),
     OpenTitle => ("settings.open_title", "Open command"),
+    ToolRulesetsTitle => ("settings.tool_rulesets_title", "Tool rulesets"),
+    ToolRulesetsAbout => (
+        "settings.tool_rulesets_about",
+        "Apply speed and resilience settings for common tools to new tabs, only for variables you have not already set.",
+    ),
     OpenAbout => (
         "settings.open_about",
         "Add the open command to new shells to launch files and folders in their default apps.",

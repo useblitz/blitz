@@ -597,6 +597,19 @@ mod tests {
     }
 
     #[test]
+    fn tool_rulesets_default_on_and_accept_false() {
+        // Arrange & Act: the default and an explicit setting.
+        let disabled = parse("terminal.tool_rulesets = false").expect("parses");
+        // Assert: on by default, off when set, and on again for a bad value.
+        assert!(Settings::default().terminal.tool_rulesets);
+        assert!(disabled.problems.is_empty());
+        assert!(!disabled.settings.terminal.tool_rulesets);
+        let invalid = parse("terminal.tool_rulesets = \"yes\"").expect("valid TOML");
+        assert_eq!(invalid.problems.len(), 1);
+        assert!(invalid.settings.terminal.tool_rulesets);
+    }
+
+    #[test]
     fn ai_is_off_until_a_source_is_chosen() {
         assert_eq!(Settings::default().ai.mode, AiMode::Off);
         let invalid = parse("ai.mode = \"on\"").expect("valid TOML");

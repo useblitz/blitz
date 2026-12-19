@@ -950,6 +950,7 @@ impl Blitz {
             blitz_plugins::open_command::apply(&mut launch, self.open_bin.as_deref());
         }
         self.apply_tools(&mut launch);
+        blitz_plugins::rulesets::apply(&mut launch, self.config.settings.terminal.tool_rulesets);
         launch
     }
 

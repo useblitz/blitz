@@ -1,0 +1,8 @@
+# uv ruleset.
+tool = "uv"
+
+[[env]]
+name = "UV_HTTP_RETRIES"
+value = "5"
+docs = "https://docs.astral.sh/uv/reference/environment/"
+why = "Default is 3; extra attempts only follow a failed HTTP request."

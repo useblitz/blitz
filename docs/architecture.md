@@ -274,6 +274,27 @@ arguments, so an explicit `-n` still overrides a configured `-y`. PowerShell par
 bare `try` as its try statement, so there the wrapper is called as `& try`. Nushell
 gets no wrapper: `try` is a parser keyword there, so no command of that name can be
 defined or aliased, and `^try` invokes the tool on `PATH` without the settings.
+### Tool rulesets
+
+Bundled rulesets give common tools faster network behavior in every new tab. One small
+declarative file per tool lives in the top-level `rulesets/` directory (see its README for
+the format) and is compiled into Blitz with `include_str!`, like the plugin manifests.
+`blitz_plugins::rulesets` parses them, and `Blitz::spawn_launch` applies them next to the
+plugin tools when `terminal.tool_rulesets` is on (the default). The module knows nothing
+of GPUI or settings, so session ownership stays independent of the frontend.
+
+A ruleset may only change speed or resilience, never results. Each entry cites the tool's
+current official documentation and states why it is non-breaking, and both are required
+fields. A variable is set only when neither the launch environment nor the inherited
+process environment already sets it (names compare case-insensitively on Windows), so a
+user's own choice always wins. Suppressed security output, stale data, config-file
+shadowing (such as `XDG_CONFIG_HOME`), daemons and writes into user repositories fail
+this policy; for example there is deliberately no Homebrew auto-update suppression and
+npm audit stays on. Git has no environment variable for its settings, so its entry is
+appended through `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` after
+any pairs already present; an unparsable existing count leaves Git untouched. Environment
+variables are inert unless the tool runs, which is how a ruleset applies only when its
+tool is in use, so no `PATH` lookup is needed on the UI thread.
 
 ### Ask AI
 

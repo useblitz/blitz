@@ -1,0 +1,14 @@
+# npm ruleset. Configuration is set through npm_config_ environment variables.
+tool = "npm"
+
+[[env]]
+name = "npm_config_maxsockets"
+value = "32"
+docs = "https://docs.npmjs.com/cli/v10/using-npm/config"
+why = "Default is 15 per origin; the same packages are installed."
+
+[[env]]
+name = "npm_config_update_notifier"
+value = "false"
+docs = "https://docs.npmjs.com/cli/v10/using-npm/config"
+why = "Default is true; only drops the newer-npm notice and its check."

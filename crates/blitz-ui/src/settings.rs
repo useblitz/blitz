@@ -37,6 +37,7 @@ pub enum Field {
     History,
     BarHistory,
     Open,
+    ToolRulesets,
     ProgramBg,
     Confirm,
     Titles,
@@ -81,7 +82,7 @@ pub const GROUPS: [Text; 7] = [
     Text::GroupPlugins,
     Text::GroupUpdates,
 ];
-pub const FIELDS: [Field; 40] = [
+pub const FIELDS: [Field; 41] = [
     Language,
     Updates,
     LastTab,
@@ -117,6 +118,7 @@ pub const FIELDS: [Field; 40] = [
     ProgramBg,
     Confirm,
     Open,
+    ToolRulesets,
     AiSource,
     AiUrl,
     AiModel,
@@ -132,7 +134,7 @@ impl Field {
             | Compact | Titles | Radius | Smooth | Scrolling | Motion => 1,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
             | Smoothing => 2,
-            Cursor | ProgramBg | Confirm | Open => 3,
+            Cursor | ProgramBg | Confirm | Open | ToolRulesets => 3,
             AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
             Updates => UPDATES_GROUP,
         }
@@ -181,6 +183,7 @@ impl Field {
             History => "terminal.restore_history",
             BarHistory => "terminal.history",
             Open => "terminal.open_command",
+            ToolRulesets => "terminal.tool_rulesets",
             ProgramBg => "terminal.program_background",
             AiSource => "ai.mode",
             AiUrl => "ai.local_url",
@@ -226,6 +229,7 @@ impl Field {
             History => Text::HistoryTitle,
             BarHistory => Text::BarHistoryTitle,
             Open => Text::OpenTitle,
+            ToolRulesets => Text::ToolRulesetsTitle,
             ProgramBg => Text::ProgramBgTitle,
             AiSource => Text::AiModeTitle,
             AiUrl => Text::AiUrlTitle,
@@ -269,6 +273,7 @@ impl Field {
             History => Text::HistoryAbout,
             BarHistory => Text::BarHistoryAbout,
             Open => Text::OpenAbout,
+            ToolRulesets => Text::ToolRulesetsAbout,
             ProgramBg => Text::ProgramBgAbout,
             AiSource => Text::AiModeAbout,
             AiUrl => Text::AiUrlAbout,
@@ -323,6 +328,7 @@ impl Field {
             History => t.restore_history.to_string(),
             BarHistory => t.history.to_string(),
             Open => t.open_command.to_string(),
+            ToolRulesets => t.tool_rulesets.to_string(),
             ProgramBg => t.program_background.to_string(),
             AiSource => match s.ai.mode {
                 AiMode::Off => "off",
@@ -882,7 +888,7 @@ impl Blitz {
             }
             Target::Control(field) => match field {
                 Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
-                | Topmost | Updates | History | BarHistory | Open | ProgramBg => {
+                | Topmost | Updates | History | BarHistory | Open | ToolRulesets | ProgramBg => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
