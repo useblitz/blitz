@@ -8,35 +8,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 - Let a tool package pin a whole archive tree with `runtime_sha256`, like a portable
   shell, so a tool that needs the files beside its program installs and verifies the
-  entire tree instead of extracting its program alone.
-- Add the opt-in hollywood plugin (Linux), which fills the terminal with Hollywood-style
-  technobabble in tmux panes, with settings for its splits and delay.
+  entire tree instead of extracting its program alone. GitHub tag archives, which start
+  with a pax global header, now unpack too.
 - Let plugins declare user settings (`[[contributes.settings]]`: toggle, choice or text,
   with an optional environment variable each) shown as real controls under the plugin's
   row in Settings > Plugins, stored in `prefs.json` and applied to new tabs, and startup
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
-- Add Starship 1.28.0 as an opt-in tool plugin for Windows, macOS and Linux on x64 and ARM64,
-  with startup snippets for PowerShell, Nushell and Xonsh behind a prompt toggle, plus
-  settings for its config file path (`STARSHIP_CONFIG`) and log level (`STARSHIP_LOG`).
-  Enabling it together with Oh My Posh means the later prompt wins.
-- Put [Oh My Posh](https://ohmyposh.dev) 33.4.2 on `PATH` with an opt-in tool plugin:
-  choose an official theme or your own config file or URL, and Blitz hooks its prompt
-  into PowerShell, Nushell and Xonsh.
-- Add the opt-in zoxide tool plugin (0.11.0, for Windows, macOS and Linux) with shell
-  init for PowerShell, Nushell and Xonsh, and settings for the jump command (`z` and
-  `zi`, or replacing `cd`), echoing the matched folder, excluded folders and resolving
-  symlinks when storing folders.
-- Add fzf 0.76.0 as an opt-in tool plugin for Windows, macOS and Linux on x86_64 and
-  AArch64. Ctrl+R searches shell history and Ctrl+T inserts selected files in PowerShell
-  and Nushell, layout and height settings compose FZF_DEFAULT_OPTS only when neither it
-  nor FZF_DEFAULT_OPTS_FILE is already set, and a default command setting exports
-  FZF_DEFAULT_COMMAND.
-- Add bat 0.27.0 as an opt-in tool plugin for Windows, macOS and Linux, with theme, style
-  and paging settings exported as `BAT_THEME`, `BAT_STYLE` and `BAT_PAGING` to new tabs.
-  The theme defaults to the terminal's own colors, the style to bat's default, and paging
-  to never, because Windows ships no `less` pager.
 - Give the try plugin settings for what the pinned try script reads: commit
   automatically (`-y`, off by default, so try still asks first), no network access
   (`-x`), one pattern excluded from its summary and commit (`-E`), and the shell it

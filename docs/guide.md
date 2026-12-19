@@ -122,25 +122,13 @@ before that finishes start without it.
   per directory. It needs its hook in your shell profile, for example
   `direnv hook pwsh | Out-String | Invoke-Expression` in PowerShell; see
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
-- [zoxide 0.11.0](https://github.com/ajeetdsouza/zoxide) jumps to folders you have visited
-  by keyword. Blitz hooks it into PowerShell, Nushell and Xonsh for you (Command Prompt
-  has no startup file to hook), and its settings choose between `z` and `zi` or replacing
-  `cd`, echo the matched folder, exclude folders and resolve symlinks when storing them.
-  Its database stays in zoxide's default folder.
 - [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
   its changes before committing them. It is available on Linux only.
-- [Oh My Posh 33.4.2](https://github.com/JanDeDobbeleer/oh-my-posh) renders a themed prompt in
-  PowerShell, Nushell and Xonsh. Pick an official theme or your own config file or URL under
-  the plugin's settings; a chosen theme downloads once from the matching Oh My Posh release
-  and is then cached. It does not hook Command Prompt.
-- [fzf 0.76.0](https://github.com/junegunn/fzf) fuzzy-finds files and history. In PowerShell
-  and Nushell, Ctrl+R searches shell history and Ctrl+T inserts selected files; Xonsh gets
-  the layout and height settings and Command Prompt only the program on PATH. The
-  layout and height settings compose FZF_DEFAULT_OPTS only when you have not set
-  FZF_DEFAULT_OPTS or FZF_DEFAULT_OPTS_FILE yourself.
-- [bat 0.27.0](https://github.com/sharkdp/bat) prints files with syntax highlighting and Git
-  markers. Its theme, style and paging can be set under **Settings → Plugins**; paging defaults
-  to never, because bat's default pager `less` is not part of Windows.
+
+More tool plugins, such as Starship, Oh My Posh, zoxide, fzf, bat and hollywood, are not part
+of Blitz. Install one under **Settings → Plugins** from its repository. Its settings then
+appear under its row, and plugins that hook a prompt or key bindings do so in PowerShell,
+Nushell and Xonsh.
 
 ## Search and links
 

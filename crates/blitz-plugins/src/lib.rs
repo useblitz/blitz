@@ -360,30 +360,6 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
-        manifest: include_str!("../../../plugins/blitz.hollywood/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
-        manifest: include_str!("../../../plugins/blitz.starship/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
-        manifest: include_str!("../../../plugins/blitz.oh-my-posh/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
-        manifest: include_str!("../../../plugins/blitz.zoxide/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
-        manifest: include_str!("../../../plugins/blitz.fzf/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
-        manifest: include_str!("../../../plugins/blitz.bat/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
         files: &[(
             "Geist.ttf",
@@ -1900,10 +1876,7 @@ mod tests {
         assert!(catalog.shells.iter().all(|shell| shell.icon.is_some()));
         assert_eq!(
             catalog.skipped,
-            [
-                ("blitz.try".to_owned(), Skip::Unsupported),
-                ("blitz.hollywood".to_owned(), Skip::Unsupported),
-            ]
+            [("blitz.try".to_owned(), Skip::Unsupported)]
         );
     }
 
@@ -1925,7 +1898,6 @@ mod tests {
                 ("blitz.command-prompt".to_owned(), Skip::Unsupported),
                 ("blitz.eza".to_owned(), Skip::Unsupported),
                 ("blitz.try".to_owned(), Skip::Unsupported),
-                ("blitz.hollywood".to_owned(), Skip::Unsupported),
             ]
         );
     }
@@ -1951,53 +1923,18 @@ mod tests {
             "blitz.hyperfine/hyperfine",
             "blitz.eza/eza",
             "blitz.direnv/direnv",
-            "blitz.starship/starship",
-            "blitz.oh-my-posh/oh-my-posh",
-            "blitz.zoxide/zoxide",
-            "blitz.fzf/fzf",
-            "blitz.bat/bat",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
         // eza has no Windows ARM64 or macOS build.
-        let without_eza: Vec<_> = all
-            .into_iter()
-            .filter(|id| *id != "blitz.eza/eza")
-            .collect();
+        let without_eza = ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"];
         assert_eq!(tools(Os::Windows, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::X86_64), without_eza);
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            // try and hollywood are Linux only and come right after direnv.
+            // try is Linux only.
             let mut linux = all.to_vec();
-            linux.insert(3, "blitz.try/try");
-            linux.insert(4, "blitz.hollywood/hollywood");
+            linux.push("blitz.try/try");
             assert_eq!(tools(Os::Linux, arch), linux);
-        }
-        // The tree tool's program lies at its member path inside its pinned tree, for
-        // either architecture, because both install the same upstream archive.
-        for arch in [Arch::X86_64, Arch::Aarch64] {
-            let platform = Platform {
-                os: Os::Linux,
-                arch: Some(arch),
-            };
-            let catalog = Catalog::load(BUNDLED, platform, |_| None);
-            let hollywood = catalog
-                .tools
-                .iter()
-                .find(|tool| tool.id == "blitz.hollywood/hollywood")
-                .expect("hollywood on Linux");
-            let pin = hollywood
-                .package
-                .runtime_sha256
-                .as_deref()
-                .expect("tree pin");
-            assert!(hollywood.program().ends_with(format!(
-                "downloads/blitz.hollywood/hollywood/{pin}/hollywood-1.26/bin/hollywood"
-            )));
-            assert_eq!(
-                hollywood.package.archive_member().map(|(_, m)| m),
-                Some("hollywood-1.26/bin/hollywood")
-            );
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog

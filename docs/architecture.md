@@ -253,7 +253,7 @@ to it; with no snippets the file is removed and the variable left unset. The wri
 done synchronously on the launch path because the environment must name the file before
 the shell starts; it is one small file, read, compared and written only on change.
 
-The bundled `blitz.fzf` plugin shows the composition two settings need when neither can
+The optional, separately installed `blitz.fzf` plugin shows the composition two settings need when neither can
 claim the variable alone: its `layout` and `height` choices have no `env`, and its
 snippets compose `FZF_DEFAULT_OPTS` from them only when the user has set neither
 `FZF_DEFAULT_OPTS` nor `FZF_DEFAULT_OPTS_FILE` (and never at the defaults, so the
@@ -280,7 +280,7 @@ Each shell declares whether it takes snippets with `init = "<ext>"` on its
   snippets never apply there, though its tools still land on `PATH` and its setting
   variables are still exported.
 
-The bundled Starship plugin is the first tool to use both settings and snippets: a prompt
+The optional Starship plugin, installed separately, uses both settings and snippets: a prompt
 toggle gates its PowerShell, Nushell and Xonsh snippets, a text setting exports
 `STARSHIP_CONFIG`, and a choice exports `STARSHIP_LOG`. Its Xonsh snippet calls the program
 through a subprocess argument list instead of Starship's documented `execx` form, whose
