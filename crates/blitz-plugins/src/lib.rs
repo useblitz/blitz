@@ -359,6 +359,10 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.hollywood/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
         files: &[(
             "Geist.ttf",
@@ -1875,7 +1879,10 @@ mod tests {
         assert!(catalog.shells.iter().all(|shell| shell.icon.is_some()));
         assert_eq!(
             catalog.skipped,
-            [("blitz.try".to_owned(), Skip::Unsupported)]
+            [
+                ("blitz.try".to_owned(), Skip::Unsupported),
+                ("blitz.hollywood".to_owned(), Skip::Unsupported),
+            ]
         );
     }
 
@@ -1897,6 +1904,7 @@ mod tests {
                 ("blitz.command-prompt".to_owned(), Skip::Unsupported),
                 ("blitz.eza".to_owned(), Skip::Unsupported),
                 ("blitz.try".to_owned(), Skip::Unsupported),
+                ("blitz.hollywood".to_owned(), Skip::Unsupported),
             ]
         );
     }
@@ -1935,7 +1943,34 @@ mod tests {
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let mut linux = all.to_vec();
             linux.push("blitz.try/try");
+            linux.push("blitz.hollywood/hollywood");
             assert_eq!(tools(Os::Linux, arch), linux);
+        }
+        // The tree tool's program lies at its member path inside its pinned tree, for
+        // either architecture, because both install the same upstream archive.
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let platform = Platform {
+                os: Os::Linux,
+                arch: Some(arch),
+            };
+            let catalog = Catalog::load(BUNDLED, platform, |_| None);
+            let hollywood = catalog
+                .tools
+                .iter()
+                .find(|tool| tool.id == "blitz.hollywood/hollywood")
+                .expect("hollywood on Linux");
+            let pin = hollywood
+                .package
+                .runtime_sha256
+                .as_deref()
+                .expect("tree pin");
+            assert!(hollywood.program().ends_with(format!(
+                "downloads/blitz.hollywood/hollywood/{pin}/hollywood-1.26/bin/hollywood"
+            )));
+            assert_eq!(
+                hollywood.package.archive_member().map(|(_, m)| m),
+                Some("hollywood-1.26/bin/hollywood")
+            );
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog
