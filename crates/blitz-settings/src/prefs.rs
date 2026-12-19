@@ -42,6 +42,7 @@ impl Prefs {
                 | "blitz.direnv"
                 | "blitz.starship"
                 | "blitz.try"
+                | "blitz.oh-my-posh"
         )
     }
 
@@ -160,6 +161,7 @@ mod tests {
             "blitz.direnv",
             "blitz.starship",
             "blitz.try",
+            "blitz.oh-my-posh",
         ] {
             assert!(!Prefs::default().plugin_enabled(id));
             assert!(!prefs.plugin_enabled(id));

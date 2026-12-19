@@ -16,6 +16,9 @@ This project follows Keep a Changelog and Semantic Versioning.
   with startup snippets for PowerShell, Nushell and Xonsh behind a prompt toggle, plus
   settings for its config file path (`STARSHIP_CONFIG`) and log level (`STARSHIP_LOG`).
   Enabling it together with Oh My Posh means the later prompt wins.
+- Put [Oh My Posh](https://ohmyposh.dev) 33.4.2 on `PATH` with an opt-in tool plugin:
+  choose an official theme or your own config file or URL, and Blitz hooks its prompt
+  into PowerShell, Nushell and Xonsh.
 
 ## [0.2.0] - 2026-12-19
 
