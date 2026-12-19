@@ -29,8 +29,8 @@ use windows_sys::Win32::{
         GetSecurityDescriptorOwner, GetTokenInformation, INHERITED_ACE, MakeSelfRelativeSD,
         OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-        SE_SELF_RELATIVE, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR_CONTROL, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        SE_SELF_RELATIVE, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR_CONTROL, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
     },
     Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT},
     System::{
@@ -156,8 +156,7 @@ fn check_owner(descriptor: &SecurityDescriptor, path: &Path) -> io::Result<()> {
     if unsafe { GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut owner_defaulted) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let current = current_user_sid()?;
-    if owner.is_null() || sid_to_string(owner)? != current {
+    if owner.is_null() || !owned_by_this_user(&sid_to_string(owner)?)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is not owned by this user", path.display()),
@@ -509,30 +508,58 @@ fn wide_os(text: &OsStr) -> Vec<u16> {
 
 /// The current process user's SID in SDDL form.
 fn current_user_sid() -> io::Result<String> {
+    with_process_token(|token| {
+        let buffer = token_information(token, TokenUser)?;
+        // SAFETY: `buffer` holds a `TOKEN_USER` written by `GetTokenInformation`.
+        let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+        sid_to_string(user.User.Sid)
+    })
+}
+
+/// Whether `owner` is this user or the owner this process gives the objects it creates. An
+/// elevated administrator's objects belong to the Administrators group by default.
+fn owned_by_this_user(owner: &str) -> io::Result<bool> {
+    if owner == current_user_sid()? {
+        return Ok(true);
+    }
+    let default = with_process_token(|token| {
+        let buffer = token_information(token, TokenOwner)?;
+        // SAFETY: `buffer` holds a `TOKEN_OWNER` written by `GetTokenInformation`.
+        let default = unsafe { &*buffer.as_ptr().cast::<TOKEN_OWNER>() };
+        sid_to_string(default.Owner)
+    })?;
+    Ok(owner == default)
+}
+
+fn with_process_token<T>(read: impl FnOnce(HANDLE) -> io::Result<T>) -> io::Result<T> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: the pseudo handle is always valid and `token` is a live out pointer.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let result = token_user_sid(token);
+    let result = read(token);
     // SAFETY: `token` was opened above and is closed once.
     unsafe { CloseHandle(token) };
     result
 }
 
-fn token_user_sid(token: HANDLE) -> io::Result<String> {
+/// One class of token information, in a buffer aligned for the structure it holds.
+fn token_information(
+    token: HANDLE,
+    class: windows_sys::Win32::Security::TOKEN_INFORMATION_CLASS,
+) -> io::Result<Vec<usize>> {
     let mut needed = 0u32;
     // SAFETY: a null buffer asks only for the required size.
-    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
+    unsafe { GetTokenInformation(token, class, ptr::null_mut(), 0, &mut needed) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-    // SAFETY: `buffer` holds `needed` bytes and is suitably aligned for `TOKEN_USER`.
+    // SAFETY: `buffer` holds `needed` bytes, aligned for the token structures.
     if unsafe {
         GetTokenInformation(
             token,
-            TokenUser,
+            class,
             buffer.as_mut_ptr().cast(),
             needed,
             &mut needed,
@@ -541,9 +568,7 @@ fn token_user_sid(token: HANDLE) -> io::Result<String> {
     {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `buffer` holds a `TOKEN_USER` written by the call above.
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    sid_to_string(user.User.Sid)
+    Ok(buffer)
 }
 
 fn sid_to_string(sid: PSID) -> io::Result<String> {
