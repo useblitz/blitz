@@ -28,6 +28,10 @@ This project follows Keep a Changelog and Semantic Versioning.
   and Nushell, layout and height settings compose FZF_DEFAULT_OPTS only when neither it
   nor FZF_DEFAULT_OPTS_FILE is already set, and a default command setting exports
   FZF_DEFAULT_COMMAND.
+- Add bat 0.27.0 as an opt-in tool plugin for Windows, macOS and Linux, with theme, style
+  and paging settings exported as `BAT_THEME`, `BAT_STYLE` and `BAT_PAGING` to new tabs.
+  The theme defaults to the terminal's own colors, the style to bat's default, and paging
+  to never, because Windows ships no `less` pager.
 
 ## [0.2.0] - 2026-12-19
 

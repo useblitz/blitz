@@ -138,6 +138,9 @@ before that finishes start without it.
   the layout and height settings and Command Prompt only the program on PATH. The
   layout and height settings compose FZF_DEFAULT_OPTS only when you have not set
   FZF_DEFAULT_OPTS or FZF_DEFAULT_OPTS_FILE yourself.
+- [bat 0.27.0](https://github.com/sharkdp/bat) prints files with syntax highlighting and Git
+  markers. Its theme, style and paging can be set under **Settings → Plugins**; paging defaults
+  to never, because bat's default pager `less` is not part of Windows.
 
 ## Search and links
 

@@ -45,6 +45,7 @@ impl Prefs {
                 | "blitz.fzf"
                 | "blitz.try"
                 | "blitz.oh-my-posh"
+                | "blitz.bat"
         )
     }
 
@@ -166,6 +167,7 @@ mod tests {
             "blitz.fzf",
             "blitz.try",
             "blitz.oh-my-posh",
+            "blitz.bat",
         ] {
             assert!(!Prefs::default().plugin_enabled(id));
             assert!(!prefs.plugin_enabled(id));

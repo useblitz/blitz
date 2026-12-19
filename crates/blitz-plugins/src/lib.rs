@@ -366,6 +366,7 @@ pub const BUNDLED: &[Bundle] = &[
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.oh-my-posh/plugin.toml"),
+        manifest: include_str!("../../../plugins/blitz.bat/plugin.toml"),
         files: &[],
     },
     Bundle {
@@ -1923,6 +1924,7 @@ mod tests {
             "blitz.starship/starship",
             "blitz.oh-my-posh/oh-my-posh",
             "blitz.zoxide/zoxide",
+            "blitz.bat/bat",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
         assert_eq!(
@@ -1933,6 +1935,7 @@ mod tests {
                 "blitz.starship/starship",
                 "blitz.oh-my-posh/oh-my-posh",
                 "blitz.zoxide/zoxide",
+                "blitz.bat/bat",
             ]
         );
         assert_eq!(
@@ -1943,6 +1946,7 @@ mod tests {
                 "blitz.starship/starship",
                 "blitz.oh-my-posh/oh-my-posh",
                 "blitz.zoxide/zoxide",
+                "blitz.bat/bat",
             ]
         );
             "blitz.fzf/fzf",
@@ -1960,6 +1964,16 @@ mod tests {
             let mut linux = all.to_vec();
             linux.insert(3, "blitz.try/try");
             assert_eq!(tools(Os::Linux, arch), linux);
+            assert_eq!(
+                tools(Os::Linux, arch),
+                [
+                    "blitz.hyperfine/hyperfine",
+                    "blitz.eza/eza",
+                    "blitz.direnv/direnv",
+                    "blitz.try/try",
+                    "blitz.bat/bat",
+                ]
+            );
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog
