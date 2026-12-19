@@ -63,23 +63,24 @@ archive_sha256 = "4a071fc6bcf3cd6eca70981b172cf0f0e25ba8caa286daddaf4303576172f9
 member = "bat-v0.27.0-aarch64-unknown-linux-musl/bat"
 sha256 = "fdb4d41c9a8d7e36267860977aa19bd7e3d421dfb07cf0f51b3f23fa4ff532f4"
 
-# Blitz exports each choice below as its BAT_* variable in new tabs, at the
-# plugin default too. bat gives environment variables precedence over its
-# configuration file (command line, then BAT_* variables, then the config
-# file), so these settings override a user's bat config file while the
-# plugin is on. The theme default is `ansi` rather than bat's `auto`:
+# Blitz exports each choice below as its BAT_* variable in new tabs. bat gives
+# environment variables precedence over its configuration file (command line,
+# then BAT_* variables, then the config file), so each setting offers "bat's own
+# setting", an empty value that leaves the variable unset and lets a user's bat
+# config file decide. Style defaults to it. The theme default is `ansi` rather than bat's `auto`:
 # it uses the terminal's own palette, so it follows every Blitz theme.
 # Paging defaults to `never` rather than bat's `auto`, because bat's
 # default pager is `less`, which Windows does not ship.
 [[contributes.settings]]
 key = "theme"
 name = "Theme"
-description = "Syntax highlighting theme. Overrides bat's config file."
+description = "Syntax highlighting theme. Any choice but bat's own overrides its config file."
 kind = "choice"
 default = "ansi"
 env = "BAT_THEME"
 choices = [
     { value = "ansi", label = "Terminal colors" },
+    { value = "", label = "bat's own setting" },
     { value = "auto", label = "Auto (dark or light)" },
     { value = "Monokai Extended", label = "Monokai Extended" },
     { value = "Dracula", label = "Dracula" },
@@ -99,10 +100,10 @@ key = "style"
 name = "Style"
 description = "Decorations around the file: grid, header, numbers, Git markers."
 kind = "choice"
-default = "default"
+default = ""
 env = "BAT_STYLE"
 choices = [
-    { value = "default", label = "Default" },
+    { value = "", label = "bat's own setting" },
     { value = "full", label = "Full" },
     { value = "plain", label = "Plain" },
     { value = "numbers", label = "Numbers" },
@@ -118,6 +119,7 @@ default = "never"
 env = "BAT_PAGING"
 choices = [
     { value = "never", label = "Never" },
+    { value = "", label = "bat's own setting" },
     { value = "auto", label = "Auto" },
     { value = "always", label = "Always" },
 ]

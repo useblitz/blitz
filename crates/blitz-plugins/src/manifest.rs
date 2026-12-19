@@ -327,8 +327,8 @@ impl SettingSpec {
     }
 
     /// The environment value to export for `env`, or `None` to leave the variable unset:
-    /// a toggle exports its on/off value (the off value may be empty, meaning unset),
-    /// a choice exports its value, and empty text leaves the variable unset.
+    /// a toggle exports its on/off value (the off value may be empty, meaning unset), and a
+    /// choice or text exports its value, where an empty value leaves the variable unset.
     pub fn env_value(&self, stored: Option<&str>) -> Option<String> {
         self.env.as_ref()?;
         let value = self.value(stored);
@@ -340,8 +340,9 @@ impl SettingSpec {
                 Some(off) if !off.is_empty() => Some(off.to_owned()),
                 _ => None,
             },
-            SettingKind::Choice => Some(value.to_owned()),
-            SettingKind::Text => (!value.is_empty()).then(|| value.to_owned()),
+            SettingKind::Choice | SettingKind::Text => {
+                (!value.is_empty()).then(|| value.to_owned())
+            }
         }
     }
 
@@ -1192,9 +1193,11 @@ impl Manifest {
                 }
                 SettingKind::Choice => {
                     let mut values = HashSet::new();
+                    // An empty value is allowed: it leaves `env` unset, so a tool's own
+                    // config file still applies.
                     for choice in &setting.choices {
-                        if choice.value.is_empty() || choice.label.trim().is_empty() {
-                            return Err(fail("every choice needs a value and a label"));
+                        if choice.label.trim().is_empty() {
+                            return Err(fail("every choice needs a label"));
                         }
                         if !values.insert(&choice.value) {
                             return Err(fail("choice values must be unique"));
@@ -1585,7 +1588,7 @@ mod tests {
         member = \"starship\"\nsha256 = \"5555555555555555555555555555555555555555555555555555555555555555\"\n\
         [[contributes.settings]]\nkey = \"prompt\"\nname = \"Prompt\"\nkind = \"toggle\"\ndefault = \"true\"\nenv = \"STARSHIP_PROMPT\"\n\
         [[contributes.settings]]\nkey = \"theme\"\nname = \"Theme\"\ndescription = \"Colors for highlighted code.\"\nkind = \"choice\"\ndefault = \"ansi\"\n\
-        choices = [ { value = \"ansi\", label = \"Terminal colors\" }, { value = \"GitHub\", label = \"GitHub\" } ]\nenv = \"BAT_THEME\"\n\
+        choices = [ { value = \"ansi\", label = \"Terminal colors\" }, { value = \"GitHub\", label = \"GitHub\" }, { value = \"\", label = \"bat's own\" } ]\nenv = \"BAT_THEME\"\n\
         [[contributes.shell_init]]\nshells = [\"blitz.powershell/pwsh\", \"blitz.nushell/nu\"]\nwhen = \"prompt\"\n\
         script = \"init ${tool:starship} with ${setting:theme}\"";
 
@@ -1606,6 +1609,9 @@ mod tests {
         assert_eq!(settings[0].env_value(None), Some("1".into()));
         assert_eq!(settings[0].env_value(Some("false")), None);
         assert_eq!(settings[1].env_value(None), Some("ansi".into()));
+        // An empty choice leaves the variable unset, so the tool's own config applies.
+        assert_eq!(settings[1].value(Some("")), "");
+        assert_eq!(settings[1].env_value(Some("")), None);
         let snippet = &plugin.contributes.shell_init[0];
         assert_eq!(snippet.when.as_deref(), Some("prompt"));
         assert!(snippet.shells.contains(&"blitz.nushell/nu".to_string()));

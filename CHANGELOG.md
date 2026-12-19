@@ -41,13 +41,12 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Apply bundled speed and resilience settings for common tools (Git, npm, Cargo, pip,
   uv, Yarn and pnpm) to new tabs, only for variables not already set. Turn the feature
   off with `terminal.tool_rulesets`.
+
 ### Changed
 
 - Download runtime layers concurrently (up to four at a time), reuse HTTP connections across
   ordinary downloads and within each cancellable install, and read remote archive members in
   larger 8 MiB ranged blocks with a bounded cache.
-### Changed
-
 - Download large files, such as built-in models and update archives, with up to four parallel
   range requests instead of one sequential stream. Completed segments are recorded next to
   the partial file, so an interrupted transfer resumes where it stopped; older partial files

@@ -356,17 +356,26 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
-        manifest: include_str!("../../../plugins/blitz.starship/plugin.toml"),
-        manifest: include_str!("../../../plugins/blitz.zoxide/plugin.toml"),
-        manifest: include_str!("../../../plugins/blitz.fzf/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
         manifest: include_str!("../../../plugins/blitz.try/plugin.toml"),
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.starship/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.oh-my-posh/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.zoxide/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.fzf/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.bat/plugin.toml"),
         files: &[],
     },
@@ -1925,56 +1934,23 @@ mod tests {
             "blitz.starship/starship",
             "blitz.oh-my-posh/oh-my-posh",
             "blitz.zoxide/zoxide",
+            "blitz.fzf/fzf",
             "blitz.bat/bat",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
-        assert_eq!(
-            tools(Os::Windows, Arch::Aarch64),
-            [
-                "blitz.hyperfine/hyperfine",
-                "blitz.direnv/direnv",
-                "blitz.starship/starship",
-                "blitz.oh-my-posh/oh-my-posh",
-                "blitz.zoxide/zoxide",
-                "blitz.bat/bat",
-            ]
-        );
-        assert_eq!(
-            tools(Os::Macos, Arch::Aarch64),
-            [
-                "blitz.hyperfine/hyperfine",
-                "blitz.direnv/direnv",
-                "blitz.starship/starship",
-                "blitz.oh-my-posh/oh-my-posh",
-                "blitz.zoxide/zoxide",
-                "blitz.bat/bat",
-            ]
-        );
-            "blitz.fzf/fzf",
-        ];
-        assert_eq!(tools(Os::Windows, Arch::X86_64), all);
-        let without_eza = [
-            "blitz.hyperfine/hyperfine",
-            "blitz.direnv/direnv",
-            "blitz.fzf/fzf",
-        ];
+        // eza has no Windows ARM64 or macOS build.
+        let without_eza: Vec<_> = all
+            .into_iter()
+            .filter(|id| *id != "blitz.eza/eza")
+            .collect();
         assert_eq!(tools(Os::Windows, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::X86_64), without_eza);
         for arch in [Arch::X86_64, Arch::Aarch64] {
+            // try is Linux only and comes right after direnv.
             let mut linux = all.to_vec();
             linux.insert(3, "blitz.try/try");
             assert_eq!(tools(Os::Linux, arch), linux);
-            assert_eq!(
-                tools(Os::Linux, arch),
-                [
-                    "blitz.hyperfine/hyperfine",
-                    "blitz.eza/eza",
-                    "blitz.direnv/direnv",
-                    "blitz.try/try",
-                    "blitz.bat/bat",
-                ]
-            );
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog

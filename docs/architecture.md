@@ -217,8 +217,9 @@ startup snippets. A setting is a `[[contributes.settings]]` table with a snake-c
 of the choices for a choice). A choice lists `choices` of `{ value, label }` pairs; toggles
 and text must not. Any setting may name an `env` variable exported to new tabs while the
 plugin is on: a toggle exports `env_on` (default `"1"`) while on and `env_off` while off,
-where an empty or missing off value leaves the variable unset; a choice exports its value;
-empty text leaves it unset. `env` must be a valid variable name, and `env_on`/`env_off`
+where an empty or missing off value leaves the variable unset; a choice or text exports its
+value, and an empty value leaves it unset. A choice with an empty value, such as bat's "bat's
+own setting", therefore lets the tool's own config file decide. `env` must be a valid variable name, and `env_on`/`env_off`
 are toggle-only and need an `env`. Settings appear in Settings > Plugins under the
 plugin's expandable row, after its permissions, as the same switch, checked choice menu
 and inline text edit the other settings rows use, with a Reset beside a value away from
