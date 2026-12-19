@@ -4,6 +4,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - Let a tool package pin a whole archive tree with `runtime_sha256`, like a portable

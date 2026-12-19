@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-ai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
@@ -648,14 +648,14 @@ dependencies = [
 
 [[package]]
 name = "blitz-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "blitz-diagnostics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blitz-core",
  "blitz-settings",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-fetch"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "flate2",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "blitz-core",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-plugins"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blitz-core",
  "blitz-fetch",
@@ -711,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "blitz-core",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "serde",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-terminal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "blitz-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "blitz-ai",

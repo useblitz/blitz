@@ -7,11 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.2.0" }
+blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.3.0" }
 async-channel = "2"
-blitz-core = { path = "../blitz-core", version = "0.2.0" }
-blitz-ipc = { path = "../blitz-ipc", version = "0.2.0" }
-blitz-terminal = { path = "../blitz-terminal", version = "0.2.0" }
+blitz-core = { path = "../blitz-core", version = "0.3.0" }
+blitz-ipc = { path = "../blitz-ipc", version = "0.3.0" }
+blitz-terminal = { path = "../blitz-terminal", version = "0.3.0" }
 tokio = { version = "1.54", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
 
 [target.'cfg(windows)'.build-dependencies]
@@ -19,7 +19,7 @@ embed-resource = "3"
 
 [dev-dependencies]
 tempfile = "3"
-blitz-plugins = { path = "../blitz-plugins", version = "0.2.0" }
+blitz-plugins = { path = "../blitz-plugins", version = "0.3.0" }
 
 [lints]
 workspace = true

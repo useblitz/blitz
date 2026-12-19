@@ -9,9 +9,9 @@ publish.workspace = true
 [dependencies]
 regex = "1"
 unicode-width = "0.2"
-blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.2.0" }
+blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.3.0" }
 anyhow = "1"
-blitz-core = { path = "../blitz-core", version = "0.2.0" }
+blitz-core = { path = "../blitz-core", version = "0.3.0" }
 async-channel = "2"
 ghostty-vt = { version = "0.9", default-features = false }
 portable-pty = "0.9"
