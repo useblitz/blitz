@@ -285,15 +285,16 @@ toggle gates its PowerShell, Nushell and Xonsh snippets, a text setting exports
 `STARSHIP_CONFIG`, and a choice exports `STARSHIP_LOG`. Its Xonsh snippet calls the program
 through a subprocess argument list instead of Starship's documented `execx` form, whose
 generated init embeds a quoted Windows path that Xonsh cannot parse at `@(status)`.
-The `try` plugin is the first tool to use both mechanisms. Its settings map onto what
-the pinned script reads: `commit_automatically` (off by default) adds `-y`,
+The optional, Linux-only `try` plugin, installed separately, uses both too. Its settings map
+onto what the pinned script reads: `commit_automatically` (off by default) adds `-y`,
 `no_network` adds `-x`, `exclude_pattern` adds one `-E` pattern, and `shell` exports
-`TRY_SHELL`, the one environment variable try honors. Its PowerShell and Xonsh
-snippets define a `try` wrapper that puts the configured flags before the user's
-arguments, so an explicit `-n` still overrides a configured `-y`. PowerShell parses
-bare `try` as its try statement, so there the wrapper is called as `& try`. Nushell
-gets no wrapper: `try` is a parser keyword there, so no command of that name can be
-defined or aliased, and `^try` invokes the tool on `PATH` without the settings.
+`TRY_SHELL`, the one environment variable try honors. Its PowerShell and Xonsh snippets
+define a `try` wrapper that puts the configured flags before the user's arguments, so an
+explicit `-n` still overrides a configured `-y`. PowerShell parses bare `try` as its try
+statement, so there the wrapper is called as `& try`. Nushell gets no wrapper: `try` is a
+parser keyword there, so no command of that name can be defined or aliased, and `^try`
+invokes the tool on `PATH` without the settings.
+
 ### Tool rulesets
 
 Bundled rulesets give common tools faster network behavior in every new tab. One small

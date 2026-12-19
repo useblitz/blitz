@@ -356,10 +356,6 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
-        manifest: include_str!("../../../plugins/blitz.try/plugin.toml"),
-        files: &[],
-    },
-    Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
         files: &[(
             "Geist.ttf",
@@ -1874,10 +1870,7 @@ mod tests {
             ]
         );
         assert!(catalog.shells.iter().all(|shell| shell.icon.is_some()));
-        assert_eq!(
-            catalog.skipped,
-            [("blitz.try".to_owned(), Skip::Unsupported)]
-        );
+        assert_eq!(catalog.skipped, []);
     }
 
     #[test]
@@ -1897,7 +1890,6 @@ mod tests {
             [
                 ("blitz.command-prompt".to_owned(), Skip::Unsupported),
                 ("blitz.eza".to_owned(), Skip::Unsupported),
-                ("blitz.try".to_owned(), Skip::Unsupported),
             ]
         );
     }
@@ -1931,10 +1923,7 @@ mod tests {
         assert_eq!(tools(Os::Macos, Arch::Aarch64), without_eza);
         assert_eq!(tools(Os::Macos, Arch::X86_64), without_eza);
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            // try is Linux only.
-            let mut linux = all.to_vec();
-            linux.push("blitz.try/try");
-            assert_eq!(tools(Os::Linux, arch), linux);
+            assert_eq!(tools(Os::Linux, arch), all);
         }
         let catalog = Catalog::load(BUNDLED, WINDOWS, |_| None);
         let direnv = catalog
