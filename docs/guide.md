@@ -133,6 +133,11 @@ before that finishes start without it.
   PowerShell, Nushell and Xonsh. Pick an official theme or your own config file or URL under
   the plugin's settings; a chosen theme downloads once from the matching Oh My Posh release
   and is then cached. It does not hook Command Prompt.
+- [fzf 0.76.0](https://github.com/junegunn/fzf) fuzzy-finds files and history. In PowerShell
+  and Nushell, Ctrl+R searches shell history and Ctrl+T inserts selected files; Xonsh gets
+  the layout and height settings and Command Prompt only the program on PATH. The
+  layout and height settings compose FZF_DEFAULT_OPTS only when you have not set
+  FZF_DEFAULT_OPTS or FZF_DEFAULT_OPTS_FILE yourself.
 
 ## Search and links
 

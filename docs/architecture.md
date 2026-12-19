@@ -233,6 +233,13 @@ to it; with no snippets the file is removed and the variable left unset. The wri
 done synchronously on the launch path because the environment must name the file before
 the shell starts; it is one small file, read, compared and written only on change.
 
+The bundled `blitz.fzf` plugin shows the composition two settings need when neither can
+claim the variable alone: its `layout` and `height` choices have no `env`, and its
+snippets compose `FZF_DEFAULT_OPTS` from them only when the user has set neither
+`FZF_DEFAULT_OPTS` nor `FZF_DEFAULT_OPTS_FILE` (and never at the defaults, so the
+environment stays untouched). Its `default_command` text does export
+`FZF_DEFAULT_COMMAND`, because it is the whole variable and empty text leaves it unset.
+
 Each shell declares whether it takes snippets with `init = "<ext>"` on its
 `[[contributes.shells]]` entry and sources the file in its own startup:
 

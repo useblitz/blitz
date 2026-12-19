@@ -23,6 +23,11 @@ This project follows Keep a Changelog and Semantic Versioning.
   init for PowerShell, Nushell and Xonsh, and settings for the jump command (`z` and
   `zi`, or replacing `cd`), echoing the matched folder, excluded folders and resolving
   symlinks when storing folders.
+- Add fzf 0.76.0 as an opt-in tool plugin for Windows, macOS and Linux on x86_64 and
+  AArch64. Ctrl+R searches shell history and Ctrl+T inserts selected files in PowerShell
+  and Nushell, layout and height settings compose FZF_DEFAULT_OPTS only when neither it
+  nor FZF_DEFAULT_OPTS_FILE is already set, and a default command setting exports
+  FZF_DEFAULT_COMMAND.
 
 ## [0.2.0] - 2026-12-19
 

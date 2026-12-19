@@ -42,6 +42,7 @@ impl Prefs {
                 | "blitz.direnv"
                 | "blitz.starship"
                 | "blitz.zoxide"
+                | "blitz.fzf"
                 | "blitz.try"
                 | "blitz.oh-my-posh"
         )
@@ -162,6 +163,7 @@ mod tests {
             "blitz.direnv",
             "blitz.starship",
             "blitz.zoxide",
+            "blitz.fzf",
             "blitz.try",
             "blitz.oh-my-posh",
         ] {
