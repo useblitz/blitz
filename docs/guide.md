@@ -124,6 +124,11 @@ before that finishes start without it.
   [direnv's hook guide](https://direnv.net/docs/hook.html) for the others.
 - [try 0.3.0](https://github.com/binpash/try) runs a command in an overlay and lets you inspect
   its changes before committing them. It is available on Linux only.
+- [fzf 0.76.0](https://github.com/junegunn/fzf) fuzzy-finds files and history. In PowerShell
+  and Nushell, Ctrl+R searches shell history and Ctrl+T inserts selected files; Xonsh gets
+  the layout and height settings and Command Prompt only the program on PATH. The
+  layout and height settings compose FZF_DEFAULT_OPTS only when you have not set
+  FZF_DEFAULT_OPTS or FZF_DEFAULT_OPTS_FILE yourself.
 
 ## Search and links
 

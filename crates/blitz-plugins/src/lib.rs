@@ -355,6 +355,10 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.fzf/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.try/plugin.toml"),
         files: &[],
     },
@@ -1910,16 +1914,17 @@ mod tests {
             "blitz.hyperfine/hyperfine",
             "blitz.eza/eza",
             "blitz.direnv/direnv",
+            "blitz.fzf/fzf",
         ];
         assert_eq!(tools(Os::Windows, Arch::X86_64), all);
-        assert_eq!(
-            tools(Os::Windows, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
-        );
-        assert_eq!(
-            tools(Os::Macos, Arch::Aarch64),
-            ["blitz.hyperfine/hyperfine", "blitz.direnv/direnv"]
-        );
+        let without_eza = [
+            "blitz.hyperfine/hyperfine",
+            "blitz.direnv/direnv",
+            "blitz.fzf/fzf",
+        ];
+        assert_eq!(tools(Os::Windows, Arch::Aarch64), without_eza);
+        assert_eq!(tools(Os::Macos, Arch::Aarch64), without_eza);
+        assert_eq!(tools(Os::Macos, Arch::X86_64), without_eza);
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let mut linux = all.to_vec();
             linux.push("blitz.try/try");

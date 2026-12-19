@@ -1,0 +1,244 @@
+id = "blitz.fzf"
+name = "fzf"
+version = "0.76.0"
+license = "MIT"
+description = "Fuzzy-finds files and history from Ctrl+T and Ctrl+R in PowerShell and Nushell."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Official releases from https://github.com/junegunn/fzf, MIT (see its LICENSE file, SPDX:
+# MIT). The archive pins match the digests GitHub records for each release asset and the
+# hashes in fzf's checksums file, fzf_0.76.0_checksums.txt, at v0.76.0.
+#
+# fzf's own shell integration covers bash, zsh and fish only, none of which Blitz manages,
+# so the snippets below add just Ctrl+R (history search) and Ctrl+T (file insertion) for
+# PowerShell and Nushell, and TUI-less options below for Xonsh. Command Prompt has no init
+# file to source, so there fzf is only on PATH, with FZF_DEFAULT_COMMAND still exported.
+#
+# The layout and height settings compose FZF_DEFAULT_OPTS in each shell's snippet instead
+# of exporting it through `env`: one setting exports one variable, so two choices cannot
+# build one value that way, and an exported value would silently replace a user's own
+# FZF_DEFAULT_OPTS (or FZF_DEFAULT_OPTS_FILE). The snippets only set FZF_DEFAULT_OPTS when
+# neither is already set, and only when the composed value differs from fzf's defaults, so
+# at the defaults the environment is untouched. default_command can use `env` directly
+# because it is the whole variable, and empty text leaves it unset (fzf's built-in walker).
+[[contributes.tools]]
+id = "fzf"
+name = "fzf"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "x86_64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-windows_amd64.zip"
+archive_sha256 = "5d6a8aa923a912ca29e06e954387f7fae12db33e65d8b3600e370c2657763c42"
+member = "fzf.exe"
+sha256 = "211bcf1da46e5053fec4d9c523183526b153b881809fdb7d014eb6bde9c5ed59"
+
+[[contributes.tools.packages]]
+os = "windows"
+arch = "aarch64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-windows_arm64.zip"
+archive_sha256 = "5d72b6b1678d49466dc694ac4f6937bdbf92abbcb6dbc7671c2c93d9ec912ca6"
+member = "fzf.exe"
+sha256 = "1939a4e7cb47003cba01bd0f579d5bc34755ec50baa60a07e41c2953a5ef856e"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "x86_64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-darwin_amd64.tar.gz"
+archive_sha256 = "bd9bda839b8c317845f3e1175cf061ec5c2ddf20a29211b3785a866538814bba"
+member = "fzf"
+sha256 = "ddd17a1f1803133272bb3156b9907de5db8b93318408012463c00035dfb31d49"
+
+[[contributes.tools.packages]]
+os = "macos"
+arch = "aarch64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-darwin_arm64.tar.gz"
+archive_sha256 = "f081dc20c9f255b9ad1d4258f4b0cbb62a394783047202c0782f9c1497de1b0a"
+member = "fzf"
+sha256 = "d4ae36e269405c19c7b9870753505b87d4df1bbbcb75948a5838df6e49ef6c90"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "x86_64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-linux_amd64.tar.gz"
+archive_sha256 = "7eb7b8db41cd3d996979cc816e79221613aa841ab895943b4156fca44177d4a5"
+member = "fzf"
+sha256 = "830645a0ca3a0fe445f3dd2aa9661be1e68e7e213622ba24d41915c52716978b"
+
+[[contributes.tools.packages]]
+os = "linux"
+arch = "aarch64"
+archive = "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-linux_arm64.tar.gz"
+archive_sha256 = "1c392676742a34bbadbfd8d8b5223836016a6da9afdc35e6785e32d57d5e85b4"
+member = "fzf"
+sha256 = "21d24f5f72d3057c90c3b76e0e98737ba46961b57df61870881b8189dce42eb9"
+
+[[contributes.settings]]
+key = "key_bindings"
+name = "Key bindings"
+description = "Ctrl+R searches shell history and Ctrl+T inserts selected files."
+kind = "toggle"
+default = "true"
+
+[[contributes.settings]]
+key = "layout"
+name = "Layout"
+description = "Where the prompt sits. --layout, part of FZF_DEFAULT_OPTS."
+kind = "choice"
+default = "default"
+choices = [
+  { value = "default", label = "Default (prompt at bottom)" },
+  { value = "reverse", label = "Reverse (prompt at top)" },
+]
+
+[[contributes.settings]]
+key = "height"
+name = "Height"
+description = "How much of the screen fzf takes. --height in FZF_DEFAULT_OPTS."
+kind = "choice"
+default = "full"
+choices = [
+  { value = "full", label = "Full screen" },
+  { value = "40%", label = "40% of the screen" },
+  { value = "60%", label = "60% of the screen" },
+]
+
+[[contributes.settings]]
+key = "default_command"
+name = "Default command"
+description = "FZF_DEFAULT_COMMAND. Empty uses fzf's built-in file walker."
+kind = "text"
+default = ""
+env = "FZF_DEFAULT_COMMAND"
+
+# Compose FZF_DEFAULT_OPTS from the layout and height settings, unless the user already
+# set FZF_DEFAULT_OPTS or FZF_DEFAULT_OPTS_FILE. PowerShell 5.1 and 7 alike:
+# RevertLine undoes every edit of this line, leaving it empty for Insert.
+[[contributes.shell_init]]
+shells = ["blitz.powershell/pwsh", "blitz.powershell/windows-powershell"]
+script = '''
+$blitzFzfOpts = "--layout=${setting:layout}"
+if ("${setting:height}" -ne "full") {
+    $blitzFzfOpts += " --height=${setting:height}"
+}
+if ($blitzFzfOpts -ne "--layout=default" -and
+    -not $env:FZF_DEFAULT_OPTS -and -not $env:FZF_DEFAULT_OPTS_FILE) {
+    $env:FZF_DEFAULT_OPTS = $blitzFzfOpts
+}
+Remove-Variable blitzFzfOpts
+'''
+
+[[contributes.shell_init]]
+shells = ["blitz.powershell/pwsh", "blitz.powershell/windows-powershell"]
+when = "key_bindings"
+script = '''
+Set-PSReadLineKeyHandler -Key Ctrl+r -ScriptBlock {
+    $line = $null
+    $cursor = $null
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState(
+        [ref]$line, [ref]$cursor)
+    $historyPath = (Get-PSReadLineOption).HistorySavePath
+    $items = @()
+    if (Test-Path -LiteralPath $historyPath) {
+        $seen = [System.Collections.Generic.HashSet[string]]::new()
+        $lines = @(Get-Content -LiteralPath $historyPath)
+        [array]::Reverse($lines)
+        foreach ($entry in $lines) {
+            if ($entry -and $seen.Add($entry)) {
+                $items += $entry
+            }
+        }
+    }
+    if ($items.Count -gt 0) {
+        $selection = $items | & '${tool:fzf}' --scheme=history `
+            --query $line
+        if ($selection) {
+            [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+            $text = [string]$selection
+            [Microsoft.PowerShell.PSConsoleReadLine]::Insert($text)
+        }
+    }
+}
+
+Set-PSReadLineKeyHandler -Key Ctrl+t -ScriptBlock {
+    $paths = & '${tool:fzf}' -m
+    if ($paths) {
+        $text = (($paths | ForEach-Object {
+            if ($_ -match '\s') { "'" + ($_ -replace "'", "''") + "'" }
+            else { $_ }
+        }) -join ' ')
+        [Microsoft.PowerShell.PSConsoleReadLine]::Insert($text + ' ')
+    }
+}
+'''
+
+# The same FZF_DEFAULT_OPTS composition for Nushell. The keybinding commands are built by
+# concatenation so the installed fzf path lands in a single-quoted string of its own: a
+# Windows path inside the double-quoted command would be read for escape sequences.
+[[contributes.shell_init]]
+shells = ["blitz.nushell/nu"]
+script = '''
+mut blitz_fzf_opts = $"--layout=${setting:layout}"
+if "${setting:height}" != "full" {
+    $blitz_fzf_opts = $"($blitz_fzf_opts) --height=${setting:height}"
+}
+let blitz_fzf_free = ((($env.FZF_DEFAULT_OPTS? | default "") == "")
+    and (($env.FZF_DEFAULT_OPTS_FILE? | default "") == ""))
+if $blitz_fzf_opts != "--layout=default" and $blitz_fzf_free {
+    $env.FZF_DEFAULT_OPTS = $blitz_fzf_opts
+}
+'''
+
+[[contributes.shell_init]]
+shells = ["blitz.nushell/nu"]
+when = "key_bindings"
+script = '''
+$env.config.keybindings = ($env.config.keybindings | append [
+    {
+        name: fzf_history
+        modifier: control
+        keycode: char_r
+        mode: [emacs, vi_normal, vi_insert, helix_normal, helix_select, helix_insert]
+        event: [{send: executehostcommand, cmd: (
+            "commandline edit --replace (history | get command | reverse | uniq"
+            + " | str join (char -i 0)"
+            + " | ^'"
+            + '${tool:fzf}'
+            + "' --scheme=history +m --read0 --query (commandline)"
+            + " | decode utf-8 | str trim)"
+        )}]
+    }
+    {
+        name: fzf_files
+        modifier: control
+        keycode: char_t
+        mode: [emacs, vi_normal, vi_insert, helix_normal, helix_select, helix_insert]
+        event: [{send: executehostcommand, cmd: (
+            "let result = (^'"
+            + '${tool:fzf}'
+            + "' -m --print0 | decode utf-8 | split row (char -i 0)"
+            + " | where {|path| $path != ''}"
+            + " | each {|path| $path | to nuon } | str join ' ');"
+            + " if ($result | is-not-empty) { commandline edit --insert $'($result) ' }"
+        )}]
+    }
+])
+'''
+
+# Xonsh gets the composed options only. Its prompt_toolkit key bindings are not simple
+# enough to register reliably from an rc file, so Ctrl+R and Ctrl+T stay unbound there.
+[[contributes.shell_init]]
+shells = ["blitz.xonsh/xonsh"]
+script = '''
+_blitz_fzf_opts = '--layout=${setting:layout}'
+if '${setting:height}' != 'full':
+    _blitz_fzf_opts += ' --height=${setting:height}'
+_blitz_fzf_free = (not __xonsh__.env.get('FZF_DEFAULT_OPTS')
+    and not __xonsh__.env.get('FZF_DEFAULT_OPTS_FILE'))
+if _blitz_fzf_opts != '--layout=default' and _blitz_fzf_free:
+    __xonsh__.env['FZF_DEFAULT_OPTS'] = _blitz_fzf_opts
+del _blitz_fzf_opts, _blitz_fzf_free
+'''

@@ -12,6 +12,11 @@ This project follows Keep a Changelog and Semantic Versioning.
   snippets (`[[contributes.shell_init]]`) that Blitz concatenates into a generated
   `blitz-init` file sourced by PowerShell, Nushell and Xonsh at startup, so prompt and
   key-binding tools such as Starship, Oh My Posh, zoxide and fzf can hook in.
+- Add fzf 0.76.0 as an opt-in tool plugin for Windows, macOS and Linux on x86_64 and
+  AArch64. Ctrl+R searches shell history and Ctrl+T inserts selected files in PowerShell
+  and Nushell, layout and height settings compose FZF_DEFAULT_OPTS only when neither it
+  nor FZF_DEFAULT_OPTS_FILE is already set, and a default command setting exports
+  FZF_DEFAULT_COMMAND.
 
 ## [0.2.0] - 2026-12-19
 
