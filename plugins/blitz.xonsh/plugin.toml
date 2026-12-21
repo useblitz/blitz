@@ -41,6 +41,9 @@ os.environ.update(
     XONSHRC_DIR=os.path.join(p, 'rc.d'),
 )
 if os.name == 'nt':
+    # Xonsh caches a script under a path repeating the script's whole path, which passes
+    # Windows' 260 characters in a deep profile and ends the shell.
+    os.environ.setdefault('XONSH_CACHE_SCRIPTS', '0')
     import xonsh.prompt.env
     def report_directory(**_):
         out = sys.__stdout__

@@ -4,6 +4,11 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Fixed
+
+- Start Xonsh from a deeply nested profile folder on Windows, where it ended at once with
+  `FileNotFoundError` while caching its startup script.
+
 ## [0.5.0] - 2026-12-21
 
 Updating ends running shells, because the session protocol changed.
