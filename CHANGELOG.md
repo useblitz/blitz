@@ -4,6 +4,11 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Fixed
+
+- Show the clipboard permissions, **mkdir** entering the new folder and the tool rulesets as
+  switches in Settings, not as fields reading `true` or `false`.
+
 ## [0.5.0] - 2026-12-21
 
 Updating ends running shells, because the session protocol changed.
