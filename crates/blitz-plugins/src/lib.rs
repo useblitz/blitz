@@ -2041,7 +2041,14 @@ mod tests {
         fs::create_dir_all(staging.join("widgets-1.26/bin")).expect("bin folder");
         fs::create_dir_all(staging.join("widgets-1.26/lib/widgets")).expect("widget folder");
         fs::create_dir_all(staging.join("widgets-1.26/share/widgets")).expect("data folder");
-        fs::write(staging.join("widgets-1.26/bin/widgets"), PROGRAM).expect("program");
+        let seeded_program = staging.join("widgets-1.26/bin/widgets");
+        fs::write(&seeded_program, PROGRAM).expect("program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&seeded_program, fs::Permissions::from_mode(0o755))
+                .expect("executable");
+        }
         fs::write(staging.join("widgets-1.26/lib/widgets/map"), b"widget\n").expect("widget");
         fs::write(
             staging.join("widgets-1.26/share/widgets/map.jpg"),
