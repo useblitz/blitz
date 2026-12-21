@@ -29,7 +29,7 @@ use super::{
     links, theme,
 };
 use crate::{
-    Action, Blitz,
+    Action, Blitz, banner,
     selection::{Unit, row_span},
 };
 use blitz_settings::{AntiAliasing, CursorStyle, Level};
@@ -662,44 +662,49 @@ pub fn pointer_up(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>)
 /// unfocused appearance: enough to tell at a glance, not enough to stop reading them.
 const DIM: f32 = 0.6;
 
-/// Matches one run belonging to the built-in Blitz startup banner and returns its
-/// live theme color, so existing tabs update immediately when the theme changes.
+/// Which row of the startup banner's logo `rows[index]` is. Its neighbors must be the rest of
+/// the logo, as far as they are on screen, since other output could hold one such row.
+fn banner_row(rows: &[Vec<blitz_core::Run>], index: usize) -> Option<usize> {
+    let shows = |row: &[blitz_core::Run], art: &str| {
+        row.first().is_some_and(|first| {
+            first.col == 0 && first.bold && first.text.trim_end() == art.trim_end()
+        })
+    };
+    (0..banner::LOGO.len()).find(|&art| {
+        shows(&rows[index], banner::LOGO[art])
+            && banner::LOGO.iter().enumerate().all(|(other, line)| {
+                (index + other)
+                    .checked_sub(art)
+                    .and_then(|at| rows.get(at))
+                    .is_none_or(|row| shows(row, line))
+            })
+    })
+}
+
+/// The live theme color of one run on logo row `art`, so existing tabs update immediately when
+/// the theme changes.
 fn banner_color(
+    art: usize,
     row: &[blitz_core::Run],
     run: &blitz_core::Run,
     palette: theme::Palette,
 ) -> Option<Hsla> {
-    let first = row.first()?;
-    if first.col != 0 || !first.bold {
+    // Both version rows always carry text, and the tip's row does where it fits.
+    let texts = [banner::VERSION_ROW, banner::SHELL_ROW, banner::TIP_ROW];
+    if !texts.contains(&art) && row.iter().skip(1).any(|r| !r.text.trim().is_empty()) {
         return None;
     }
-    let art = match first.text.trim_end() {
-        "  .:*#*:." | "+####+:###+" | "+###:+####+" => {
-            if row.iter().skip(1).any(|r| !r.text.trim().is_empty()) {
-                return None;
-            }
-            return (run.col == 0).then(|| palette.accent());
-        }
-        "*##+  .:+**" => 2,
-        "**+:.  +##*" => 3,
-        _ => return None,
-    };
     if run.col == 0 {
         return Some(palette.accent());
     }
-    if art == 2 {
-        // Row 2: logo, 3 spaces, bold "Blitz", optional muted version.
-        if run.col == 14 && run.text == "Blitz" {
-            return Some(palette.fg());
-        }
-        if run.col >= 19 {
-            return Some(palette.muted());
-        }
-    } else if art == 3 && run.col >= 14 {
-        // Row 3: logo, 3 spaces, muted shell name and version.
-        return Some(palette.muted());
+    if run.col < banner::TEXT_COLUMN {
+        return None;
     }
-    None
+    // "Blitz" is bold in the foreground color; the rest of the text is muted.
+    if art == banner::VERSION_ROW && run.col == banner::TEXT_COLUMN && run.text == "Blitz" {
+        return Some(palette.fg());
+    }
+    Some(palette.muted())
 }
 
 /// Whether text chosen for a program's `canvas` stays readable on the theme's background.
@@ -757,37 +762,35 @@ fn banner_runs_use_live_theme_colors() {
     };
     let palette = theme::Palette::from_theme(theme);
 
-    let top = [run(0, "  .:*#*:.  ", true)];
-    assert_eq!(banner_color(&top, &top[0], palette), Some(palette.accent()));
+    let mut rows: Vec<_> = banner::LOGO
+        .iter()
+        .map(|line| vec![run(0, line, true)])
+        .collect();
+    let column = banner::TEXT_COLUMN;
+    rows[3].extend([run(column, "Blitz", true), run(column + 5, " 0.4.0", false)]);
+    rows[4].push(run(column, "PowerShell 7.5", false));
+    rows[6].push(run(column, "Double-click a tab to rename it.", false));
+    let colored = |rows: &[Vec<blitz_core::Run>], row: usize, at: usize| {
+        banner_row(rows, row).and_then(|art| banner_color(art, &rows[row], &rows[row][at], palette))
+    };
 
-    let mid = [
-        run(0, "*##+  .:+**", true),
-        run(11, "   ", false),
-        run(14, "Blitz", true),
-        run(19, " 0.4.0", false),
+    assert_eq!(colored(&rows, 0, 0), Some(palette.accent()));
+    assert_eq!(colored(&rows, 3, 1), Some(palette.fg()));
+    assert_eq!(colored(&rows, 3, 2), Some(palette.muted()));
+    assert_eq!(colored(&rows, 4, 1), Some(palette.muted()));
+    assert_eq!(colored(&rows, 6, 1), Some(palette.muted()));
+    // The last row looks like the first and is told apart by its neighbors.
+    assert_eq!(colored(&rows, 8, 0), Some(palette.accent()));
+    // Scrolled half out of view, the rest keeps its colors.
+    assert_eq!(colored(&rows[4..], 0, 1), Some(palette.muted()));
+
+    let other = [
+        vec![run(0, banner::LOGO[1], true)],
+        vec![run(0, "hello world", false)],
     ];
-    assert_eq!(banner_color(&mid, &mid[0], palette), Some(palette.accent()));
-    assert_eq!(banner_color(&mid, &mid[2], palette), Some(palette.fg()));
-    assert_eq!(banner_color(&mid, &mid[3], palette), Some(palette.muted()));
-
-    let shell = [
-        run(0, "**+:.  +##*", true),
-        run(11, "   ", false),
-        run(14, "PowerShell 7.5", false),
-    ];
-    assert_eq!(
-        banner_color(&shell, &shell[0], palette),
-        Some(palette.accent())
-    );
-    assert_eq!(
-        banner_color(&shell, &shell[2], palette),
-        Some(palette.muted())
-    );
-
-    let regular = [run(0, "hello world", false)];
-    assert_eq!(banner_color(&regular, &regular[0], palette), None);
+    assert_eq!(colored(&other, 0, 0), None);
+    assert_eq!(colored(&other, 1, 0), None);
 }
-
 #[test]
 fn only_a_similar_canvas_blends_into_the_theme() {
     let at = |value: u32| Hsla::from(rgb(value));
@@ -1340,9 +1343,11 @@ pub fn pane(
 
                 for &(r, from, index) in &lines {
                     let row = &from.rows[index];
+                    let logo = banner_row(&from.rows, index);
                     for run in row {
                         let face = Face::from_run(run);
-                        let mut fg = banner_color(row, run, palette)
+                        let mut fg = logo
+                            .and_then(|art| banner_color(art, row, run, palette))
                             .unwrap_or_else(|| color(run.fg_source, run.fg, palette.term_fg()));
                         if run.faint {
                             fg.a *= 0.6;

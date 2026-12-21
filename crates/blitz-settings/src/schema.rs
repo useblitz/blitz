@@ -108,7 +108,7 @@ pub struct Terminal {
     pub cursor_style: CursorStyle,
     /// How to smooth terminal text.
     pub anti_aliasing: AntiAliasing,
-    /// Show a compact Blitz logo and shell version when a terminal opens.
+    /// Show a compact Blitz logo, shell version and a tip when a terminal opens.
     pub banner: bool,
     /// Provide an `open` command in shells to open files in their default application.
     pub open_command: bool,
@@ -284,7 +284,7 @@ pub(crate) const SPECS: &[Spec] = &[
     Spec {
         section: "terminal",
         key: "banner",
-        about: "Show a compact Blitz logo, version, and shell version when a terminal opens.\n\
+        about: "Show a compact Blitz logo, version, shell version and a tip when a terminal opens.\n\
                 Applies to new tabs.",
         kind: Kind::Bool(true),
     },

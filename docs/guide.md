@@ -462,6 +462,10 @@ Terminal text smoothing changes as you save. The default `"subpixel"` uses RGB s
 supported displays and falls back to grayscale elsewhere. Choose `"grayscale"` for neutral
 edges without color fringing. Tabs and menus follow the system setting.
 
+A new PowerShell, Nushell or Xonsh tab opens with a banner: the logo, the Blitz and shell
+versions and a tip, a different one in each tab. Set `banner = false` under `[terminal]` to
+hide it.
+
 By default (`terminal.open_command = true`), new tabs provide an `open <file>` command across
 shells that opens files, folders and URLs in their default application. Set `open_command = false`
 under `[terminal]` to disable it (and restore Nushell's built-in `open`).

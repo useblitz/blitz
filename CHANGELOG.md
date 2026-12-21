@@ -12,8 +12,8 @@ Updating ends running shells, because the session protocol changed.
   previews, and from programs that use Kitty graphics. Blitz now names itself iTerm2 compatible
   when a program asks.
 - Run shells on Windows in OpenConsole 1.25, shipped with Blitz, instead of the ConPTY built
-  into Windows, which drops Sixel and Kitty graphics. A copy updating from 0.4.0 keeps the
-  built-in one until its following update.
+  into Windows, which drops Sixel and Kitty graphics. A copy updating from an earlier release
+  keeps the built-in one until its following update.
 - Send mouse clicks and movement to programs that track the mouse. Hold Shift to select text
   instead.
 - Let programs copy to the clipboard with OSC 52 (`terminal.clipboard_write`, on by default),
@@ -22,6 +22,14 @@ Updating ends running shells, because the session protocol changed.
   rows.
 - Show double, curly, dotted, dashed and colored underlines, strikethrough, overline, faint and
   blinking text.
+- Show a different tip in the shell banner of each new tab, such as how to open a file with
+  `open`. Tips that depend on a setting you turned off are left out.
+
+### Changed
+
+- Redraw the banner's logo from the app icon in `#` characters, nine rows tall, so the bolt is
+  recognizable.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

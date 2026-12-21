@@ -4,7 +4,7 @@
 //! The same launch path exports every switched-on plugin's setting environment variables
 //! and writes the concatenated `blitz-init.<ext>` file a managed shell sources at startup,
 //! then points `BLITZ_SHELL_INIT` at it.
-use crate::{Blitz, Text};
+use crate::{Blitz, Text, banner};
 use blitz_core::Launch;
 use gpui::Context;
 
@@ -125,10 +125,12 @@ impl Blitz {
         }
         let file = shell.profile.join(format!("blitz-init.{ext}"));
         let mut snippets: Vec<String> = Vec::new();
+        remove_launch_env(launch, "BLITZ_TIP");
         if self.config.settings.terminal.banner
-            && let Some(banner) = shell_banner(&shell.id)
+            && let Some(banner) = banner::snippet(&shell.id)
         {
-            snippets.push(banner.to_owned());
+            set_launch_env(launch, "BLITZ_TIP", self.next_tip());
+            snippets.push(banner);
         }
         if self.config.settings.terminal.mkdir_cd
             && let Some(mkdir_cd) = shell_mkdir_cd(&shell.id)
@@ -169,6 +171,10 @@ impl Blitz {
         }
         let mut content = snippets.join("\n");
         content.push('\n');
+        // Windows PowerShell reads a script without a byte order mark in the ANSI code page.
+        if ext == "ps1" {
+            content.insert(0, '\u{feff}');
+        }
         // The launch must name the file before the shell starts, so this write cannot move
         // to a background worker. It stays tiny: one small file, read and compared, and
         // rewritten only when its content changed.
@@ -188,6 +194,15 @@ impl Blitz {
         } else {
             remove_launch_env(launch, "BLITZ_SHELL_INIT");
         }
+    }
+
+    /// The tip for the next new shell's banner, a different one each time.
+    fn next_tip(&self) -> String {
+        let tips = banner::tips(&self.config.settings, cfg!(target_os = "macos"));
+        let turn = self.tip.get();
+        self.tip.set(turn.wrapping_add(1));
+        let (text, keys) = tips[turn % tips.len()];
+        self.format(text, &[("keys", keys)])
     }
 
     /// A `${setting:...}` name: this plugin's setting, or a qualified `plugin-id/key`.
@@ -319,101 +334,6 @@ def _blitz_mkdir(args, stdin=None, stdout=None, stderr=None):
 aliases["mkdir"] = _blitz_mkdir
 del _blitz_mkdir"#;
 
-/// Returns the built-in startup banner snippet for a shell id, using the theme's RGB
-/// environment variables when present and falling back to bold/dim ANSI attributes.
-fn shell_banner(shell_id: &str) -> Option<&'static str> {
-    match shell_id {
-        "blitz.powershell/pwsh" => Some(PWSH_BANNER),
-        "blitz.powershell/windows-powershell" => Some(WINDOWS_POWERSHELL_BANNER),
-        "blitz.nushell/nu" => Some(NUSHELL_BANNER),
-        "blitz.xonsh/xonsh" => Some(XONSH_BANNER),
-        _ => None,
-    }
-}
-
-const PWSH_BANNER: &str = r#"$__blitz_esc = [char]27
-$__blitz_c_accent = if ($env:BLITZ_THEME_ACCENT) { "$__blitz_esc[1;38;2;$($env:BLITZ_THEME_ACCENT)m" } else { "$__blitz_esc[1m" }
-$__blitz_c_fg = if ($env:BLITZ_THEME_FG) { "$__blitz_esc[1;38;2;$($env:BLITZ_THEME_FG)m" } else { "$__blitz_esc[1m" }
-$__blitz_c_muted = if ($env:BLITZ_THEME_MUTED) { "$__blitz_esc[38;2;$($env:BLITZ_THEME_MUTED)m" } else { "$__blitz_esc[2m" }
-$__blitz_r = "$__blitz_esc[0m"
-$__blitz_ver = if ($env:BLITZ_VERSION) { " $env:BLITZ_VERSION" } else { "" }
-$__blitz_sh = "PowerShell $($PSVersionTable.PSVersion)"
-Write-Host "${__blitz_c_accent}  .:*#*:.  ${__blitz_r}"
-Write-Host "${__blitz_c_accent}+####+:###+${__blitz_r}"
-Write-Host "${__blitz_c_accent}*##+  .:+**${__blitz_r}   ${__blitz_c_fg}Blitz${__blitz_r}${__blitz_c_muted}${__blitz_ver}${__blitz_r}"
-Write-Host "${__blitz_c_accent}**+:.  +##*${__blitz_r}   ${__blitz_c_muted}${__blitz_sh}${__blitz_r}"
-Write-Host "${__blitz_c_accent}+###:+####+${__blitz_r}"
-Write-Host "${__blitz_c_accent}  .:*#*:.  ${__blitz_r}"
-Remove-Variable __blitz_esc, __blitz_c_accent, __blitz_c_fg, __blitz_c_muted, __blitz_r, __blitz_ver, __blitz_sh -ErrorAction SilentlyContinue"#;
-
-const WINDOWS_POWERSHELL_BANNER: &str = r#"$__blitz_esc = [char]27
-$__blitz_c_accent = if ($env:BLITZ_THEME_ACCENT) { "$__blitz_esc[1;38;2;$($env:BLITZ_THEME_ACCENT)m" } else { "$__blitz_esc[1m" }
-$__blitz_c_fg = if ($env:BLITZ_THEME_FG) { "$__blitz_esc[1;38;2;$($env:BLITZ_THEME_FG)m" } else { "$__blitz_esc[1m" }
-$__blitz_c_muted = if ($env:BLITZ_THEME_MUTED) { "$__blitz_esc[38;2;$($env:BLITZ_THEME_MUTED)m" } else { "$__blitz_esc[2m" }
-$__blitz_r = "$__blitz_esc[0m"
-$__blitz_ver = if ($env:BLITZ_VERSION) { " $env:BLITZ_VERSION" } else { "" }
-$__blitz_sh = "Windows PowerShell $($PSVersionTable.PSVersion)"
-Write-Host "${__blitz_c_accent}  .:*#*:.  ${__blitz_r}"
-Write-Host "${__blitz_c_accent}+####+:###+${__blitz_r}"
-Write-Host "${__blitz_c_accent}*##+  .:+**${__blitz_r}   ${__blitz_c_fg}Blitz${__blitz_r}${__blitz_c_muted}${__blitz_ver}${__blitz_r}"
-Write-Host "${__blitz_c_accent}**+:.  +##*${__blitz_r}   ${__blitz_c_muted}${__blitz_sh}${__blitz_r}"
-Write-Host "${__blitz_c_accent}+###:+####+${__blitz_r}"
-Write-Host "${__blitz_c_accent}  .:*#*:.  ${__blitz_r}"
-Remove-Variable __blitz_esc, __blitz_c_accent, __blitz_c_fg, __blitz_c_muted, __blitz_r, __blitz_ver, __blitz_sh -ErrorAction SilentlyContinue"#;
-
-const NUSHELL_BANNER: &str = r#"$env.config.show_banner = false
-let esc = (char --integer 27)
-let accent_rgb = ($env.BLITZ_THEME_ACCENT? | default "")
-let fg_rgb = ($env.BLITZ_THEME_FG? | default "")
-let muted_rgb = ($env.BLITZ_THEME_MUTED? | default "")
-let c_accent = if ($accent_rgb | is-empty) { ansi attr_bold } else { $"($esc)[1;38;2;($accent_rgb)m" }
-let c_fg = if ($fg_rgb | is-empty) { ansi attr_bold } else { $"($esc)[1;38;2;($fg_rgb)m" }
-let c_muted = if ($muted_rgb | is-empty) { ansi attr_dimmed } else { $"($esc)[38;2;($muted_rgb)m" }
-let r = (ansi reset)
-let blitz_ver = ($env.BLITZ_VERSION? | default "")
-let ver_text = if ($blitz_ver | is-empty) { "" } else { $" ($blitz_ver)" }
-let nu_label = $"Nushell ((version).version)"
-print $"($c_accent)  .:*#*:.  ($r)"
-print $"($c_accent)+####+:###+($r)"
-print $"($c_accent)*##+  .:+**($r)   ($c_fg)Blitz($r)($c_muted)($ver_text)($r)"
-print $"($c_accent)**+:.  +##*($r)   ($c_muted)($nu_label)($r)"
-print $"($c_accent)+###:+####+($r)"
-print $"($c_accent)  .:*#*:.  ($r)""#;
-
-const XONSH_BANNER: &str = r#"import os as _blitz_os, sys as _blitz_sys
-if _blitz_sys.stdout is not None and _blitz_sys.stdout.isatty():
-    import xonsh as _blitz_xonsh
-    _blitz_accent_rgb = _blitz_os.environ.get("BLITZ_THEME_ACCENT", "")
-    _blitz_fg_rgb = _blitz_os.environ.get("BLITZ_THEME_FG", "")
-    _blitz_muted_rgb = _blitz_os.environ.get("BLITZ_THEME_MUTED", "")
-    _blitz_c_accent = f"\x1b[1;38;2;{_blitz_accent_rgb}m" if _blitz_accent_rgb else "\x1b[1m"
-    _blitz_c_fg = f"\x1b[1;38;2;{_blitz_fg_rgb}m" if _blitz_fg_rgb else "\x1b[1m"
-    _blitz_c_muted = f"\x1b[38;2;{_blitz_muted_rgb}m" if _blitz_muted_rgb else "\x1b[2m"
-    _blitz_r = "\x1b[0m"
-    _blitz_ver = _blitz_os.environ.get("BLITZ_VERSION", "")
-    _blitz_ver_text = f" {_blitz_ver}" if _blitz_ver else ""
-    _blitz_sh = f"Xonsh {_blitz_xonsh.__version__}"
-    print(f"{_blitz_c_accent}  .:*#*:.  {_blitz_r}")
-    print(f"{_blitz_c_accent}+####+:###+{_blitz_r}")
-    print(f"{_blitz_c_accent}*##+  .:+**{_blitz_r}   {_blitz_c_fg}Blitz{_blitz_r}{_blitz_c_muted}{_blitz_ver_text}{_blitz_r}")
-    print(f"{_blitz_c_accent}**+:.  +##*{_blitz_r}   {_blitz_c_muted}{_blitz_sh}{_blitz_r}")
-    print(f"{_blitz_c_accent}+###:+####+{_blitz_r}")
-    print(f"{_blitz_c_accent}  .:*#*:.  {_blitz_r}")
-    del (
-        _blitz_xonsh,
-        _blitz_accent_rgb,
-        _blitz_fg_rgb,
-        _blitz_muted_rgb,
-        _blitz_c_accent,
-        _blitz_c_fg,
-        _blitz_c_muted,
-        _blitz_r,
-        _blitz_ver,
-        _blitz_ver_text,
-        _blitz_sh,
-    )
-del _blitz_os, _blitz_sys"#;
-
 /// Formats a theme color as an SGR truecolor RGB triplet (`R;G;B`).
 fn rgb_sgr(color: blitz_plugins::theme::Color) -> String {
     let v = color.0;
@@ -476,12 +396,12 @@ mod tests {
         let catalog = blitz_plugins::Catalog::bundled();
         for shell in catalog.shells.iter().filter(|shell| shell.init.is_some()) {
             assert!(
-                shell_banner(&shell.id).is_some(),
+                banner::snippet(&shell.id).is_some(),
                 "missing built-in banner for {}",
                 shell.id
             );
         }
-        assert_eq!(shell_banner("blitz.command-prompt/cmd"), None);
+        assert_eq!(banner::snippet("blitz.command-prompt/cmd"), None);
     }
 
     #[test]

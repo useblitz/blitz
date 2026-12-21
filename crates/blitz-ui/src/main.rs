@@ -2,6 +2,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod ai;
+mod banner;
 mod builtin;
 mod closing;
 mod config;
@@ -393,6 +394,8 @@ struct Blitz {
     tools_checked: std::collections::HashSet<String>,
     /// Whether the idle check for the built-in model has been started.
     watching_idle: bool,
+    /// Which tip the next new shell's banner shows.
+    tip: std::cell::Cell<usize>,
 }
 
 /// How many closed tabs can be reopened.
@@ -525,6 +528,12 @@ impl Blitz {
             tool_downloads: Vec::new(),
             tools_checked: Default::default(),
             watching_idle: false,
+            // Start somewhere else each launch, so the first tab is not always the same tip.
+            tip: std::cell::Cell::new(
+                std::time::UNIX_EPOCH
+                    .elapsed()
+                    .map_or(0, |since| since.subsec_micros() as usize),
+            ),
         }
     }
 
