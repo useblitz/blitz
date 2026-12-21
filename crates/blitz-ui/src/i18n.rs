@@ -47,6 +47,7 @@ texts! {
     AskAiSelection => ("ai.ask_ai_selection", "Ask AI about selection"),
     AiAsk => ("ai.ask", "Ask"),
     AiInsert => ("ai.insert", "Insert"),
+    AiApply => ("ai.apply", "Apply"),
     AiAskPrompt => ("ai.prompt", "What do you want to do?"),
     AiAskSelection => ("ai.prompt_selection", "Explain this, or ask about it"),
     AiExplain => ("ai.explain", "Explain this output. If it shows an error, give a command that fixes it."),

@@ -822,6 +822,23 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
     }
 }
 
+/// Compact schema reference for every setting, used as context for Ask AI.
+pub fn describe() -> String {
+    let mut out = String::new();
+    for spec in SPECS {
+        let summary = spec.about.lines().next().unwrap_or_default().trim();
+        out.push_str(&format!(
+            "- {}.{} ({}, default {}): {}\n",
+            spec.section,
+            spec.key,
+            spec.kind.describe(),
+            spec.kind.default_value().toml(),
+            summary,
+        ));
+    }
+    out
+}
+
 /// The file written on first launch: every setting commented out at its default.
 pub fn template() -> String {
     let mut out = String::from(

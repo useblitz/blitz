@@ -231,11 +231,15 @@ fn entrance(seconds: f32) -> Entrance {
     }
 }
 
-/// A smooth path between -1 and 1 that does not visibly repeat. Each track is its own path.
+/// A smooth organic path between -1 and 1 using mutually irrational frequencies with slow
+/// phase modulation so blob trajectories curve continuously instead of repeating linearly.
 fn wander(drift: f32, track: f32) -> f32 {
-    let t = drift * 0.62;
-    ((t + track * 1.7).sin() + (t * 1.618 + track * 2.9).sin() + (t * 0.414 + track * 4.1).sin())
-        / 3.
+    let t = drift * 0.58;
+    let warp = 0.42 * (t * 0.271 + track * 3.1).sin();
+    let p = t + warp;
+    0.46 * (p * 0.731 + track * 1.7).sin()
+        + 0.34 * (p * 1.387 + track * 2.9 + 0.35 * (t * 0.517 + track).cos()).cos()
+        + 0.20 * (p * 2.113 + track * 4.3).sin()
 }
 
 /// A fixed random number from 0 to 1 for one highlight.
@@ -243,32 +247,40 @@ fn chance(pass: f32, track: f32) -> f32 {
     ((pass * 12.9898 + track * 78.233).sin() * 43_758.547).rem_euclid(1.)
 }
 
-/// A highlight's position across the panel, its height on it, its width and its strength. Every
-/// pass takes another route. It fades in and out, so the change of route never shows.
+/// A highlight's curved position across the panel, width and strength. Every pass picks a
+/// different ease curve, arc and direction, fading in and out so transitions stay seamless.
 fn sheen(drift: f32, track: f32) -> (f32, f32, f32, f32) {
-    let passes = drift / (SHEEN * (1. + 0.23 * track)) + 0.5 * track;
+    let passes = drift / (SHEEN * (1. + 0.29 * track)) + 0.47 * track;
     let (pass, t) = (passes.floor(), passes.fract());
-    let fade = (t.min(1. - t) * 3.).min(1.);
-    let x = 1.4 * t - 0.2;
+    let eased = t * t * (3. - 2. * t);
+    let fade = (t.min(1. - t) * 2.8).min(1.);
+    let x = 1.44 * eased - 0.22;
+    let base_y = -0.1 + 1.2 * chance(pass, track + 1.);
+    let arc = (chance(pass, track + 4.) - 0.5) * 0.7;
+    let y = base_y + arc * (std::f32::consts::PI * t).sin();
     (
-        if chance(pass, track) < 0.3 { 1. - x } else { x },
-        -0.15 + 1.3 * chance(pass, track + 1.),
-        90. + 90. * chance(pass, track + 2.),
-        fade * fade * (3. - 2. * fade) * (0.45 + 0.55 * chance(pass, track + 3.)),
+        if chance(pass, track) < 0.35 {
+            1. - x
+        } else {
+            x
+        },
+        y,
+        84. + 108. * chance(pass, track + 2.),
+        fade * fade * (3. - 2. * fade) * (0.4 + 0.55 * chance(pass, track + 3.)),
     )
 }
 
-/// The light inside the panel: two clouds that wander, and highlights while a model works.
+/// The light inside the panel: three breathing clouds on curved paths, plus drifting sheens.
 fn clouds(drift: f32, strength: f32) -> Div {
-    let cloud = |color: Hsla, x: f32, y: f32, width: f32, blur: f32| {
+    let cloud = |color: Hsla, x: f32, y: f32, width: f32, height: f32, blur: f32| {
         div()
             .absolute()
             .left(relative(x))
             .ml(px(-width / 2.))
             .top(relative(y))
-            .mt(px(-30.))
+            .mt(px(-height / 2.))
             .w(px(width))
-            .h(px(60.))
+            .h(px(height))
             .rounded_full()
             .shadow(vec![BoxShadow {
                 color,
@@ -280,26 +292,54 @@ fn clouds(drift: f32, strength: f32) -> Div {
     };
     let highlight = |hue: f32, track: f32| {
         let (x, y, width, fade) = sheen(drift, track);
-        let alpha = 0.3 * fade * strength * strength;
-        cloud(hsla(hue, 0.95, 0.78, alpha), x, y, width, 46.)
+        let alpha = 0.28 * fade * strength * strength;
+        cloud(
+            hsla(hue, 0.95, 0.78, alpha),
+            x,
+            y,
+            width,
+            48. + 22. * wander(drift, track + 8.),
+            46. + 14. * wander(drift, track + 9.),
+        )
     };
+    let blue_w = 185. + 55. * wander(drift, 11.);
+    let blue_h = 54. + 26. * wander(drift, 12.);
+    let violet_w = 190. + 58. * wander(drift, 13.);
+    let violet_h = 56. + 28. * wander(drift, 14.);
+    let mist_w = 150. + 45. * wander(drift, 15.);
+    let mist_h = 46. + 22. * wander(drift, 16.);
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
         .child(cloud(
-            blue().opacity((0.36 + 0.1 * wander(drift, 5.)) * strength),
-            0.28 + 0.34 * wander(drift, 1.),
-            0.4 + 0.6 * wander(drift, 2.),
-            200.,
-            68.,
+            blue().opacity((0.34 + 0.12 * wander(drift, 5.)) * strength),
+            0.26 + 0.38 * wander(drift, 1.),
+            0.42 + 0.56 * wander(drift, 2.),
+            blue_w,
+            blue_h,
+            64. + 16. * wander(drift, 17.),
         ))
         .child(cloud(
-            violet().opacity((0.38 + 0.1 * wander(drift, 6.)) * strength),
-            0.72 + 0.34 * wander(drift, 3.),
-            0.6 + 0.6 * wander(drift, 4.),
-            200.,
-            68.,
+            violet().opacity((0.36 + 0.12 * wander(drift, 6.)) * strength),
+            0.74 + 0.38 * wander(drift, 3.),
+            0.58 + 0.56 * wander(drift, 4.),
+            violet_w,
+            violet_h,
+            66. + 18. * wander(drift, 18.),
+        ))
+        .child(cloud(
+            hsla(
+                0.66,
+                0.92,
+                0.68,
+                (0.20 + 0.10 * wander(drift, 19.)) * strength,
+            ),
+            0.50 + 0.44 * wander(drift, 20.),
+            0.50 + 0.52 * wander(drift, 21.),
+            mist_w,
+            mist_h,
+            58. + 16. * wander(drift, 22.),
         ))
         .child(highlight(0.57, 0.))
         .child(highlight(0.74, 1.))
@@ -666,33 +706,90 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
                 .child(message.clone())
                 .into_any_element(),
         ),
-        State::Answered(answer, _) => Some(
-            div()
-                .id("answer")
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .max_h(px(180.))
-                .overflow_y_scroll()
-                .when(!answer.command.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .font_family(mono)
-                            .text_color(p.term_fg())
-                            .child(answer.command.clone()),
-                    )
-                })
-                .when(!answer.explanation.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .text_color(p.muted())
-                            .child(answer.explanation.clone()),
-                    )
-                })
-                .into_any_element(),
-        ),
+        State::Answered(answer, _) => {
+            let setting_rows: Vec<(String, Option<String>, String)> = answer
+                .settings
+                .iter()
+                .map(|c| (c.key.clone(), app.setting_value(&c.key), c.value.clone()))
+                .collect();
+            Some(
+                div()
+                    .id("answer")
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .when(!answer.command.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_family(mono.clone())
+                                .text_color(p.term_fg())
+                                .child(answer.command.clone()),
+                        )
+                    })
+                    .when(!setting_rows.is_empty(), |d| {
+                        d.child(div().flex_none().flex().flex_col().gap(px(4.)).children(
+                            setting_rows.into_iter().map(|(key, current, next)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .px(px(6.))
+                                    .py(px(4.))
+                                    .rounded(px(p.nested_radius()))
+                                    .bg(p.hover())
+                                    .text_size(px(11.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_family(mono.clone())
+                                            .text_color(p.fg())
+                                            .child(key),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .font_family(mono.clone())
+                                            .when_some(current, |d, cur| {
+                                                d.child(
+                                                    div()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .text_color(p.muted())
+                                                        .child(cur),
+                                                )
+                                                .child(div().text_color(p.muted()).child("->"))
+                                            })
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_color(p.accent())
+                                                    .child(next),
+                                            ),
+                                    )
+                            }),
+                        ))
+                    })
+                    .when(!answer.explanation.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(p.muted())
+                                .child(answer.explanation.clone()),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        }
     };
     let body = body.map(|body| {
         div()
@@ -714,9 +811,22 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
 
     let ready = ask.ready();
     let has_command = matches!(&ask.state, State::Answered(a, _) if !a.command.is_empty());
+    let has_settings = matches!(&ask.state, State::Answered(a, _) if !a.settings.is_empty());
     let inserts = matches!(&ask.state, State::Answered(_, Some(_)));
-    let copy = button(p, "copy-answer", app.tr(Text::Copy), ready && !inserts)
-        .on_click(cx.listener(|app, _, _, cx| app.copy_answer(cx)));
+    let copy = button(
+        p,
+        "copy-answer",
+        app.tr(Text::Copy),
+        ready && !inserts && !has_settings,
+    )
+    .on_click(cx.listener(|app, _, _, cx| app.copy_answer(cx)));
+    let apply = button(
+        p,
+        "apply-settings",
+        app.tr(Text::AiApply),
+        ready && !inserts,
+    )
+    .on_click(cx.listener(|app, _, _, cx| app.apply_ai_settings(cx)));
     let insert = button(p, "insert-answer", app.tr(Text::AiInsert), ready)
         .on_click(cx.listener(|app, _, _, cx| app.take_answer(cx)));
     let submit = button(p, "submit-question", app.tr(Text::AiAsk), true)
@@ -751,6 +861,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> Op
         )
         .when(failed, |d| d.child(settings))
         .when(has_command, |d| d.child(copy))
+        .when(has_settings, |d| d.child(apply))
         .when(inserts, |d| d.child(insert))
         .when(!ready && !thinking, |d| d.child(submit));
 

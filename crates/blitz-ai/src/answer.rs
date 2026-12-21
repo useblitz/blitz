@@ -2,17 +2,30 @@
 
 use serde_json::Value;
 
-/// A command and what it does. Either may be empty, never both.
+/// A proposed change to one Blitz setting.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SettingChange {
+    /// Setting key in `section.key` form.
+    pub key: String,
+    /// Proposed value formatted as expected by `blitz_settings::update`.
+    pub value: String,
+}
+
+/// A command, optional proposed setting changes, and what they do. At least one is present.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Answer {
     /// The command, free of control and invisible characters other than line feeds.
     pub command: String,
     /// One or two plain sentences.
     pub explanation: String,
+    /// Proposed Blitz setting changes awaiting user approval.
+    pub settings: Vec<SettingChange>,
 }
 
 const MAX_COMMAND: usize = 4000;
 const MAX_EXPLANATION: usize = 600;
+const MAX_SETTING_CHANGES: usize = 16;
+const MAX_SETTING_VALUE: usize = 200;
 
 /// Characters that show nothing, or reorder what is shown, so a command could read as one
 /// thing and run as another.
@@ -46,14 +59,50 @@ fn command(text: &str) -> Option<String> {
     (text.chars().count() <= MAX_COMMAND).then_some(text)
 }
 
-/// The first JSON object in `text` that has one of the two fields.
+/// Reads proposed setting changes from a JSON array.
+fn setting_changes(value: Option<&Value>) -> Vec<SettingChange> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::new();
+    for item in items.iter().take(MAX_SETTING_CHANGES) {
+        let Some(raw_key) = item.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = plain(raw_key, 80);
+        if key.is_empty() || !key.contains('.') {
+            continue;
+        }
+        let raw_value = match item.get("value") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Bool(b)) => b.to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => continue,
+        };
+        let value = plain(&raw_value, MAX_SETTING_VALUE);
+        if !value.is_empty()
+            || matches!(item.get("value"), Some(Value::String(_) | Value::Array(_)))
+        {
+            changes.push(SettingChange { key, value });
+        }
+    }
+    changes
+}
+
+/// The first JSON object in `text` that has one of the answer fields.
 fn object(text: &str) -> Option<Value> {
     text.match_indices('{').find_map(|(at, _)| {
         let mut values = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
-        values
-            .next()?
-            .ok()
-            .filter(|value| value.get("command").is_some() || value.get("explanation").is_some())
+        values.next()?.ok().filter(|value| {
+            value.get("command").is_some()
+                || value.get("explanation").is_some()
+                || value.get("settings").is_some()
+        })
     })
 }
 
@@ -71,19 +120,27 @@ impl Answer {
         let text = reply
             .rsplit_once("</think>")
             .map_or(reply, |(_, answer)| answer);
-        let (raw, explanation) = if let Some(value) = object(text) {
+        let (raw, explanation, settings) = if let Some(value) = object(text) {
             let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
-            (field("command"), field("explanation"))
+            (
+                field("command"),
+                field("explanation"),
+                setting_changes(value.get("settings")),
+            )
         } else if let Some((block, around)) = fenced(text) {
-            (block.to_owned(), around)
+            (block.to_owned(), around, Vec::new())
         } else {
-            (String::new(), text.to_owned())
+            (String::new(), text.to_owned(), Vec::new())
         };
         let answer = Self {
             command: command(&raw)?,
             explanation: plain(&explanation, MAX_EXPLANATION),
+            settings,
         };
-        (!answer.command.is_empty() || !answer.explanation.is_empty()).then_some(answer)
+        (!answer.command.is_empty()
+            || !answer.explanation.is_empty()
+            || !answer.settings.is_empty())
+        .then_some(answer)
     }
 
     /// Whether the command can go on the prompt without a line feed running part of it.
@@ -133,5 +190,38 @@ mod tests {
         assert!(!parse("cd /\nls").single_line());
         let long = serde_json::json!({"command": "x".repeat(MAX_COMMAND + 1)}).to_string();
         assert_eq!(Answer::parse(&long), None);
+    }
+
+    #[test]
+    fn parses_proposed_setting_changes() {
+        let reply = serde_json::json!({
+            "command": "",
+            "explanation": "Switches theme and disables banner.",
+            "settings": [
+                {"key": "ui.theme", "value": "Tokyo Night"},
+                {"key": "terminal.banner", "value": false},
+                {"key": "terminal.font_size", "value": 14},
+                {"key": "invalid", "value": "nope"}
+            ]
+        })
+        .to_string();
+        let answer = Answer::parse(&reply).expect("an answer");
+        assert_eq!(
+            answer.settings,
+            vec![
+                SettingChange {
+                    key: "ui.theme".into(),
+                    value: "Tokyo Night".into(),
+                },
+                SettingChange {
+                    key: "terminal.banner".into(),
+                    value: "false".into(),
+                },
+                SettingChange {
+                    key: "terminal.font_size".into(),
+                    value: "14".into(),
+                },
+            ]
+        );
     }
 }

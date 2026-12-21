@@ -102,8 +102,10 @@ impl Ask {
 
     /// Whether Enter takes the answer. Once the text changes, Enter asks again.
     pub fn ready(&self) -> bool {
-        matches!(&self.state, State::Answered(answer, _) if !answer.command.is_empty())
-            && self.query.text == self.asked
+        matches!(
+            &self.state,
+            State::Answered(answer, _) if !answer.command.is_empty() || !answer.settings.is_empty()
+        ) && self.query.text == self.asked
     }
 }
 
@@ -200,9 +202,10 @@ impl Blitz {
         self.config.settings.ai.mode
     }
 
-    /// Whether Ask AI is offered for the focused pane.
+    /// Whether Ask AI is offered for the active tab (a terminal session or Settings).
     pub fn can_ask(&self) -> bool {
-        self.ai_mode() != AiMode::Off && self.session().is_some()
+        self.ai_mode() != AiMode::Off
+            && (self.session().is_some() || self.strip.active() == Some(crate::SETTINGS))
     }
 
     /// The panel, while its pane has focus.
@@ -227,15 +230,25 @@ impl Blitz {
         tab.line.read(&tab.frame, usize::from(tab.grid.0))
     }
 
-    /// Opens the panel for the focused pane with the selection attached. A question that was
+    /// Opens the panel for the focused pane or Settings tab. A question that was
     /// already typed elsewhere is asked right away.
     pub fn open_ask(&mut self, question: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.strip.active().filter(|_| self.can_ask()) else {
             return;
         };
         self.tab_search.blur();
-        let Some(anchor) = crate::ui::ask_anchor(self, id) else {
-            return;
+        let anchor = if id == crate::SETTINGS {
+            let vw = f32::from(w.viewport_size().width);
+            let left = ((vw - 440.) / 2.).max(8.);
+            Bounds::new(
+                gpui::point(gpui::px(left), gpui::px(76.)),
+                gpui::size(gpui::px(0.), gpui::px(0.)),
+            )
+        } else {
+            let Some(anchor) = crate::ui::ask_anchor(self, id) else {
+                return;
+            };
+            anchor
         };
         let now = Instant::now();
         let mut ask = Ask {
@@ -318,6 +331,7 @@ impl Blitz {
         });
         let line = self.typed_line(id);
         let explain = self.tr(Text::AiExplain).to_string();
+        let settings_context = self.settings_context();
         let Some(ask) = &mut self.ai.ask else {
             return;
         };
@@ -336,18 +350,20 @@ impl Blitz {
         ask.asked.clone_from(&ask.query.text);
         ask.line.clone_from(&line);
         ask.notice = None;
+        let output = ask.output.clone();
+        let opened = ask.opened;
+        let cancel = Cancel::new();
+        ask.cancel = Some(cancel.clone());
         let question = Question {
             text,
             os: std::env::consts::OS.into(),
             shell: shell.unwrap_or_default(),
             cwd,
             line,
-            output: ask.output.clone(),
+            output,
+            settings: Some(settings_context),
             previous,
         };
-        let opened = ask.opened;
-        let cancel = Cancel::new();
-        ask.cancel = Some(cancel.clone());
         let builtin = (settings.mode == AiMode::Builtin).then(|| cx.global::<Builtin>().clone());
         let task = cx.spawn(async move |view, cx| {
             // A question starts the built-in model at once, and waits while it gets ready.
@@ -555,7 +571,78 @@ impl Blitz {
         }
     }
 
-    /// Puts the answer on the prompt, or on the clipboard when that is the only safe place.
+    /// Formats all Blitz settings with their schema and current effective values.
+    fn settings_context(&self) -> String {
+        let mut out = blitz_settings::describe();
+        out.push_str("\nCurrent values:\n");
+        for field in crate::settings::FIELDS {
+            out.push_str(&format!(
+                "- {} = {}\n",
+                field.key(),
+                self.settings.value(field, &self.config.settings)
+            ));
+        }
+        out
+    }
+
+    /// Current value of a `section.key` setting for displaying proposed diffs.
+    pub(crate) fn setting_value(&self, key: &str) -> Option<String> {
+        let field = crate::settings::FIELDS
+            .iter()
+            .copied()
+            .find(|field| field.key() == key)?;
+        Some(self.settings.value(field, &self.config.settings))
+    }
+
+    /// Applies proposed setting changes after the user clicks Apply or presses Enter.
+    pub fn apply_ai_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(ask) = self.ask() else {
+            return;
+        };
+        let State::Answered(answer, _) = &ask.state else {
+            return;
+        };
+        if answer.settings.is_empty() {
+            return;
+        }
+        let changes = answer.settings.clone();
+        let Some(path) = self.config.settings_path.clone() else {
+            let message = self.tr(Text::NoConfigDir);
+            if let Some(ask) = &mut self.ai.ask {
+                ask.set(State::Failed(message));
+                cx.notify();
+            }
+            return;
+        };
+        let mut failed: Option<String> = None;
+        for change in changes {
+            match blitz_settings::update(&path, &change.key, Some(&change.value)) {
+                Ok(loaded) => {
+                    self.config.apply(Ok(loaded));
+                }
+                Err(err) => {
+                    failed = Some(self.format(
+                        Text::CouldNotSave,
+                        &[("setting", &change.key), ("error", &err.to_string())],
+                    ));
+                    break;
+                }
+            }
+        }
+        self.refresh_language();
+        self.fonts.retry();
+        self.fetch_fonts(cx);
+        if let Some(message) = failed {
+            if let Some(ask) = &mut self.ai.ask {
+                ask.set(State::Failed(message.into()));
+            }
+        } else {
+            self.ai.dismiss();
+        }
+        cx.notify();
+    }
+
+    /// Puts the answer on the prompt, applies proposed settings, or copies to the clipboard.
     pub fn take_answer(&mut self, cx: &mut Context<Self>) {
         let Some(ask) = self.ask() else {
             return;
@@ -563,6 +650,9 @@ impl Blitz {
         let State::Answered(answer, insertion) = &ask.state else {
             return;
         };
+        if answer.command.is_empty() && !answer.settings.is_empty() {
+            return self.apply_ai_settings(cx);
+        }
         let (id, command, insertion) = (ask.id, answer.command.clone(), insertion.clone());
         if ask._insert.is_some() {
             return;
@@ -817,6 +907,7 @@ mod tests {
         let answer = |command: &str| Answer {
             command: command.into(),
             explanation: String::new(),
+            settings: Vec::new(),
         };
         let append = |text: &str| Some(Insertion::Append(text.into()));
         let full = answer("yt-dlp URL --download-archive a.txt");

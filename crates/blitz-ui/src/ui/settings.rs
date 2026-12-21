@@ -291,6 +291,24 @@ fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context
     let p = app.palette();
     let short = window.viewport_size().height < px(360.);
     let strip = categories(app, width, window, cx);
+    let ai_enabled = app.ai_mode() != blitz_settings::AiMode::Off;
+    let ask_ai = ai_enabled.then(|| {
+        div()
+            .id("settings-ask-ai")
+            .flex_none()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(p.radius))
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.hover()))
+            .on_click(cx.listener(|app, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                app.dispatch(crate::Action::Ask(None), window, cx);
+            }))
+            .child(icon(icons::FROST, icons::SIZE, p.accent()))
+    });
     let file = button(app, Target::File, cx)
         .size(px(28.))
         .px_0()
@@ -309,7 +327,13 @@ fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context
                 .child(app.tr(Text::Settings)),
         )
         .child(div().flex_1())
-        .child(search(app, width - 122., window, cx))
+        .child(search(
+            app,
+            width - if ai_enabled { 156. } else { 122. },
+            window,
+            cx,
+        ))
+        .children(ask_ai)
         .child(file);
     div()
         .flex()
