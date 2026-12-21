@@ -1,20 +1,20 @@
 //! Settings and preferences as the window sees them, kept in sync with the files.
 //!
-//! The settings file is polled for changes twice a second off the UI thread. Polling needs no
-//! extra dependency and survives editors that save by replacing the file, which defeats naive
-//! file watches.
+//! The settings file is watched off the UI thread and read again when it changes.
 
 use std::{path::PathBuf, time::Duration};
 
-use blitz_settings::{LoadError, Loaded, Prefs, Settings, Stamp};
+use blitz_settings::{LoadError, Loaded, Prefs, Settings};
 use gpui::{AppContext, Context, Window};
 
 use crate::{
     Blitz,
     i18n::{Notice, NoticeKind},
+    watch,
 };
 
-const POLL: Duration = Duration::from_millis(500);
+/// How long a reload waits for a save from the Settings tab to finish.
+const RETRY: Duration = Duration::from_millis(100);
 
 /// Why the settings file as a whole was rejected.
 #[derive(Clone, Debug)]
@@ -193,45 +193,41 @@ impl Blitz {
         let Some(path) = self.config.settings_path.clone() else {
             return;
         };
+        let changes = watch::changes(path.clone());
         cx.spawn_in(w, async move |view, cx| {
-            let mut last: Option<Stamp> = blitz_settings::stamp(&path);
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let file = path.clone();
-                let stamp = cx
-                    .background_spawn(async move { blitz_settings::stamp(&file) })
-                    .await;
-                if stamp == last {
-                    continue;
-                }
-                let Ok(revision) = view.read_with(cx, |app, _| app.settings.revision) else {
-                    break;
-                };
-                let file = path.clone();
-                let result = cx
-                    .background_spawn(async move { blitz_settings::load(&file) })
-                    .await;
-                let applied = view.update_in(cx, |app, _, cx| {
-                    // A form save can finish during the read. Retry next poll instead of
-                    // replacing a newer value with an older snapshot.
-                    if app.settings.revision != revision || app.settings.writing() {
+            while changes.recv().await.is_ok() {
+                loop {
+                    let Ok(revision) = view.read_with(cx, |app, _| app.settings.revision) else {
                         return;
+                    };
+                    let file = path.clone();
+                    let result = cx
+                        .background_spawn(async move { blitz_settings::load(&file) })
+                        .await;
+                    let applied = view.update_in(cx, |app, _, cx| {
+                        // A form save can finish during the read. Read again instead of
+                        // replacing a newer value with an older snapshot.
+                        if app.settings.revision != revision || app.settings.writing() {
+                            return false;
+                        }
+                        app.config.apply(result);
+                        if !app.config.settings.terminal.history
+                            && app.menu.as_ref().is_some_and(|menu| menu.history())
+                        {
+                            app.menu = None;
+                        }
+                        app.refresh_language();
+                        // Saving the file is how a failed font download is retried.
+                        app.fonts.retry();
+                        app.fetch_fonts(cx);
+                        cx.notify();
+                        true
+                    });
+                    match applied {
+                        Ok(true) => break,
+                        Ok(false) => cx.background_executor().timer(RETRY).await,
+                        Err(_) => return,
                     }
-                    last = stamp;
-                    app.config.apply(result);
-                    if !app.config.settings.terminal.history
-                        && app.menu.as_ref().is_some_and(|menu| menu.history())
-                    {
-                        app.menu = None;
-                    }
-                    app.refresh_language();
-                    // Saving the file is how a failed font download is retried.
-                    app.fonts.retry();
-                    app.fetch_fonts(cx);
-                    cx.notify();
-                });
-                if applied.is_err() {
-                    break;
                 }
             }
         })

@@ -434,9 +434,10 @@ line. A file that does not parse is rejected whole, and the last valid settings 
 Each file that parses is copied to `settings.last-valid.toml`, so a start with a broken file
 uses that copy instead of every default.
 `prefs.json` holds choices made in menus and is written by Blitz through a temporary file.
-The UI polls the settings file's size and modification time twice a second off the UI
-thread. This needs no file-watching dependency and also catches editors that save by
-replacing the file.
+A thread watches the settings file's folder, and that of its target when it is a link, with
+`notify`, so editors that save by replacing the file are heard and nothing wakes to poll. It
+compares the file's size and modification time, looks again every five seconds for network
+drives that send no events, and polls twice a second where watching fails.
 
 Font plugins supply a family and either bundled bytes or a download with a SHA-256 pin per
 file. The frontend registers bundled and cached fonts at startup. It uses `blitz-fetch` off
