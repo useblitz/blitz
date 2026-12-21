@@ -4,39 +4,25 @@
 //! This module owns presentation and pointer geometry only. Every state change goes through
 //! `Blitz::dispatch`; keys, focus policy and sessions belong to the application.
 
-#[path = "ui/ai.rs"]
 mod ai;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod app_icon;
-#[path = "ui/download.rs"]
 mod download;
 mod glass;
-#[path = "ui/icons.rs"]
 pub(super) mod icons;
-#[path = "ui/links.rs"]
 mod links;
-#[path = "ui/menu.rs"]
 mod menu;
-#[path = "ui/panes.rs"]
 mod panes;
-#[path = "ui/plugin_tab.rs"]
 mod plugin_tab;
-#[path = "ui/scroll.rs"]
 mod scroll;
-#[path = "ui/settings.rs"]
 mod settings;
 mod sound;
-#[path = "ui/switch.rs"]
 mod switch;
 #[cfg(windows)]
-#[path = "ui/tab_popup.rs"]
 mod tab_popup;
-#[path = "ui/tabs.rs"]
 mod tabs;
-#[path = "ui/terminal.rs"]
 mod terminal;
 mod text_swap;
-#[path = "ui/theme.rs"]
 mod theme;
 
 use blitz_core::{
