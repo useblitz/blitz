@@ -4,6 +4,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-21
+
 Updating ends running shells, because the session protocol changed.
 
 ### Added
