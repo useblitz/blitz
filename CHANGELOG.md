@@ -10,6 +10,8 @@ Updating ends running shells, because the session protocol changed.
 
 - Send screen updates between the session server and windows in under a third of the bytes,
   and copy only the rows that changed.
+- Draw a flood of output at a steady rate, and never let screen updates queue up behind a
+  slow window.
 
 ## [0.5.0] - 2026-12-21
 

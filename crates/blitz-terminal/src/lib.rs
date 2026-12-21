@@ -16,6 +16,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Maximum clipboard text bytes forwarded via OSC 52 (1 MiB).
 pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
@@ -58,6 +59,11 @@ const OUTPUT_QUEUE_LIMIT: usize = 256;
 /// Control messages buffered separately, so PTY output never occupies their capacity.
 const CONTROL_QUEUE_LIMIT: usize = 256;
 
+/// The least time between two frames. Output after a quiet moment shows at once; a flood is
+/// drawn at this rate, which spares the work of frames no display would show. Windows may
+/// round the wait up to its timer's 16 ms.
+const FRAME_INTERVAL: Duration = Duration::from_millis(8);
+
 enum Message {
     Input(Vec<u8>),
     Key(Key, Mods),
@@ -83,6 +89,14 @@ enum QueueItem {
     Output(Vec<u8>),
     End,
     Control(Message),
+}
+
+/// What the worker woke for.
+enum Received {
+    Item(QueueItem),
+    /// The deadline passed with nothing queued.
+    Due,
+    Closed,
 }
 
 struct QueueState {
@@ -188,20 +202,33 @@ impl SessionQueue {
         Some(item)
     }
 
-    fn recv(&self) -> Option<QueueItem> {
+    /// Waits for the next item, or until `deadline` when there is one.
+    fn recv(&self, deadline: Option<Instant>) -> Received {
         let mut state = self.lock();
         loop {
             if state.closed {
-                return None;
+                return Received::Closed;
             }
             if let Some(item) = Self::pop(&mut state) {
                 self.ready.notify_all();
-                return Some(item);
+                return Received::Item(item);
             }
-            state = self
-                .ready
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = match deadline {
+                None => self
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Received::Due;
+                    }
+                    self.ready
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0
+                }
+            };
         }
     }
 
@@ -636,14 +663,23 @@ fn run(
         });
     }
     let outcome = (|| -> Result<()> {
+        // When the last frame went out, and whether the display may have changed since.
+        let mut sent_at: Option<Instant> = None;
+        let mut pending = false;
         loop {
-            let Some(first) = queue.recv() else {
-                break;
+            let due = sent_at.filter(|_| pending).map(|at| at + FRAME_INTERVAL);
+            let first = match queue.recv(due) {
+                Received::Item(item) => Some(item),
+                Received::Due => None,
+                Received::Closed => break,
             };
             let mut stop = false;
             let mut work = false;
-            for item in
-                std::iter::once(first).chain(std::iter::from_fn(|| queue.try_recv()).take(31))
+            // A passed deadline brings no item, only the frame it held back.
+            let more = if first.is_some() { 31 } else { 0 };
+            for item in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| queue.try_recv()).take(more))
             {
                 let mut stop_item = false;
                 match item {
@@ -809,12 +845,17 @@ fn run(
                 let _ = frames.force_send(Arc::new(frame));
                 break;
             }
-            if work && let Some(mut frame) = screen.snapshot_if_changed()? {
-                frame.shell_pid = shell_pid;
-                frame.cwd = screen.cwd(host.as_deref())?;
-                diag::stage(id, Stage::FrameProduced);
-                if frames.force_send(Arc::new(frame)).is_err() {
-                    break;
+            pending |= work;
+            if pending && sent_at.is_none_or(|at| at.elapsed() >= FRAME_INTERVAL) {
+                pending = false;
+                if let Some(mut frame) = screen.snapshot_if_changed()? {
+                    frame.shell_pid = shell_pid;
+                    frame.cwd = screen.cwd(host.as_deref())?;
+                    diag::stage(id, Stage::FrameProduced);
+                    if frames.force_send(Arc::new(frame)).is_err() {
+                        break;
+                    }
+                    sent_at = Some(Instant::now());
                 }
             }
         }
@@ -833,7 +874,6 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn output_backlog_does_not_fill_control_capacity() {
@@ -851,6 +891,17 @@ mod tests {
         ));
         assert!(queue.try_recv().is_none());
         queue.close();
+    }
+
+    #[test]
+    fn a_deadline_wakes_the_worker_only_when_nothing_is_queued() {
+        let queue = SessionQueue::new();
+        let passed = Some(Instant::now());
+        assert!(queue.send_output(vec![1]));
+        assert!(matches!(queue.recv(passed), Received::Item(_)));
+        assert!(matches!(queue.recv(passed), Received::Due));
+        queue.close();
+        assert!(matches!(queue.recv(passed), Received::Closed));
     }
 
     #[test]

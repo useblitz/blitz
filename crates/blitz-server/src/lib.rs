@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::AbortHandle,
     time::Instant as TokioInstant,
 };
@@ -81,6 +81,8 @@ enum Outgoing {
         id: SessionId,
         previous: Option<Arc<Frame>>,
         next: Arc<Frame>,
+        /// Tells the view this update left, so it may queue the next.
+        written: oneshot::Sender<()>,
     },
 }
 
@@ -226,10 +228,17 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
                     let result = protocol::write_with(&mut writer, &*reply, &mut buf).await;
                     (result, stage)
                 }
-                Outgoing::Update { id, previous, next } => {
+                Outgoing::Update {
+                    id,
+                    previous,
+                    next,
+                    written,
+                } => {
                     let update = Update::between(previous.as_deref(), &next);
                     let reply = Reply::Update { id, update };
                     let result = protocol::write_with(&mut writer, &reply, &mut buf).await;
+                    // The view may have detached meanwhile.
+                    let _ = written.send(());
                     (result, Some(id))
                 }
             };
@@ -565,7 +574,8 @@ fn detach(state: &Shared, id: SessionId) {
 }
 
 /// Sends one attachment its frames and side-channel events: all rows first, then the rows that
-/// changed. While the connection is busy, newer frames replace older ones instead of queueing.
+/// changed. One update is in flight at a time, so while the connection is busy newer frames
+/// replace older ones instead of queueing.
 /// The pixels of an image go ahead of the first frame that places it.
 async fn view(
     id: SessionId,
@@ -626,12 +636,16 @@ async fn view(
                 permit = next;
             }
             sent = placed;
+            let (written, leaving) = oneshot::channel();
             permit.send(Outgoing::Update {
                 id,
                 previous: last.replace(frame.clone()),
                 next: frame,
+                written,
             });
             diag::stage(id, Stage::FrameQueued);
+            // An error means the writer is gone, which the next reserve notices.
+            let _ = leaving.await;
         } else {
             drop(permit);
         }
@@ -673,24 +687,35 @@ mod tests {
             updates.send_replace(Arc::new(second));
 
             assert!(matches!(queue.recv().await, Some(Outgoing::Reply(_))));
-            let Some(Outgoing::Update { id, previous, next }) = queue.recv().await else {
+            let Some(Outgoing::Update {
+                id,
+                previous,
+                next,
+                written,
+            }) = queue.recv().await
+            else {
                 panic!("the view sends an update after capacity returns");
             };
             assert_eq!(id, SessionId(1));
             assert!(previous.is_none());
             assert_eq!(next.title, "second");
 
-            let third = Frame {
-                title: "third".into(),
-                ..Frame::default()
-            };
-            updates.send_replace(Arc::new(third));
+            // Frames that arrive while an update is in flight wait, and only the newest goes.
+            for title in ["third", "fourth"] {
+                updates.send_replace(Arc::new(Frame {
+                    title: title.into(),
+                    ..Frame::default()
+                }));
+                tokio::task::yield_now().await;
+                assert!(queue.try_recv().is_err());
+            }
+            written.send(()).expect("the view waits");
             let Some(Outgoing::Update { previous, next, .. }) = queue.recv().await else {
                 panic!("the view sends the next update");
             };
             let previous = previous.expect("a delta follows the previous frame");
             assert_eq!(previous.title, "second");
-            assert_eq!(next.title, "third");
+            assert_eq!(next.title, "fourth");
             task.abort();
         });
     }

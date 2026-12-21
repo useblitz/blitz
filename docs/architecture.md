@@ -92,8 +92,9 @@ thread and hands the UI plain channels.
 - **Sessions.** Clients choose random 64-bit IDs. Attaching sends a full frame, then only the
   rows that changed. Frames share unchanged rows, so copying one costs a reference count per
   row. A connection is ordered and lossless, so updates cannot go missing; a new attachment
-  starts over with a full frame. Frames a slow client has not taken are replaced,
-  not queued.
+  starts over with a full frame. One update per session is in flight on a connection, and
+  frames a slow client has not taken are replaced, not queued. A terminal produces a frame at
+  once after a quiet moment and at most every 8 ms under a flood of output.
 - **Terminal queues.** Output and control messages share FIFO ordering with separate capacity
   limits. The PTY reader waits for output capacity. The parser never waits on the PTY writer.
   The writer batches keystrokes in order with up to 8 MiB pending. If that buffer fills,
