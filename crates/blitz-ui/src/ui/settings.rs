@@ -495,24 +495,7 @@ fn row(
     let description = app.tr(field.about());
     let value = app.settings.value(field, &app.config.settings);
     let changed = app.setting_changed(field);
-    let toggle = matches!(
-        field,
-        Field::Glass
-            | Field::Sounds
-            | Field::Motion
-            | Field::Vertical
-            | Field::LastTab
-            | Field::Confirm
-            | Field::Ligatures
-            | Field::Compact
-            | Field::Topmost
-            | Field::Updates
-            | Field::History
-            | Field::BarHistory
-            | Field::Banner
-            | Field::Open
-            | Field::ProgramBg
-    );
+    let toggle = field.is_toggle();
     let mut title = div()
         .flex()
         .items_center()

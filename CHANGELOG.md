@@ -18,6 +18,8 @@ Updating ends running shells, because the session protocol changed.
 
 - Keep other shells running when the terminal of one fails, which used to end the session
   server and every shell with it.
+- Show the clipboard permissions, **mkdir** entering the new folder and the tool rulesets as
+  switches in Settings, not as fields reading `true` or `false`.
 
 ## [0.5.0] - 2026-12-21
 

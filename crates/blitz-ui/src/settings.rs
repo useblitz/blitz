@@ -505,6 +505,31 @@ impl Field {
             _ => vec![],
         }
     }
+    /// Whether the row is a switch, on or off.
+    pub fn is_toggle(self) -> bool {
+        matches!(
+            self,
+            Glass
+                | Sounds
+                | Motion
+                | Vertical
+                | LastTab
+                | Confirm
+                | Ligatures
+                | Compact
+                | Topmost
+                | Updates
+                | History
+                | BarHistory
+                | ClipboardWrite
+                | ClipboardRead
+                | Banner
+                | Open
+                | MkdirCd
+                | ToolRulesets
+                | ProgramBg
+        )
+    }
     pub fn step(self, value: &str, up: bool) -> Option<String> {
         let (step, min, max) = match self {
             Weight => (100.0, 100., 900.),
@@ -960,9 +985,7 @@ impl Blitz {
                 }
             }
             Target::Control(field) => match field {
-                Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
-                | Topmost | Updates | History | BarHistory | ClipboardWrite | ClipboardRead
-                | Banner | Open | MkdirCd | ToolRulesets | ProgramBg => {
+                _ if field.is_toggle() => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
