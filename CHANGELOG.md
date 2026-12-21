@@ -13,6 +13,11 @@ Updating ends running shells, because the session protocol changed.
 - Draw a flood of output at a steady rate, and never let screen updates queue up behind a
   slow window.
 
+### Fixed
+
+- Keep other shells running when the terminal of one fails, which used to end the session
+  server and every shell with it.
+
 ## [0.5.0] - 2026-12-21
 
 Updating ends running shells, because the session protocol changed.

@@ -2834,7 +2834,18 @@ async fn reach(
     }
 }
 
+/// Ends the whole window on a panic in any thread. The session server keeps the shells and the
+/// next start shows them again, which beats a window left running without one of its threads.
+fn abort_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
+}
+
 fn main() {
+    abort_on_panic();
     let _diagnostics = blitz_diagnostics::start(
         blitz_diagnostics::Role::Frontend,
         blitz_ipc::protocol::VERSION,

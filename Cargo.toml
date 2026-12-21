@@ -35,11 +35,11 @@ debug = false
 [profile.dev.package.sha2]
 opt-level = 3
 
-# Distributable binaries trade build time for runtime speed and a smaller footprint.
+# Distributable binaries trade build time for runtime speed and a smaller footprint. Panics
+# unwind, so one failing session does not end the server and every other shell with it.
 [profile.dist]
 inherits = "release"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = true

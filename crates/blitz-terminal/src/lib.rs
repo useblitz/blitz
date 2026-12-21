@@ -13,6 +13,7 @@ use ghostty_vt::terminal::{Event, ScrollViewport};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -295,30 +296,17 @@ impl Session {
         let worker_queue = queue.clone();
         thread::spawn(move || {
             let size = dimensions(cols, rows);
-            if let Err(err) = run(
-                id,
-                &launch,
-                size,
-                history,
-                worker_queue.clone(),
-                &frames,
-                &events_tx,
-            ) {
-                worker_queue.close();
-                let reason = match err
-                    .downcast_ref::<std::io::Error>()
-                    .map(std::io::Error::kind)
-                {
-                    Some(std::io::ErrorKind::NotFound) => Log::ShellNotFound,
-                    Some(std::io::ErrorKind::PermissionDenied) => Log::ShellAccessDenied,
-                    _ => Log::ShellFailed,
-                };
-                diag::session(id, reason);
-                let _ = frames.force_send(Arc::new(Frame {
-                    error: Some(format!("{err:#}")),
-                    ..Frame::default()
-                }));
-            }
+            supervise(id, &worker_queue, &frames, || {
+                run(
+                    id,
+                    &launch,
+                    size,
+                    history,
+                    worker_queue.clone(),
+                    &frames,
+                    &events_tx,
+                )
+            });
         });
         (Self { queue }, updates, events_rx)
     }
@@ -505,6 +493,52 @@ fn dimensions(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+/// Runs a session's worker and shows in its frames why it stopped, if it failed. A panic ends
+/// this session alone.
+fn supervise(
+    id: blitz_core::SessionId,
+    queue: &SessionQueue,
+    frames: &Sender<Arc<Frame>>,
+    work: impl FnOnce() -> Result<()>,
+) {
+    // Nothing the worker shares outlives a panic in a broken state: the queue only closes, and
+    // its lock ignores poisoning.
+    let error = match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(Ok(())) => return,
+        Ok(Err(err)) => {
+            let reason = match err
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind)
+            {
+                Some(std::io::ErrorKind::NotFound) => Log::ShellNotFound,
+                Some(std::io::ErrorKind::PermissionDenied) => Log::ShellAccessDenied,
+                _ => Log::ShellFailed,
+            };
+            diag::session(id, reason);
+            format!("{err:#}")
+        }
+        Err(_) => {
+            diag::session(id, Log::SessionCrashed);
+            "The terminal for this session crashed".into()
+        }
+    };
+    queue.close();
+    let _ = frames.force_send(Arc::new(Frame {
+        error: Some(error),
+        ..Frame::default()
+    }));
+}
+
+/// Closes the queue before the worker's console handle drops, also when a panic unwinds: the
+/// reader must stop waiting for room, or closing a ConPTY that waits to be drained would hang.
+struct CloseOnDrop(Arc<SessionQueue>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Lets shells receive Ctrl+C. A process started with CREATE_NEW_PROCESS_GROUP, or by one that
 /// ignores Ctrl+C, ignores it too and passes that on to every program it starts, so ConPTY's
 /// interrupt for a typed ^C would reach no shell. Clearing the flag here keeps it from being
@@ -662,6 +696,8 @@ fn run(
             }
         });
     }
+    // Declared last, so it drops first.
+    let _closes = CloseOnDrop(queue.clone());
     let outcome = (|| -> Result<()> {
         // When the last frame went out, and whether the display may have changed since.
         let mut sent_at: Option<Instant> = None;
@@ -902,6 +938,20 @@ mod tests {
         assert!(matches!(queue.recv(passed), Received::Due));
         queue.close();
         assert!(matches!(queue.recv(passed), Received::Closed));
+    }
+
+    #[test]
+    fn a_panicking_worker_closes_its_queue_and_reports_in_its_frames() {
+        let queue = SessionQueue::new();
+        let (frames, updates) = async_channel::bounded(1);
+
+        supervise(blitz_core::SessionId(1), &queue, &frames, || {
+            panic!("a bug in one session")
+        });
+
+        let frame = updates.try_recv().expect("an error frame");
+        assert!(frame.error.as_ref().is_some_and(|e| e.contains("crashed")));
+        assert!(!queue.send_output(vec![1]));
     }
 
     #[test]

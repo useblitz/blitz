@@ -55,6 +55,7 @@ pub enum Event {
     SpawnReceived,
     ShellStarted,
     ShellFailed,
+    SessionCrashed,
     ShellNotFound,
     ShellAccessDenied,
     PtyReadFailed,
