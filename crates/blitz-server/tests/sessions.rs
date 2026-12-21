@@ -108,7 +108,9 @@ fn a_session_outlives_its_frontend_until_closed() {
 fn an_inline_image_reaches_every_attachment() {
     use base64::Engine as _;
     let dir = scratch("server-images");
-    std::fs::create_dir_all(&dir).expect("scratch directory");
+    // The server creates its own folder: on Unix it refuses one that others can enter.
+    let files = scratch("server-images-files");
+    std::fs::create_dir_all(&files).expect("scratch directory");
 
     // Noise does not compress, so this is a payload of about a megabyte, as a photo would be.
     let mut seed = 0x2545_f491_u32;
@@ -122,7 +124,7 @@ fn an_inline_image_reaches_every_attachment() {
         .write_to(&mut file, image::ImageFormat::Png)
         .expect("encode");
     let encoded = base64::engine::general_purpose::STANDARD.encode(file.into_inner());
-    let source = dir.join("image.vt");
+    let source = files.join("image.vt");
     std::fs::write(
         &source,
         format!("\x1b]1337;File=inline=1;doNotMoveCursor=1:{encoded}\x07"),
@@ -180,6 +182,7 @@ fn an_inline_image_reaches_every_attachment() {
         thread::sleep(Duration::from_millis(20));
     }
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&files);
 }
 #[test]
 fn exported_history_restores_into_a_new_shell() {
