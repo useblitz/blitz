@@ -354,7 +354,7 @@ fn hash_file(path: &Path, size: u64, cancel: &Cancel) -> Result<String, Error> {
         hash.update(&buffer[..read]);
         left -= read as u64;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex(&hash.finalize()))
 }
 
 /// How many ranged requests may be in flight at once for one large file.
@@ -1064,7 +1064,7 @@ fn download_ranges(
     }
     out.sync_all().map_err(Error::Io)?;
     drop(out);
-    let actual = format!("{:x}", hash.finalize());
+    let actual = crate::hex(&hash.finalize());
     if have != file.size || actual != file.sha256 {
         // A complete file with the wrong bytes cannot be resumed; start over next time.
         if have >= file.size {
@@ -1150,7 +1150,7 @@ fn download_whole(
     }
     out.sync_all().map_err(Error::Io)?;
     drop(out);
-    let actual = format!("{:x}", hash.finalize());
+    let actual = crate::hex(&hash.finalize());
     if have != file.size || actual != file.sha256 {
         if have >= file.size {
             let _ = fs::remove_file(partial);

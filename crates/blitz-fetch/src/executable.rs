@@ -309,7 +309,16 @@ pub(crate) fn valid_program(path: &Path, pin: &str) -> bool {
         return false;
     };
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == pin
+    let mut buffer = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hash.update(&buffer[..read]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    crate::hex(&hash.finalize()) == pin
 }
 
 fn install_from_archive(

@@ -90,10 +90,10 @@ fn runtime_digest(root: &Path, member: Option<&str>) -> io::Result<(String, Opti
             return Err(invalid("runtime changed during verification"));
         }
         if let Some(member_digest) = member_digest {
-            program = Some(format!("{:x}", member_digest.finalize()));
+            program = Some(crate::hex(&member_digest.finalize()));
         }
     }
-    Ok((format!("{:x}", digest.finalize()), program))
+    Ok((crate::hex(&digest.finalize()), program))
 }
 
 /// Whether `root` matches both its runtime pin and the pinned executable inside it.

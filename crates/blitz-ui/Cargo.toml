@@ -23,7 +23,7 @@ blitz-plugins = { path = "../blitz-plugins", version = "0.5.0" }
 blitz-settings = { path = "../blitz-settings", version = "0.5.0" }
 cpal = "0.18"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-getrandom = "0.3"
+getrandom = "0.4"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -33,7 +33,7 @@ serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
