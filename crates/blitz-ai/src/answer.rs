@@ -59,6 +59,19 @@ fn command(text: &str) -> Option<String> {
     (text.chars().count() <= MAX_COMMAND).then_some(text)
 }
 
+/// Strips matching outer single or double quotes that models sometimes emit around setting
+/// values (for example `'"en"'` -> `"en"`).
+fn unquote(text: &str) -> &str {
+    let mut trimmed = text.trim();
+    while trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    trimmed
+}
+
 /// Reads proposed setting changes from a JSON array.
 fn setting_changes(value: Option<&Value>) -> Vec<SettingChange> {
     let Some(items) = value.and_then(Value::as_array) else {
@@ -69,17 +82,18 @@ fn setting_changes(value: Option<&Value>) -> Vec<SettingChange> {
         let Some(raw_key) = item.get("key").and_then(Value::as_str) else {
             continue;
         };
-        let key = plain(raw_key, 80);
+        let key = plain(unquote(raw_key), 80);
         if key.is_empty() || !key.contains('.') {
             continue;
         }
         let raw_value = match item.get("value") {
-            Some(Value::String(s)) => s.clone(),
+            Some(Value::String(s)) => unquote(s).to_owned(),
             Some(Value::Bool(b)) => b.to_string(),
             Some(Value::Number(n)) => n.to_string(),
             Some(Value::Array(arr)) => arr
                 .iter()
                 .filter_map(Value::as_str)
+                .map(unquote)
                 .collect::<Vec<_>>()
                 .join(", "),
             _ => continue,
@@ -199,6 +213,8 @@ mod tests {
             "explanation": "Switches theme and disables banner.",
             "settings": [
                 {"key": "ui.theme", "value": "Tokyo Night"},
+                {"key": "ui.language", "value": "\"en\""},
+                {"key": "terminal.font_family", "value": "'Geist Mono'"},
                 {"key": "terminal.banner", "value": false},
                 {"key": "terminal.font_size", "value": 14},
                 {"key": "invalid", "value": "nope"}
@@ -212,6 +228,14 @@ mod tests {
                 SettingChange {
                     key: "ui.theme".into(),
                     value: "Tokyo Night".into(),
+                },
+                SettingChange {
+                    key: "ui.language".into(),
+                    value: "en".into(),
+                },
+                SettingChange {
+                    key: "terminal.font_family".into(),
+                    value: "Geist Mono".into(),
                 },
                 SettingChange {
                     key: "terminal.banner".into(),

@@ -490,7 +490,8 @@ impl Question {
         };
         let settings_rules = if self.settings.is_some() {
             "\nsettings: array of {\"key\": string, \"value\": string} objects proposing Blitz \
-             setting changes using exact keys from <settings>. Use [] if no setting change is \
+             setting changes using exact keys from <settings>. Use plain unquoted values \
+             (for example \"en\", not \"\\\"en\\\"\"). Use [] if no setting change is \
              requested. Never invent keys not listed in <settings>."
         } else {
             ""
