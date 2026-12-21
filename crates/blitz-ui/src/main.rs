@@ -861,8 +861,8 @@ impl Blitz {
         }
     }
 
-    /// Saves the layout if it changed, so even a crash keeps it. Written in place: the file
-    /// is a few hundred bytes.
+    /// Saves the layout if it changed, so even a crash keeps it. The workspace writes it off
+    /// the UI thread.
     fn persist(&mut self) {
         if !self.restored {
             return;
@@ -871,9 +871,7 @@ impl Blitz {
         if self.saved.as_ref() == Some(&layout) {
             return;
         }
-        if let Err(err) = self.workspace.save_layout(self.window_key, &layout) {
-            eprintln!("blitz: could not save the window layout: {err}");
-        }
+        self.workspace.save_layout(self.window_key, &layout);
         self.saved = Some(layout);
     }
 
@@ -2890,6 +2888,14 @@ fn main() {
                 }
             };
             let workspace = SharedWorkspace::locate();
+            let unsaved = workspace.clone();
+            cx.on_app_quit(move |_| {
+                if let Err(err) = unsaved.flush() {
+                    eprintln!("blitz: could not save the window layout: {err}");
+                }
+                async {}
+            })
+            .detach();
             let options = ui::options(cx);
             let window = cx.open_window(options, |w, cx| {
                 w.set_window_title("Blitz");

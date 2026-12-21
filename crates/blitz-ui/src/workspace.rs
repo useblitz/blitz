@@ -21,7 +21,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread,
 };
 
 /// The first bytes of a history file, also bound into its seal.
@@ -249,15 +253,23 @@ fn no_dir() -> io::Error {
 /// The workspace shared by every window of this frontend. Each window owns a snapshot in
 /// the order windows were opened, so saving one window keeps every other window's layout
 /// and output intact.
+///
+/// Layouts are written on a thread of their own. Whoever writes holds `disk` and takes its
+/// snapshot under it, so an older snapshot never lands on a newer one.
 #[derive(Clone)]
 pub(crate) struct SharedWorkspace {
     inner: Arc<Mutex<SharedState>>,
+    disk: Arc<Mutex<()>>,
+    /// Wakes the writer. One waiting message covers every change before it is taken.
+    wake: SyncSender<()>,
 }
 
 struct SharedState {
     workspace: Workspace,
     next_key: u64,
     windows: Vec<WindowSnapshot>,
+    /// Whether a layout changed since the last write.
+    dirty: bool,
 }
 
 struct WindowSnapshot {
@@ -270,17 +282,44 @@ struct WindowSnapshot {
 impl SharedWorkspace {
     /// The workspace under the application data folder.
     pub fn locate() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(SharedState {
-                workspace: Workspace::locate(),
-                next_key: 1,
-                windows: Vec::new(),
-            })),
-        }
+        Self::over(Workspace::locate())
+    }
+
+    fn over(workspace: Workspace) -> Self {
+        let inner = Arc::new(Mutex::new(SharedState {
+            workspace,
+            next_key: 1,
+            windows: Vec::new(),
+            dirty: false,
+        }));
+        let disk = Arc::new(Mutex::new(()));
+        let (wake, woken) = sync_channel(1);
+        let (state, writing) = (inner.clone(), disk.clone());
+        thread::spawn(move || {
+            while woken.recv().is_ok() {
+                if let Err(err) = write_changes(&writing, &state) {
+                    eprintln!("blitz: could not save the window layout: {err}");
+                }
+            }
+        });
+        Self { inner, disk, wake }
     }
 
     fn lock(&self) -> MutexGuard<'_, SharedState> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner)
+    }
+
+    /// Has the writer save the layouts.
+    fn changed(&self, mut state: MutexGuard<'_, SharedState>) {
+        state.dirty = true;
+        drop(state);
+        // Full means the writer is already due.
+        let _ = self.wake.try_send(());
+    }
+
+    /// Writes any change still waiting for the writer, such as before Blitz quits.
+    pub fn flush(&self) -> io::Result<()> {
+        write_changes(&self.disk, &self.inner)
     }
 
     /// Registers a new empty window and returns its key.
@@ -313,7 +352,7 @@ impl SharedWorkspace {
     pub fn discard(&self, key: u64) {
         let mut state = self.lock();
         state.windows.retain(|window| window.key != key);
-        let _ = state.save_layouts();
+        self.changed(state);
     }
 
     /// Sets a restored window's snapshot before its first save.
@@ -324,16 +363,17 @@ impl SharedWorkspace {
         }
     }
 
-    /// Updates one window's layout and writes every window's layout.
-    pub fn save_layout(&self, key: u64, layout: &Layout) -> io::Result<()> {
+    /// Updates one window's layout and has every window's layout written.
+    pub fn save_layout(&self, key: u64, layout: &Layout) {
         let mut state = self.lock();
         if let Some(window) = state.windows.iter_mut().find(|window| window.key == key) {
             window.layout = layout.clone();
         }
-        state.save_layouts()
+        self.changed(state);
     }
 
-    /// Records a closing window's layout and output, and writes every window's snapshot.
+    /// Records a closing window's layout and output, and writes every window's snapshot before
+    /// returning.
     pub fn save_close(
         &self,
         key: u64,
@@ -341,7 +381,9 @@ impl SharedWorkspace {
         history: &[Option<String>],
         keep_history: bool,
     ) -> io::Result<()> {
+        let _writing = lock(&self.disk);
         let mut state = self.lock();
+        state.dirty = false;
         if layout.tabs.is_empty() {
             state.windows.retain(|window| window.key != key);
         } else if let Some(window) = state.windows.iter_mut().find(|window| window.key == key) {
@@ -384,27 +426,46 @@ impl SharedWorkspace {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes the layouts if they changed, holding `state` only while copying them.
+fn write_changes(disk: &Mutex<()>, state: &Mutex<SharedState>) -> io::Result<()> {
+    let _writing = lock(disk);
+    let (workspace, layouts) = {
+        let mut state = lock(state);
+        if !std::mem::take(&mut state.dirty) {
+            return Ok(());
+        }
+        (state.workspace.clone(), state.layouts())
+    };
+    write_layouts(&workspace, &layouts)
+}
+
+fn write_layouts(workspace: &Workspace, layouts: &[Layout]) -> io::Result<()> {
+    if layouts.is_empty() {
+        let path = workspace.layout_path().ok_or_else(no_dir)?;
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+    }
+    workspace.save_layouts(layouts)
+}
+
 impl SharedState {
-    fn save_layouts(&self) -> io::Result<()> {
-        let layouts: Vec<Layout> = self
-            .windows
+    fn layouts(&self) -> Vec<Layout> {
+        self.windows
             .iter()
             .filter(|window| !window.layout.tabs.is_empty())
             .map(|window| window.layout.clone())
-            .collect();
-        if layouts.is_empty() {
-            let path = self.workspace.layout_path().ok_or_else(no_dir)?;
-            return match fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(err),
-            };
-        }
-        self.workspace.save_layouts(&layouts)
+            .collect()
     }
 
     fn save_all(&self) -> io::Result<()> {
-        self.save_layouts()?;
+        write_layouts(&self.workspace, &self.layouts())?;
         let histories: Vec<Vec<Option<String>>> = self
             .windows
             .iter()
@@ -594,16 +655,44 @@ mod tests {
     #[cfg(test)]
     impl SharedWorkspace {
         fn at(dir: &Path) -> Self {
-            Self {
-                inner: Arc::new(Mutex::new(SharedState {
-                    workspace: Workspace {
-                        dir: Some(dir.to_path_buf()),
-                    },
-                    next_key: 1,
-                    windows: Vec::new(),
-                })),
-            }
+            Self::over(Workspace {
+                dir: Some(dir.to_path_buf()),
+            })
         }
+    }
+
+    #[test]
+    fn a_saved_layout_reaches_the_disk_without_a_flush() {
+        let dir =
+            std::env::temp_dir().join(format!("blitz-workspace-writer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let shared = SharedWorkspace::at(&dir);
+        let window = shared.register_empty();
+        let layout = Layout {
+            tabs: vec![SavedTab {
+                session: None,
+                launch: Some(Launch::new("sh")),
+                plugin: None,
+                name: None,
+                group_tint: None,
+                tint: None,
+                pinned: false,
+            }],
+            ..Layout::default()
+        };
+
+        shared.save_layout(window, &layout);
+
+        let saved = Workspace {
+            dir: Some(dir.clone()),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while saved.load_layouts().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "nothing was written");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(saved.load_layouts(), vec![layout]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -635,9 +724,10 @@ mod tests {
             ..Layout::default()
         };
         // A restored empty window is not written until it has tabs.
-        shared.save_layout(a, &first)?;
+        shared.save_layout(a, &first);
+        shared.flush()?;
         assert!(workspace.load_layouts().is_empty());
-        shared.save_layout(a, &Layout::default())?;
+        shared.save_layout(a, &Layout::default());
         let with_tab = Layout {
             tabs: vec![SavedTab {
                 session: None,
@@ -650,8 +740,9 @@ mod tests {
             }],
             ..Layout::default()
         };
-        shared.save_layout(a, &with_tab)?;
-        shared.save_layout(b, &second)?;
+        shared.save_layout(a, &with_tab);
+        shared.save_layout(b, &second);
+        shared.flush()?;
         assert_eq!(workspace.load_layouts(), vec![with_tab, second]);
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -120,8 +120,8 @@ thread and hands the UI plain channels.
 The frontend keeps its workspace in a `workspace` folder inside the data folder, which is
 `BLITZ_DATA_DIR` or `Blitz` in the local application data folder. `layout.json` holds every
 window's tabs, names, pins, order, splits, the focused tab and each tab's session ID and
-launch, and is rewritten whenever any window changes, so a crash keeps it and one window
-never overwrites another. A start reattaches the unattached sessions it names, starts new
+launch, and is rewritten off the UI thread whenever any window changes, so a crash keeps it
+and one window never overwrites another. A start reattaches the unattached sessions it names, starts new
 shells for the rest, and opens one window per saved layout. Closing a window exports every
 tab first: folders go into its layout, and with `terminal.restore_history` on, the output
 goes into `history.bin`, sealed with ChaCha20-Poly1305 under a fresh random key per save.
