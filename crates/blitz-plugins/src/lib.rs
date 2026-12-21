@@ -2173,6 +2173,42 @@ mod tests {
         }
     }
 
+    /// Xonsh's bootstrap is Python inside the manifest, which nothing else parses. Checked
+    /// wherever a Python is installed.
+    #[test]
+    fn xonsh_bootstrap_is_valid_python() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let catalog = Catalog::bundled();
+        let Some(xonsh) = catalog.get("blitz.xonsh/xonsh") else {
+            return;
+        };
+        let Some(python) = ["python3", "python"].into_iter().find(|program| {
+            Command::new(program)
+                .args(["-c", ""])
+                .status()
+                .is_ok_and(|status| status.success())
+        }) else {
+            return;
+        };
+        let mut check = Command::new(python)
+            .args([
+                "-c",
+                "import sys; compile(sys.stdin.buffer.read(), 'x', 'exec')",
+            ])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("Python starts");
+        let mut input = check.stdin.take().expect("piped");
+        input
+            .write_all(xonsh.launch.args[3].as_bytes())
+            .expect("written");
+        drop(input);
+        assert!(check.wait().expect("checked").success());
+    }
+
     #[test]
     fn managed_packages_reject_ambiguous_sources_and_untrusted_paths() {
         let nu = include_str!("../../../plugins/blitz.nushell/plugin.toml");

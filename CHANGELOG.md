@@ -24,6 +24,8 @@ Updating ends running shells, because the session protocol changed.
   server and every shell with it.
 - Show the clipboard permissions, **mkdir** entering the new folder and the tool rulesets as
   switches in Settings, not as fields reading `true` or `false`.
+- Start Xonsh from a deeply nested profile folder on Windows, where it ended at once with
+  `FileNotFoundError` while caching its startup script.
 
 ## [0.5.0] - 2026-12-21
 
