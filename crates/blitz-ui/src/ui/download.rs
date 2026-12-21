@@ -193,7 +193,15 @@ pub(super) fn ribbon_trailing(
                 )
             })
             .when_some(pct, |d, pct| {
-                d.child(div().flex_none().text_color(p.accent()).child(pct))
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(30.))
+                        .flex()
+                        .justify_end()
+                        .text_color(p.accent())
+                        .child(pct),
+                )
             })
             .into_any_element(),
     )

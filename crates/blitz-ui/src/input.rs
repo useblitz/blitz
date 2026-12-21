@@ -359,7 +359,10 @@ fn cycle_match(tabs: &[crate::Tab], back: bool) -> Option<crate::TabId> {
 
 impl Blitz {
     fn editing_settings(&self) -> bool {
-        self.strip.active() == Some(SETTINGS) && self.rename.is_none() && !self.tab_search.focused()
+        self.strip.active() == Some(SETTINGS)
+            && self.rename.is_none()
+            && !self.tab_search.focused()
+            && self.ask().is_none()
     }
 
     pub fn editor(&self) -> Option<&TextEdit> {

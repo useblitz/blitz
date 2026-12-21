@@ -571,16 +571,60 @@ impl Blitz {
         }
     }
 
-    /// Formats all Blitz settings with their schema and current effective values.
+    /// Formats all Blitz settings with their schema, current values, and every available option
+    /// (themes, fonts, languages, sound packs, shells, plugins) so the model has no blindspots.
     fn settings_context(&self) -> String {
         let mut out = blitz_settings::describe();
-        out.push_str("\nCurrent values:\n");
+        out.push_str("\nCurrent values and available options:\n");
         for field in crate::settings::FIELDS {
+            let value = self.settings.value(field, &self.config.settings);
+            let options = field.options(self);
+            if options.is_empty() {
+                out.push_str(&format!("- {} = {}\n", field.key(), value));
+            } else {
+                out.push_str(&format!(
+                    "- {} = {} (available: {})\n",
+                    field.key(),
+                    value,
+                    options.join(", ")
+                ));
+            }
+        }
+        let fallback_fonts: Vec<&str> = self
+            .shells
+            .fonts
+            .iter()
+            .map(|font| font.family.as_str())
+            .collect();
+        if !fallback_fonts.is_empty() {
             out.push_str(&format!(
-                "- {} = {}\n",
-                field.key(),
-                self.settings.value(field, &self.config.settings)
+                "\nCatalog fonts (for terminal.font_family and terminal.font_fallbacks): {}\n",
+                fallback_fonts.join(", ")
             ));
+        }
+        if !self.shells.shells.is_empty() {
+            let shells: Vec<String> = self
+                .shells
+                .shells
+                .iter()
+                .map(|shell| format!("{} ({})", shell.name, shell.id))
+                .collect();
+            out.push_str(&format!("Available shells: {}\n", shells.join(", ")));
+        }
+        let plugins: Vec<String> = self
+            .managed_plugins()
+            .into_iter()
+            .map(|(_, plugin)| {
+                let state = if self.config.prefs.plugin_enabled(&plugin.id) {
+                    "on"
+                } else {
+                    "off"
+                };
+                format!("{} ({state})", plugin.name)
+            })
+            .collect();
+        if !plugins.is_empty() {
+            out.push_str(&format!("Installed plugins: {}\n", plugins.join(", ")));
         }
         out
     }
