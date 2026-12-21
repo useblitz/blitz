@@ -4,14 +4,18 @@
 //! request on a connection is always [`Request::Hello`], whose shape never changes, so any
 //! two versions can at least tell each other that they disagree.
 
-use blitz_core::{Cell, Frame, Key, Launch, Mods, Run, SessionId, View};
+use blitz_core::{
+    Cell, Frame, ImageData, ImagePlacement, Key, Launch, Mods, MouseAction, MouseButton, Run,
+    SessionId, View,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The protocol version this build speaks. The server refuses any other.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 6;
 
 /// Maximum outstanding export and text requests per client connection.
 pub const SLOW_BACKLOG: usize = 64;
@@ -85,6 +89,9 @@ pub enum Request {
         cols: u16,
         /// Grid height in cells.
         rows: u16,
+        /// Cell size in the frontend's device pixels, which images are sized by.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<(u16, u16)>,
     },
     /// Search output, with zero for a fresh query and signed steps for navigation.
     Find {
@@ -106,6 +113,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<(u16, u16)>,
     },
+    /// Forwards a pointer press, release, or motion event to a program tracking the mouse.
+    Mouse {
+        /// Target session.
+        id: SessionId,
+        /// Press, release, or motion.
+        action: MouseAction,
+        /// Button associated with the event, if any.
+        button: Option<MouseButton>,
+        /// Zero-based viewport column.
+        col: u16,
+        /// Zero-based viewport row.
+        row: u16,
+        /// Keyboard modifiers held during the event.
+        mods: Mods,
+        /// Whether any button is currently pressed.
+        any_pressed: bool,
+    },
     /// Asks for [`Reply::Text`]: plain text from the history, both ends inclusive. Only servers
     /// that report a [`Frame::view`] know this request.
     Text {
@@ -124,6 +148,7 @@ pub enum Request {
 }
 
 /// What the server sends a frontend.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 pub enum Reply {
     /// The server accepted [`Request::Hello`].
@@ -161,6 +186,30 @@ pub enum Reply {
         /// Its text, empty when it could not be read.
         text: String,
     },
+    /// The running program wrote text to the clipboard via OSC 52.
+    ClipboardWrite {
+        /// The session that emitted the write.
+        id: SessionId,
+        /// UTF-8 text payload.
+        text: String,
+    },
+    /// The running program asked to read the clipboard via OSC 52.
+    ClipboardRead {
+        /// The session that emitted the query.
+        id: SessionId,
+        /// Selection identifier (usually `"c"`).
+        selection: String,
+    },
+    /// The pixels of an image that a following update places, sent once per attachment.
+    Image {
+        /// The session owning the image.
+        id: SessionId,
+        /// Matches [`ImagePlacement::id`].
+        image_id: u64,
+        /// The pixels, base64 on the wire.
+        #[serde(with = "pixels")]
+        data: Arc<ImageData>,
+    },
     /// The session does not exist (any more).
     Gone {
         /// The missing session.
@@ -183,6 +232,41 @@ pub struct SessionInfo {
     pub ended: bool,
 }
 
+/// Image pixels as base64. A JSON array of bytes would be about four times their size, past
+/// the message limit for a large image.
+mod pixels {
+    use super::{Arc, ImageData};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+    #[derive(Deserialize, Serialize)]
+    struct Wire<'a> {
+        width: u32,
+        height: u32,
+        rgba: std::borrow::Cow<'a, str>,
+    }
+
+    pub fn serialize<S: Serializer>(data: &Arc<ImageData>, to: S) -> Result<S::Ok, S::Error> {
+        Wire {
+            width: data.width,
+            height: data.height,
+            rgba: STANDARD.encode(&data.rgba).into(),
+        }
+        .serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<ImageData>, D::Error> {
+        let wire = Wire::deserialize(from)?;
+        let rgba = STANDARD
+            .decode(wire.rgba.as_bytes())
+            .map_err(D::Error::custom)?;
+        Ok(Arc::new(ImageData {
+            width: wire.width,
+            height: wire.height,
+            rgba,
+        }))
+    }
+}
 /// A frame relative to the last one sent on the same connection: every row on attach, only
 /// the rows that changed after that. A connection is ordered and lossless, so a missed update
 /// cannot happen; a new attachment starts over with a full frame.
@@ -223,9 +307,18 @@ pub struct Update {
     /// See [`Frame::full_screen`].
     #[serde(default)]
     pub full_screen: bool,
+    /// See [`Frame::mouse_tracking`].
+    #[serde(default)]
+    pub mouse_tracking: bool,
     /// See [`Frame::view`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
+    /// See [`Frame::wrapped_rows`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapped_rows: Vec<bool>,
+    /// See [`Frame::images`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePlacement>,
 }
 
 impl Update {
@@ -255,7 +348,10 @@ impl Update {
             shell_pid: next.shell_pid,
             command_running: next.command_running,
             full_screen: next.full_screen,
+            mouse_tracking: next.mouse_tracking,
             view: next.view,
+            wrapped_rows: next.wrapped_rows.clone(),
+            images: next.images.clone(),
         }
     }
 
@@ -278,7 +374,10 @@ impl Update {
             shell_pid,
             command_running,
             full_screen,
+            mouse_tracking,
             view,
+            wrapped_rows,
+            images,
         } = self;
         let mut changed = changed;
         changed.sort_by_key(|(i, _)| *i);
@@ -323,7 +422,10 @@ impl Update {
             shell_pid,
             command_running,
             full_screen,
+            mouse_tracking,
             view,
+            wrapped_rows,
+            images,
         }
     }
 
@@ -346,7 +448,10 @@ impl Update {
             shell_pid,
             command_running,
             full_screen,
+            mouse_tracking,
             view,
+            wrapped_rows,
+            images,
         } = self;
         let mut rows = match previous {
             Some(previous) if !full => previous.rows,
@@ -373,7 +478,10 @@ impl Update {
             shell_pid,
             command_running,
             full_screen,
+            mouse_tracking,
             view,
+            wrapped_rows,
+            images,
         }
     }
 }
@@ -418,8 +526,17 @@ struct UpdateRef<'a> {
     shell_pid: Option<u32>,
     command_running: bool,
     full_screen: bool,
+    mouse_tracking: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<View>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    wrapped_rows: &'a [bool],
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    images: &'a [ImagePlacement],
+}
+
+fn slice_is_empty<T>(slice: &&[T]) -> bool {
+    slice.is_empty()
 }
 
 impl<'a> UpdateRef<'a> {
@@ -441,7 +558,10 @@ impl<'a> UpdateRef<'a> {
             shell_pid: next.shell_pid,
             command_running: next.command_running,
             full_screen: next.full_screen,
+            mouse_tracking: next.mouse_tracking,
             view: next.view,
+            wrapped_rows: &next.wrapped_rows,
+            images: &next.images,
         }
     }
 }
@@ -554,13 +674,8 @@ mod tests {
             col,
             width: text.chars().count(),
             text: text.into(),
-            fg: None,
             bg: Some(0x102030),
-            fg_source: None,
-            bg_source: None,
-            bold: false,
-            italic: false,
-            underline: false,
+            ..Run::default()
         }
     }
 
@@ -606,6 +721,25 @@ mod tests {
         assert_eq!(full.apply(Some(&next)), first);
     }
 
+    #[test]
+    fn the_largest_image_fits_in_a_message() -> io::Result<()> {
+        let reply = Reply::Image {
+            id: SessionId(1),
+            image_id: 7,
+            data: Arc::new(ImageData {
+                width: 2048,
+                height: 2048,
+                rgba: (0..16 << 20).map(|i: usize| (i % 251) as u8).collect(),
+            }),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(async {
+            let mut wire = Vec::new();
+            write(&mut wire, &reply).await?;
+            assert_eq!(read::<_, Reply>(&mut wire.as_slice()).await?, reply);
+            Ok(())
+        })
+    }
     #[test]
     fn optional_color_sources_round_trip_and_old_frames_still_decode() -> serde_json::Result<()> {
         let mut row = run(0, "hello");

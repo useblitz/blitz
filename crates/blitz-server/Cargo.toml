@@ -18,6 +18,8 @@ tokio = { version = "1.54", default-features = false, features = ["io-util", "ne
 embed-resource = "3"
 
 [dev-dependencies]
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
 blitz-plugins = { path = "../blitz-plugins", version = "0.4.0" }
 

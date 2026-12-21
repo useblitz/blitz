@@ -4,16 +4,9 @@ use blitz_core::{Cell, Frame, Run};
 #[ignore = "release timing workload"]
 fn hover() {
     let run = Run {
-        col: 0,
         width: 240,
         text: "hello world ".repeat(20),
-        fg: None,
-        bg: None,
-        fg_source: None,
-        bg_source: None,
-        bold: false,
-        italic: false,
-        underline: false,
+        ..Run::default()
     };
     let frame = Frame {
         rows: vec![vec![run]],

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 blitz-diagnostics = { path = "../blitz-diagnostics", version = "0.4.0" }
 async-channel = "2"
+base64 = "0.23"
 blitz-core = { path = "../blitz-core", version = "0.4.0" }
 dirs = "6"
 getrandom = "0.3"

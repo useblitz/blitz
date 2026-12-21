@@ -105,6 +105,83 @@ fn a_session_outlives_its_frontend_until_closed() {
 }
 
 #[test]
+fn an_inline_image_reaches_every_attachment() {
+    use base64::Engine as _;
+    let dir = scratch("server-images");
+    std::fs::create_dir_all(&dir).expect("scratch directory");
+
+    // Noise does not compress, so this is a payload of about a megabyte, as a photo would be.
+    let mut seed = 0x2545_f491_u32;
+    let picture = image::RgbImage::from_fn(600, 400, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [_, r, g, b] = seed.to_be_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut file = io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut file, image::ImageFormat::Png)
+        .expect("encode");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(file.into_inner());
+    let source = dir.join("image.vt");
+    std::fs::write(
+        &source,
+        format!("\x1b]1337;File=inline=1;doNotMoveCursor=1:{encoded}\x07"),
+    )
+    .expect("write the sequence");
+
+    let endpoint = Endpoint::new(&dir);
+    let server = serve(&endpoint);
+    let (client, _) = connect(&endpoint);
+    #[cfg(windows)]
+    let launch = {
+        let mut launch = Launch::new("cmd.exe");
+        let show = format!("type {}", source.display());
+        launch.args = vec!["/Q".into(), "/K".into(), show];
+        launch
+    };
+    #[cfg(not(windows))]
+    let launch = {
+        let mut launch = Launch::new("/bin/sh");
+        let show = format!("cat '{}'; exec sleep 60", source.display());
+        launch.args = vec!["-c".into(), show];
+        launch
+    };
+    let (session, frames) = client.spawn(launch, 80, 24);
+
+    let pixels = image::DynamicImage::ImageRgb8(picture).into_rgba8();
+    let shows_it = |frame: &Frame| {
+        frame.images.iter().any(|placed| {
+            placed
+                .data
+                .as_ref()
+                .is_some_and(|data| data.rgba == *pixels.as_raw())
+        })
+    };
+    wait_for(&frames, shows_it);
+
+    // Later frames reuse the pixels, a cell size report alone leaves the image in place, and
+    // a new attachment is sent the pixels again.
+    let id = session.id();
+    assert!(session.resize_with_cell(80, 24, (10, 20)));
+    assert!(session.input(b"MARK".to_vec()));
+    wait_for(&frames, |frame| {
+        frame.text().contains("MARK") && shows_it(frame)
+    });
+    drop(session);
+    let (session, frames) = client.attach(id);
+    wait_for(&frames, shows_it);
+
+    session.close();
+    assert!(client.flush(Duration::from_secs(5)));
+    drop(client);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server.is_finished() {
+        assert!(Instant::now() < deadline, "the server did not exit");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+#[test]
 fn exported_history_restores_into_a_new_shell() {
     #[cfg(windows)]
     let (program, command) = ("cmd.exe", "echo BLITZ_%TERM_PROGRAM%");

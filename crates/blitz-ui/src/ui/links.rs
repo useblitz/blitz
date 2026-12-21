@@ -48,10 +48,16 @@ impl Hover {
     /// exists yet.
     pub fn covers(&self, tab: TabId, frame: &Frame, cell: Cell) -> bool {
         let (start, end) = self.link.cells;
-        self.tab == tab
-            && cell.row == start.row
-            && (start.col..=end.col).contains(&cell.col)
-            && matches(frame, self.link.cells, &self.link.text)
+        let inside = if start.row == end.row {
+            cell.row == start.row && (start.col..=end.col).contains(&cell.col)
+        } else if cell.row == start.row {
+            cell.col >= start.col
+        } else if cell.row == end.row {
+            cell.col <= end.col
+        } else {
+            cell.row > start.row && cell.row < end.row
+        };
+        self.tab == tab && inside && matches(frame, self.link.cells, &self.link.text)
     }
 }
 
@@ -87,15 +93,52 @@ fn matches(frame: &Frame, cells: (Cell, Cell), text: &str) -> bool {
     want.next().is_none()
 }
 
-/// The address or path written at `cell`, whether or not the path exists.
+/// The address, OSC 8 hyperlink, or path written at `cell`, whether or not the path exists.
+/// Supports explicit OSC 8 hyperlinks and heuristic links spanning soft-wrapped rows.
 pub fn find(frame: &Frame, cell: Cell, cwd: Option<&Path>) -> Option<Link> {
-    let (start, end) = frame.word_at(cell);
-    let (start, end) = (Cell::new(start, cell.row), Cell::new(end, cell.row));
-    let word = frame.text_between(start, end);
+    // 1. Explicit OSC 8 hyperlink takes precedence over heuristic word scanning.
+    if let Some(uri) = frame
+        .rows
+        .get(cell.row)
+        .and_then(|runs| {
+            runs.iter()
+                .find(|r| r.col <= cell.col && cell.col < r.col + r.width)
+        })
+        .and_then(|r| r.hyperlink.as_deref())
+    {
+        let (start, end) = hyperlink_span(frame, cell, uri);
+        let text = frame.text_between(start, end);
+        let target = hyperlink_target(uri)?;
+        return Some(Link {
+            cells: (start, end),
+            text,
+            target,
+        });
+    }
+
+    // 2. Join soft-wrapped rows around `cell.row` so wrapped URLs/paths match intact.
+    let (start_row, end_row) = wrapped_line_bounds(frame, cell.row);
+    let (start, end, word) = if start_row == end_row {
+        let (s, e) = frame.word_at(cell);
+        let (s, e) = (Cell::new(s, cell.row), Cell::new(e, cell.row));
+        (s, e, frame.text_between(s, e))
+    } else {
+        find_wrapped_word(frame, start_row, end_row, cell)?
+    };
+
     let text = word.trim_end_matches(['.', ':', '!', '?']);
-    // Only single-cell punctuation is cut, so bytes are columns.
-    let end = Cell::new(end.col.checked_sub(word.len() - text.len())?, end.row);
-    if text.is_empty() || cell > end {
+    let trim_len = word.len() - text.len();
+    if text.is_empty() {
+        return None;
+    }
+    let end = if trim_len == 0 {
+        end
+    } else if start.row == end.row {
+        Cell::new(end.col.checked_sub(trim_len)?, end.row)
+    } else {
+        step_back(frame, end, trim_len)?
+    };
+    if cell > end || cell < start {
         return None;
     }
     let target = if text.starts_with("https://") || text.starts_with("http://") {
@@ -108,6 +151,201 @@ pub fn find(frame: &Frame, cell: Cell, cwd: Option<&Path>) -> Option<Link> {
         text: text.to_owned(),
         target,
     })
+}
+
+/// Where an OSC 8 hyperlink leads. Its text can hide the address, and the system would run a
+/// program named as one, so only web and mail addresses and files on this computer are followed.
+fn hyperlink_target(uri: &str) -> Option<Target> {
+    let (scheme, rest) = uri.split_once(':')?;
+    if scheme.eq_ignore_ascii_case("file") {
+        return local_file_url(rest.strip_prefix("//")?).map(Target::Path);
+    }
+    ["http", "https", "mailto"]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+        .then(|| Target::Url(uri.to_owned()))
+}
+
+/// The path of a `file://` address after its `//`. A network path is refused, since looking it
+/// up would already contact the other computer.
+fn local_file_url(rest: &str) -> Option<PathBuf> {
+    let path = percent_decode(&rest[rest.find('/')?..])?;
+    if path.replace('\\', "/").starts_with("//") {
+        return None;
+    }
+    if cfg!(windows) {
+        let path = path.strip_prefix('/')?;
+        (path.as_bytes().get(1) == Some(&b':')).then(|| PathBuf::from(path))
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        let escaped = (byte == b'%')
+            .then(|| tail.first_chunk::<2>())
+            .flatten()
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match escaped {
+            Some(decoded) => {
+                bytes.push(decoded);
+                rest = &tail[2..];
+            }
+            None => {
+                bytes.push(byte);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+fn wrapped_line_bounds(frame: &Frame, row: usize) -> (usize, usize) {
+    let mut start = row;
+    while start > 0 && frame.wrapped_rows.get(start - 1).copied().unwrap_or(false) {
+        start -= 1;
+    }
+    let mut end = row;
+    while end + 1 < frame.rows.len() && frame.wrapped_rows.get(end).copied().unwrap_or(false) {
+        end += 1;
+    }
+    (start, end)
+}
+
+fn hyperlink_span(frame: &Frame, cell: Cell, uri: &str) -> (Cell, Cell) {
+    let (min_row, max_row) = wrapped_line_bounds(frame, cell.row);
+    let mut start = cell;
+    let mut end = cell;
+    // Walk backward across contiguous runs with the same hyperlink URI.
+    'back: for r in (min_row..=cell.row).rev() {
+        let Some(runs) = frame.rows.get(r) else {
+            break;
+        };
+        let mut found_in_row = false;
+        let limit_col = if r == cell.row { cell.col } else { usize::MAX };
+        let mut row_start = None;
+        for run in runs.iter().rev() {
+            if run.col > limit_col {
+                continue;
+            }
+            if run.hyperlink.as_deref() == Some(uri) {
+                if let Some(prev) = row_start
+                    && run.col + run.width != prev
+                {
+                    break 'back;
+                }
+                row_start = Some(run.col);
+                start = Cell::new(run.col, r);
+                found_in_row = true;
+            } else if found_in_row || r == cell.row {
+                break 'back;
+            }
+        }
+        if !found_in_row {
+            break;
+        }
+    }
+    // Walk forward across contiguous runs with the same hyperlink URI.
+    'fwd: for r in cell.row..=max_row {
+        let Some(runs) = frame.rows.get(r) else {
+            break;
+        };
+        let mut found_in_row = false;
+        let min_col = if r == cell.row { cell.col } else { 0 };
+        let mut row_end = None;
+        for run in runs {
+            if run.col + run.width <= min_col {
+                continue;
+            }
+            if run.hyperlink.as_deref() == Some(uri) {
+                if let Some(prev) = row_end
+                    && run.col != prev
+                {
+                    break 'fwd;
+                }
+                row_end = Some(run.col + run.width);
+                end = Cell::new((run.col + run.width).saturating_sub(1), r);
+                found_in_row = true;
+            } else if found_in_row || r == cell.row {
+                break 'fwd;
+            }
+        }
+        if !found_in_row {
+            break;
+        }
+    }
+    (start, end)
+}
+
+fn find_wrapped_word(
+    frame: &Frame,
+    start_row: usize,
+    end_row: usize,
+    cell: Cell,
+) -> Option<(Cell, Cell, String)> {
+    let mut chars: Vec<(Cell, char)> = Vec::new();
+    for r in start_row..=end_row {
+        let Some(runs) = frame.rows.get(r) else {
+            continue;
+        };
+        let mut col = 0;
+        for run in runs {
+            for gap in col..run.col {
+                chars.push((Cell::new(gap, r), ' '));
+            }
+            if run.uniform() {
+                for (i, ch) in run.text.chars().enumerate() {
+                    chars.push((Cell::new(run.col + i, r), ch));
+                }
+            } else {
+                for ch in run.text.chars() {
+                    chars.push((Cell::new(run.col, r), ch));
+                }
+            }
+            col = run.col + run.width;
+        }
+    }
+    let idx = chars.iter().position(|(c, _)| *c == cell)?;
+    let is_sep = |ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '(' | ')' | '[' | ']' | '<' | '>' | '\'' | '"' | '`' | ',' | ';'
+            )
+    };
+    if is_sep(chars[idx].1) {
+        return None;
+    }
+    let mut left = idx;
+    while left > 0 && !is_sep(chars[left - 1].1) {
+        left -= 1;
+    }
+    let mut right = idx;
+    while right + 1 < chars.len() && !is_sep(chars[right + 1].1) {
+        right += 1;
+    }
+    let word: String = chars[left..=right].iter().map(|(_, ch)| *ch).collect();
+    Some((chars[left].0, chars[right].0, word))
+}
+
+fn step_back(frame: &Frame, mut cell: Cell, count: usize) -> Option<Cell> {
+    for _ in 0..count {
+        if cell.col > 0 {
+            cell.col -= 1;
+        } else {
+            cell.row = cell.row.checked_sub(1)?;
+            let last_col = frame
+                .rows
+                .get(cell.row)?
+                .last()
+                .map(|r| (r.col + r.width).saturating_sub(1))?;
+            cell.col = last_col;
+        }
+    }
+    Some(cell)
 }
 
 fn local(text: &str, cwd: Option<&Path>) -> Option<PathBuf> {
@@ -289,16 +527,9 @@ mod tests {
     fn frame(line: &str) -> Frame {
         Frame {
             rows: vec![vec![blitz_core::Run {
-                col: 0,
                 width: line.chars().count(),
                 text: line.into(),
-                fg: None,
-                bg: None,
-                fg_source: None,
-                bg_source: None,
-                bold: false,
-                italic: false,
-                underline: false,
+                ..blitz_core::Run::default()
             }]],
             ..Frame::default()
         }
@@ -375,5 +606,75 @@ mod tests {
         }
         assert!(!runs(&dir));
         std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn hyperlinks_cannot_run_programs_or_reach_the_network() {
+        for uri in [
+            "calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"\\server\share\tool.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            "file:////server/share/tool.exe",
+            "file:///%5C%5Cserver/share",
+            "file://server",
+        ] {
+            assert_eq!(hyperlink_target(uri), None, "{uri}");
+        }
+        for uri in [
+            "https://blitz.dev",
+            "HTTP://blitz.dev",
+            "mailto:a@blitz.dev",
+        ] {
+            assert_eq!(hyperlink_target(uri), Some(Target::Url(uri.into())));
+        }
+        // The scheme's case must not turn a file into an address for the system to run.
+        let shouting = hyperlink_target("FILE:///C:/Windows/notepad.exe");
+        assert!(matches!(shouting, Some(Target::Path(_))));
+        #[cfg(windows)]
+        let (uri, path) = ("file://host/C:/My%20Files/a%.txt", "C:/My Files/a%.txt");
+        #[cfg(not(windows))]
+        let (uri, path) = ("file://host/tmp/My%20Files/a%.txt", "/tmp/My Files/a%.txt");
+        assert_eq!(hyperlink_target(uri), Some(Target::Path(path.into())));
+    }
+
+    #[test]
+    fn finds_osc8_hyperlinks_and_wrapped_urls() {
+        let osc8 = Frame {
+            rows: vec![vec![blitz_core::Run {
+                col: 2,
+                width: 4,
+                text: "docs".into(),
+                hyperlink: Some("https://example.com/docs".into()),
+                ..blitz_core::Run::default()
+            }]],
+            ..Frame::default()
+        };
+        let found = find(&osc8, Cell::new(3, 0), None).expect("osc8 link");
+        assert_eq!(found.target, Target::Url("https://example.com/docs".into()));
+        assert_eq!(found.cells, (Cell::new(2, 0), Cell::new(5, 0)));
+
+        let wrapped = Frame {
+            rows: vec![
+                vec![blitz_core::Run {
+                    col: 0,
+                    width: 12,
+                    text: "see https://".into(),
+                    ..blitz_core::Run::default()
+                }],
+                vec![blitz_core::Run {
+                    col: 0,
+                    width: 11,
+                    text: "example.com".into(),
+                    ..blitz_core::Run::default()
+                }],
+            ],
+            wrapped_rows: vec![true, false],
+            ..Frame::default()
+        };
+        let found = find(&wrapped, Cell::new(2, 1), None).expect("wrapped url");
+        assert_eq!(found.target, Target::Url("https://example.com".into()));
+        assert_eq!(found.cells, (Cell::new(4, 0), Cell::new(10, 1)));
     }
 }

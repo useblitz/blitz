@@ -37,10 +37,121 @@ pub struct Frame {
     /// A full-screen program is running on the alternate screen.
     #[serde(default)]
     pub full_screen: bool,
+    /// The running program has mouse tracking enabled.
+    #[serde(default)]
+    pub mouse_tracking: bool,
     /// Where `rows` sit in the session's history. Full-screen programs have none, and servers
     /// that predate it never say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
+    /// Per-row flag indicating that `rows[i]` soft-wraps onto `rows[i + 1]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrapped_rows: Vec<bool>,
+    /// Inline graphics placements visible on this frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePlacement>,
+}
+
+/// Decoded pixels of an inline image, shared by every frame that shows it.
+#[derive(Eq, PartialEq)]
+pub struct ImageData {
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// RGBA8 pixels, row by row.
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageData({}x{})", self.width, self.height)
+    }
+}
+
+/// A rectangle of viewport cells.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CellRect {
+    /// Left column.
+    pub col: usize,
+    /// Top row.
+    pub row: isize,
+    /// Width in cells.
+    pub width: usize,
+    /// Height in cells.
+    pub height: usize,
+}
+
+/// An inline image placement positioned in viewport cell coordinates.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImagePlacement {
+    /// Identifies the image within its session.
+    pub id: u64,
+    /// Left column of the image.
+    pub col: usize,
+    /// Top row of the image, negative when it has partially scrolled off the top.
+    pub row: isize,
+    /// Drawn width in terminal pixels.
+    pub width: u32,
+    /// Drawn height in terminal pixels.
+    pub height: u32,
+    /// The terminal's cell width, in the pixels `width` is measured in.
+    pub cell_width: u16,
+    /// The terminal's cell height, in the pixels `height` is measured in.
+    pub cell_height: u16,
+    /// Drawing layer (negative = below text, zero or positive = above text).
+    #[serde(default)]
+    pub z_index: i32,
+    /// The cells that still show the image, where text has not been written over it. Empty means
+    /// all of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip: Vec<CellRect>,
+    /// The pixels. The session protocol sends them apart from the frame, once per attachment.
+    #[serde(skip)]
+    pub data: Option<std::sync::Arc<ImageData>>,
+}
+/// Underline decoration style for a terminal run.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum UnderlineStyle {
+    /// No underline.
+    #[default]
+    None,
+    /// A single straight line.
+    Single,
+    /// Two parallel straight lines.
+    Double,
+    /// A wavy/curly line (commonly used for diagnostics).
+    Curly,
+    /// A dotted line.
+    Dotted,
+    /// A dashed line.
+    Dashed,
+}
+
+/// Mouse action sent to a terminal session with mouse tracking enabled.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum MouseAction {
+    /// A button was pressed.
+    Press,
+    /// A button was released.
+    Release,
+    /// The pointer moved.
+    Motion,
+}
+
+/// Mouse button sent to a terminal session with mouse tracking enabled.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum MouseButton {
+    /// Primary (left) button.
+    Left,
+    /// Middle (wheel) button.
+    Middle,
+    /// Secondary (right) button.
+    Right,
+    /// Browser back button.
+    Back,
+    /// Browser forward button.
+    Forward,
 }
 
 /// The visible part of a session's history, in rows from its oldest.
@@ -68,7 +179,7 @@ pub enum ColorSource {
 
 /// Adjacent cells with matching attributes. A run either holds one character per cell, or a
 /// single cell whose grapheme is wide or spans several characters.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Run {
     /// Left edge in cells.
     pub col: usize,
@@ -92,6 +203,27 @@ pub struct Run {
     pub italic: bool,
     /// Underlined text.
     pub underline: bool,
+    /// Specific underline decoration style.
+    #[serde(default)]
+    pub underline_style: UnderlineStyle,
+    /// Explicit underline RGB color, when set by the running program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<u32>,
+    /// Struck-through text.
+    #[serde(default)]
+    pub strikethrough: bool,
+    /// Faint/dim text.
+    #[serde(default)]
+    pub faint: bool,
+    /// Blinking text.
+    #[serde(default)]
+    pub blink: bool,
+    /// Overlined text.
+    #[serde(default)]
+    pub overline: bool,
+    /// Sanitized OSC 8 hyperlink URI covering this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperlink: Option<String>,
 }
 
 /// A cell position in zero-based columns and rows, of the viewport unless stated otherwise.
@@ -383,16 +515,10 @@ mod tests {
 
     fn frame(rows: &[&[(usize, u32)]]) -> Frame {
         let run = |&(width, rgb): &(usize, u32)| Run {
-            col: 0,
             width,
             text: " ".repeat(width),
-            fg: None,
             bg: Some(rgb),
-            fg_source: None,
-            bg_source: None,
-            bold: false,
-            italic: false,
-            underline: false,
+            ..Run::default()
         };
         Frame {
             rows: rows
@@ -431,13 +557,7 @@ mod tests {
             col,
             width,
             text: text.into(),
-            fg: None,
-            bg: None,
-            fg_source: None,
-            bg_source: None,
-            bold: false,
-            italic: false,
-            underline: false,
+            ..Run::default()
         }
     }
 

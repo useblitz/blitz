@@ -324,7 +324,7 @@ enum Action {
     Choose(usize),
     /// Lines toward older output, and the column and row under the pointer for a wheel.
     Scroll(TabId, i32, Option<(u16, u16)>),
-    Resize(TabId, u16, u16),
+    Resize(TabId, u16, u16, (u16, u16)),
     /// Starts a text selection at a cell of a pane, or extends the current one.
     SelectText(TabId, Cell, Unit, bool),
     ExtendText(Cell),
@@ -528,8 +528,44 @@ impl Blitz {
         }
     }
 
+    fn watch_session_events(&mut self, cx: &mut Context<Self>) {
+        let events = self.client.side_events();
+        cx.spawn(async move |view, cx| {
+            while let Ok(event) = events.recv().await {
+                let updated = view.update(cx, |app, cx| match event {
+                    blitz_ipc::SessionEvent::ClipboardWrite { text, .. } => {
+                        if app.config.settings.terminal.clipboard_write {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                    }
+                    blitz_ipc::SessionEvent::ClipboardRead { id, selection } => {
+                        if app.config.settings.terminal.clipboard_read {
+                            let text = cx
+                                .read_from_clipboard()
+                                .and_then(|item| item.text())
+                                .unwrap_or_default();
+                            let reply = encode_osc52_reply(&selection, &text);
+                            if let Some(session) = app
+                                .live
+                                .values()
+                                .find_map(|tab| tab.session.as_ref().filter(|s| s.id() == id))
+                            {
+                                session.input(reply);
+                            }
+                        }
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.watch_settings(w, cx);
+        self.watch_session_events(cx);
         self.fetch_fonts(cx);
         self.prepare_tools(cx);
         // Focus loss interrupts a drag before its mouse-up arrives.
@@ -2385,19 +2421,20 @@ impl Blitz {
             Action::Divider(..) | Action::Hover(_) | Action::Caret(..) | Action::ExtendText(_)
         );
         match action {
-            Action::Resize(id, cols, rows) => {
+            Action::Resize(id, cols, rows, cell) => {
                 let alone = self.visible() == [id];
-                if let Some(tab) = self.live.get_mut(&id)
-                    && tab.grid != (cols, rows)
-                {
+                if let Some(tab) = self.live.get_mut(&id) {
+                    let session = tab.session.as_ref().map(blitz_ipc::Session::id);
+                    let regrid = tab.grid != (cols, rows);
                     // A managed shell still installing starts at this size.
                     let applied = tab
                         .session
                         .as_ref()
-                        .is_none_or(|session| session.resize(cols, rows));
+                        .is_none_or(|session| session.resize_with_cell(cols, rows, cell));
                     if applied {
+                        self.ui.cell_sizes.insert(id, (session, cell));
                         tab.grid = (cols, rows);
-                        if self.selection.as_ref().is_some_and(|(tab, _)| *tab == id) {
+                        if regrid && self.selection.as_ref().is_some_and(|(tab, _)| *tab == id) {
                             self.selection = None;
                         }
                     }
@@ -2640,6 +2677,42 @@ fn wait<T>(receiver: async_channel::Receiver<T>, deadline: Instant) -> Option<T>
     }
 }
 
+/// Maximum clipboard text bytes sent in response to an approved OSC 52 read query.
+const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
+
+/// Encodes an OSC 52 response payload for an approved clipboard read request.
+fn encode_osc52_reply(selection: &str, text: &str) -> Vec<u8> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let sel: String = selection
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let sel = if sel.is_empty() { "c" } else { &sel };
+    let truncated = &text[..text.floor_char_boundary(text.len().min(MAX_CLIPBOARD_BYTES))];
+    let bytes = truncated.as_bytes();
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        encoded.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        encoded.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        encoded.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    format!("\x1b]52;{sel};{encoded}\x07").into_bytes()
+}
+
 impl Render for Blitz {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Reveal newly added panes and discard groups that no longer exist.
@@ -2840,16 +2913,9 @@ mod tests {
         };
         assert!(!frame_ends_loading(&output));
         output.rows = vec![vec![blitz_core::Run {
-            col: 0,
             width: 1,
             text: "x".into(),
-            fg: None,
-            bg: None,
-            fg_source: None,
-            bg_source: None,
-            bold: false,
-            italic: false,
-            underline: false,
+            ..blitz_core::Run::default()
         }]];
         assert!(frame_ends_loading(&output));
     }

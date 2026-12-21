@@ -145,7 +145,21 @@ reported directory or its launch folder, and `~/` is your home folder. Compiler 
 `src/main.rs:12:3` open the file. Detection uses a single visible word on one row.
 
 The wheel scrolls history. A full-screen program that supports the mouse receives the wheel
-instead, and one that does not, such as `less`, receives arrow keys.
+instead, and one that does not, such as `less`, receives arrow keys. Clicks and pointer movement
+reach such a program too; hold Shift to select text instead.
+
+A hyperlink a program prints (OSC 8) opens only if it is a web or mail address or a file on this
+computer. Network paths are not followed.
+
+## Images and the clipboard
+
+Programs can show images with the iTerm2 inline image protocol or Sixel, and yazi previews files
+this way. On Windows the system's pseudoconsole drops Sixel and Kitty graphics before Blitz sees
+them, so a program must use the iTerm2 protocol there. Blitz names itself iTerm2 compatible when
+asked, which is how yazi chooses it. Kitty's Unicode placeholder images are not shown.
+
+Programs such as tmux or Neovim can copy to the clipboard with OSC 52. Reading it is off unless
+you set `terminal.clipboard_read`, and Windows' pseudoconsole does not pass the request on.
 
 ## Keyboard shortcuts
 

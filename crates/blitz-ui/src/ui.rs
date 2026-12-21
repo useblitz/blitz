@@ -94,6 +94,14 @@ pub(super) struct UiState {
     link: Option<links::Hover>,
     /// The link under a press, opened on release unless the pointer selected text.
     pressed_link: Option<links::Target>,
+    /// Active mouse button forwarded to a TUI program with mouse tracking enabled.
+    mouse_tracked: Option<(TabId, blitz_core::MouseButton, blitz_core::Cell)>,
+    images: Images,
+    /// The cell size in device pixels last reported to each tab's session.
+    pub(super) cell_sizes:
+        std::collections::HashMap<TabId, (Option<blitz_core::SessionId>, (u16, u16))>,
+    /// A repaint is scheduled for blinking text.
+    blinking: bool,
     /// Whether the current press also dismissed a menu.
     menu_was_open: bool,
     wheel: f32,
@@ -102,6 +110,54 @@ pub(super) struct UiState {
 
 pub(super) use panes::{GAP, MIN_PANE};
 
+/// Terminal images ready to paint, by the address of their pixels.
+type Images = std::collections::HashMap<
+    usize,
+    (
+        std::sync::Arc<blitz_core::ImageData>,
+        std::sync::Arc<gpui::RenderImage>,
+    ),
+>;
+
+/// The paintable form of an image, made on first use.
+fn render_image(
+    images: &mut Images,
+    data: &std::sync::Arc<blitz_core::ImageData>,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let key = std::sync::Arc::as_ptr(data) as usize;
+    if let Some((_, rendered)) = images.get(&key) {
+        return Some(rendered.clone());
+    }
+    let mut bgra = data.rgba.clone();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(data.width, data.height, bgra)?;
+    let rendered = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buffer)]));
+    images.insert(key, (data.clone(), rendered.clone()));
+    Some(rendered)
+}
+
+/// Frees the textures of images that no tab shows any more.
+fn sweep_images(app: &mut Blitz, window: &mut Window) {
+    if app.ui.images.is_empty() {
+        return;
+    }
+    let shown: std::collections::HashSet<usize> = app
+        .live
+        .values()
+        .flat_map(|tab| &tab.frame.images)
+        .filter_map(|placement| placement.data.as_ref())
+        .map(|data| std::sync::Arc::as_ptr(data) as usize)
+        .collect();
+    app.ui.images.retain(|key, (_, rendered)| {
+        let keep = shown.contains(key);
+        if !keep {
+            let _ = window.drop_image(rendered.clone());
+        }
+        keep
+    });
+}
 /// Only panes visible on reopen animate. Switching to a background tab stays instant.
 pub(super) fn begin_restore(app: &mut Blitz) {
     if !app.config.settings.ui.compact {
@@ -236,6 +292,7 @@ pub(super) fn render(
     if app.ui.topmost.replace(prefs.always_on_top) != Some(prefs.always_on_top) {
         set_topmost(window, prefs.always_on_top);
     }
+    sweep_images(app, window);
     let background = glass::apply(app, window, palette);
     let forced = *app
         .ui
@@ -250,6 +307,9 @@ pub(super) fn render(
     let text_move = cx.listener(terminal::pointer_move);
     let text_up = cx.listener(|app, _: &MouseUpEvent, window, cx| {
         terminal::pointer_up(app, window, cx);
+    });
+    let other_up = cx.listener(|app, event: &MouseUpEvent, _, _| {
+        terminal::release_button(app, event.button);
     });
 
     let overlay = app.config.settings.ui.compact && app.strip.active() != Some(crate::SETTINGS);
@@ -392,11 +452,15 @@ pub(super) fn render(
                         }
                     });
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Capture
-                            && event.button == MouseButton::Left
-                        {
+                        if phase != gpui::DispatchPhase::Capture {
+                            return;
+                        }
+                        if event.button == MouseButton::Left {
                             tab_up(event, window, cx);
                             text_up(event, window, cx);
+                        } else {
+                            // A program tracking the mouse needs every button's release.
+                            other_up(event, window, cx);
                         }
                     });
                     let caret = caret.get().unwrap_or(bounds);

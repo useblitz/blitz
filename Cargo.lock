@@ -684,6 +684,7 @@ name = "blitz-ipc"
 version = "0.4.0"
 dependencies = [
  "async-channel",
+ "base64",
  "blitz-core",
  "blitz-diagnostics",
  "dirs",
@@ -714,12 +715,14 @@ name = "blitz-server"
 version = "0.4.0"
 dependencies = [
  "async-channel",
+ "base64",
  "blitz-core",
  "blitz-diagnostics",
  "blitz-ipc",
  "blitz-plugins",
  "blitz-terminal",
  "embed-resource",
+ "image",
  "tempfile",
  "tokio",
 ]
@@ -741,9 +744,12 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64",
  "blitz-core",
  "blitz-diagnostics",
+ "flate2",
  "ghostty-vt",
+ "image",
  "portable-pty",
  "regex",
  "unicode-width",
@@ -2043,6 +2049,7 @@ dependencies = [
  "dirs",
  "ghostty-vt-sys",
  "int-enum",
+ "png",
 ]
 
 [[package]]

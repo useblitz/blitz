@@ -36,6 +36,8 @@ pub enum Field {
     LogLevel,
     History,
     BarHistory,
+    ClipboardWrite,
+    ClipboardRead,
     Banner,
     Open,
     MkdirCd,
@@ -66,7 +68,10 @@ use Field::*;
 
 pub const STEPS: &[(Text, &[Field])] = &[
     (Text::Welcome, &[Field::Language, Theme, Font, Size]),
-    (Text::Privacy, &[BarHistory, History]),
+    (
+        Text::Privacy,
+        &[BarHistory, History, ClipboardWrite, ClipboardRead],
+    ),
     (
         Text::GroupAi,
         &[
@@ -94,13 +99,15 @@ pub const GROUPS: [Text; 7] = [
     Text::GroupPlugins,
     Text::GroupUpdates,
 ];
-pub const FIELDS: [Field; 45] = [
+pub const FIELDS: [Field; 47] = [
     Language,
     Updates,
     LastTab,
     Topmost,
     BarHistory,
     History,
+    ClipboardWrite,
+    ClipboardRead,
     LogLevel,
     Theme,
     Glass,
@@ -145,7 +152,8 @@ pub const FIELDS: [Field; 45] = [
 impl Field {
     pub fn group(self) -> usize {
         match self {
-            Language | LastTab | Topmost | BarHistory | History | LogLevel => 0,
+            Language | LastTab | Topmost | BarHistory | History | ClipboardWrite
+            | ClipboardRead | LogLevel => 0,
             Theme | Glass | Sounds | SoundPack | Vertical | PadX | PadY | TabWidth | TabHeight
             | Compact | Titles | Radius | Smooth | Scrolling | Motion => 1,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
@@ -201,6 +209,8 @@ impl Field {
             LogLevel => "terminal.log_level",
             History => "terminal.restore_history",
             BarHistory => "terminal.history",
+            ClipboardWrite => "terminal.clipboard_write",
+            ClipboardRead => "terminal.clipboard_read",
             Banner => "terminal.banner",
             Open => "terminal.open_command",
             MkdirCd => "terminal.mkdir_cd",
@@ -251,6 +261,8 @@ impl Field {
             LogLevel => Text::LogTitle,
             History => Text::HistoryTitle,
             BarHistory => Text::BarHistoryTitle,
+            ClipboardWrite => Text::ClipboardWriteTitle,
+            ClipboardRead => Text::ClipboardReadTitle,
             Banner => Text::BannerTitle,
             Open => Text::OpenTitle,
             MkdirCd => Text::MkdirCdTitle,
@@ -298,6 +310,8 @@ impl Field {
             LogLevel => Text::LogAbout,
             History => Text::HistoryAbout,
             BarHistory => Text::BarHistoryAbout,
+            ClipboardWrite => Text::ClipboardWriteAbout,
+            ClipboardRead => Text::ClipboardReadAbout,
             Banner => Text::BannerAbout,
             Open => Text::OpenAbout,
             MkdirCd => Text::MkdirCdAbout,
@@ -357,6 +371,8 @@ impl Field {
             LogLevel => t.log_level.into(),
             History => t.restore_history.to_string(),
             BarHistory => t.history.to_string(),
+            ClipboardWrite => t.clipboard_write.to_string(),
+            ClipboardRead => t.clipboard_read.to_string(),
             Banner => t.banner.to_string(),
             Open => t.open_command.to_string(),
             MkdirCd => t.mkdir_cd.to_string(),
@@ -945,8 +961,8 @@ impl Blitz {
             }
             Target::Control(field) => match field {
                 Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
-                | Topmost | Updates | History | BarHistory | Banner | Open | MkdirCd
-                | ToolRulesets | ProgramBg => {
+                | Topmost | Updates | History | BarHistory | ClipboardWrite | ClipboardRead
+                | Banner | Open | MkdirCd | ToolRulesets | ProgramBg => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
@@ -1314,7 +1330,10 @@ mod tests {
         page.type_to_search("x");
         assert!(page.query.text.is_empty());
         page.setup_step(1);
-        assert_eq!(visible(&page), [BarHistory, History]);
+        assert_eq!(
+            visible(&page),
+            [BarHistory, History, ClipboardWrite, ClipboardRead]
+        );
         page.setup_step(2);
         assert_eq!(visible(&page), [AiSource]);
         page.pending.push_back((AiSource, Some("local".into())));
@@ -1390,7 +1409,16 @@ mod tests {
         page.clear_search();
         assert_eq!(
             page.fields(&language, &settings).collect::<Vec<_>>(),
-            [Language, LastTab, Topmost, BarHistory, History, LogLevel]
+            [
+                Language,
+                LastTab,
+                Topmost,
+                BarHistory,
+                History,
+                ClipboardWrite,
+                ClipboardRead,
+                LogLevel
+            ]
         );
         page.select_group(UPDATES_GROUP);
         assert_eq!(

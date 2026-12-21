@@ -123,16 +123,9 @@ mod tests {
                 .lines()
                 .map(|line| {
                     vec![Run {
-                        col: 0,
                         width: line.chars().count(),
                         text: line.into(),
-                        fg: None,
-                        bg: None,
-                        fg_source: None,
-                        bg_source: None,
-                        bold: false,
-                        italic: false,
-                        underline: false,
+                        ..Run::default()
                     }]
                 })
                 .collect(),

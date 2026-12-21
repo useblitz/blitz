@@ -1,10 +1,12 @@
 //! PTY sessions on Ghostty VT. A worker thread owns each terminal; the session server owns
 //! the workers, so no Ghostty type crosses this crate's API.
+mod graphics;
 mod output;
 mod screen;
 use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender};
-pub use blitz_core::{Cell, Frame, Key, Launch, Mods, Run, View};
+use base64::Engine as _;
+pub use blitz_core::{Cell, Frame, Key, Launch, Mods, MouseAction, MouseButton, Run, View};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use ghostty_vt::key::{self as vt, Action, Encoder, Event as KeyEvent};
 use ghostty_vt::terminal::{Event, ScrollViewport};
@@ -14,6 +16,37 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
+
+/// Maximum clipboard text bytes forwarded via OSC 52 (1 MiB).
+pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
+
+/// Bounded side-channel events emitted by a session outside frame snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The running program wrote text to the clipboard via OSC 52.
+    ClipboardWrite {
+        /// UTF-8 text payload.
+        text: String,
+    },
+    /// The running program asked to read the clipboard via OSC 52.
+    ClipboardRead {
+        /// Selection identifier (usually `"c"`).
+        selection: String,
+    },
+}
+
+/// Encodes an OSC 52 response payload for an approved clipboard read request.
+pub fn encode_osc52_reply(selection: &str, text: &str) -> Vec<u8> {
+    let sel: String = selection
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let sel = if sel.is_empty() { "c" } else { &sel };
+    let truncated = &text[..text.floor_char_boundary(text.len().min(MAX_CLIPBOARD_BYTES))];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(truncated.as_bytes());
+    format!("\x1b]52;{sel};{encoded}\x07").into_bytes()
+}
 
 /// The most history one session exports, newest lines first. Scrollback holds about this much
 /// text, and the escape sequences for styles add to it.
@@ -30,7 +63,15 @@ enum Message {
     Key(Key, Mods),
     Find(String, i8),
     Scroll(i32, Option<(u16, u16)>),
-    Resize(u16, u16),
+    Mouse {
+        action: MouseAction,
+        button: Option<MouseButton>,
+        col: u16,
+        row: u16,
+        mods: Mods,
+        any_pressed: bool,
+    },
+    Resize(u16, u16, Option<(u16, u16)>),
     Export(Sender<Export>),
     Text(Cell, Cell, Sender<String>),
     Stop,
@@ -209,12 +250,33 @@ impl Session {
         rows: u16,
         history: Option<String>,
     ) -> (Self, Receiver<Arc<Frame>>) {
+        let (session, frames, _events) = Self::spawn_with_events(id, launch, cols, rows, history);
+        (session, frames)
+    }
+
+    /// Spawn with a side-channel receiver for clipboard writes and reads.
+    pub fn spawn_with_events(
+        id: blitz_core::SessionId,
+        launch: Launch,
+        cols: u16,
+        rows: u16,
+        history: Option<String>,
+    ) -> (Self, Receiver<Arc<Frame>>, Receiver<SessionEvent>) {
         let (frames, updates) = async_channel::bounded(1);
+        let (events_tx, events_rx) = async_channel::bounded(64);
         let queue = SessionQueue::new();
         let worker_queue = queue.clone();
         thread::spawn(move || {
             let size = dimensions(cols, rows);
-            if let Err(err) = run(id, &launch, size, history, worker_queue.clone(), &frames) {
+            if let Err(err) = run(
+                id,
+                &launch,
+                size,
+                history,
+                worker_queue.clone(),
+                &frames,
+                &events_tx,
+            ) {
                 worker_queue.close();
                 let reason = match err
                     .downcast_ref::<std::io::Error>()
@@ -231,7 +293,7 @@ impl Session {
                 }));
             }
         });
-        (Self { queue }, updates)
+        (Self { queue }, updates, events_rx)
     }
 
     /// Enqueue input. False means the session ended or its queue is saturated.
@@ -246,7 +308,14 @@ impl Session {
 
     /// Request a new grid size.
     pub fn resize(&self, cols: u16, rows: u16) -> bool {
-        self.queue.send_control(Message::Resize(cols, rows))
+        self.queue.send_control(Message::Resize(cols, rows, None))
+    }
+
+    /// Like [`Session::resize`], also setting the size of a cell in the frontend's device
+    /// pixels. Programs ask for it to size the images they draw.
+    pub fn resize_with_cell(&self, cols: u16, rows: u16, cell: (u16, u16)) -> bool {
+        self.queue
+            .send_control(Message::Resize(cols, rows, Some(cell)))
     }
 
     /// Update the output search or move between results.
@@ -257,6 +326,26 @@ impl Session {
     /// column and row, a program that handles the wheel gets it instead of the history.
     pub fn scroll(&self, lines: i32, at: Option<(u16, u16)>) {
         let _ = self.queue.send_control(Message::Scroll(lines, at));
+    }
+
+    /// Forward a pointer press, release, or motion event to a program tracking the mouse.
+    pub fn mouse(
+        &self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        col: u16,
+        row: u16,
+        mods: Mods,
+        any_pressed: bool,
+    ) -> bool {
+        self.queue.send_control(Message::Mouse {
+            action,
+            button,
+            col,
+            row,
+            mods,
+            any_pressed,
+        })
     }
 
     /// Capture history for a restore. A full-screen program is switched back to the normal
@@ -453,6 +542,7 @@ fn run(
     history: Option<String>,
     queue: Arc<SessionQueue>,
     frames: &Sender<Arc<Frame>>,
+    events_tx: &Sender<SessionEvent>,
 ) -> Result<()> {
     let mut screen = screen::Screen::new(size.cols, size.rows)?;
     if let Some(history) = history.filter(|history| !history.is_empty()) {
@@ -622,12 +712,32 @@ fn run(
                         }
                         work = true;
                     }
-                    QueueItem::Control(Message::Resize(cols, rows)) => {
-                        let next = dimensions(cols, rows);
-                        if (next.cols, next.rows) != (size.cols, size.rows) {
+                    QueueItem::Control(Message::Mouse {
+                        action,
+                        button,
+                        col,
+                        row,
+                        mods,
+                        any_pressed,
+                    }) => {
+                        if let Some(bytes) =
+                            screen.mouse(action, button, col, row, mods, any_pressed)?
+                        {
+                            let _ = writer.enqueue(bytes);
+                        }
+                    }
+                    QueueItem::Control(Message::Resize(cols, rows, cell)) => {
+                        let mut next = dimensions(cols, rows);
+                        let cell = cell.unwrap_or_else(|| screen.cell_size());
+                        next.pixel_width = next.cols.saturating_mul(cell.0);
+                        next.pixel_height = next.rows.saturating_mul(cell.1);
+                        let regrid = (next.cols, next.rows) != (size.cols, size.rows);
+                        if regrid || cell != screen.cell_size() {
                             screen.invalidate_search();
-                            screen.term.resize(next.cols, next.rows, 8, 17)?;
-                            if let Some(pty) = master.as_ref() {
+                            screen.resize(next.cols, next.rows, cell)?;
+                            // ConPTY has no use for a cell size, and repaints over images
+                            // when resized.
+                            if let Some(pty) = master.as_ref().filter(|_| regrid || cfg!(unix)) {
                                 pty.resize(next)?;
                             }
                             size = next;
@@ -654,9 +764,26 @@ fn run(
                     break;
                 }
                 for event in screen.term.events() {
-                    if let Event::PtyWrite(bytes) = event {
-                        let _ = writer.enqueue(bytes);
+                    match event {
+                        Event::PtyWrite(bytes) => {
+                            let _ = writer.enqueue(bytes);
+                        }
+                        Event::ClipboardWrite(write) => {
+                            if let Some(content) = write
+                                .contents
+                                .iter()
+                                .find(|c| c.mime == "text/plain" || c.mime.is_empty())
+                                && content.data.len() <= MAX_CLIPBOARD_BYTES
+                            {
+                                let text = String::from_utf8_lossy(&content.data).into_owned();
+                                let _ = events_tx.try_send(SessionEvent::ClipboardWrite { text });
+                            }
+                        }
+                        _ => {}
                     }
+                }
+                for selection in screen.take_clipboard_reads() {
+                    let _ = events_tx.try_send(SessionEvent::ClipboardRead { selection });
                 }
             }
             if stop {

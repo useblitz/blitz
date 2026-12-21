@@ -6,7 +6,10 @@
 mod frame;
 pub mod panes;
 
-pub use frame::{Background, Cell, ColorSource, Frame, Key, Mods, Run, View};
+pub use frame::{
+    Background, Cell, CellRect, ColorSource, Frame, ImageData, ImagePlacement, Key, Mods,
+    MouseAction, MouseButton, Run, UnderlineStyle, View,
+};
 pub use panes::Panes;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

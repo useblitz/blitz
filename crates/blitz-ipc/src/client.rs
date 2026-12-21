@@ -8,7 +8,7 @@
 use crate::endpoint::{Endpoint, Stream};
 use crate::protocol::{self, Reply, Request, SessionInfo, VERSION};
 use async_channel::{Receiver, Sender};
-use blitz_core::{Cell, Frame, Key, Launch, Mods, SessionId};
+use blitz_core::{Cell, Frame, ImageData, Key, Launch, Mods, MouseAction, MouseButton, SessionId};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use std::{
     collections::HashMap,
@@ -59,6 +59,25 @@ pub type Ready = Receiver<Result<Vec<SessionInfo>, String>>;
 /// A session's frames: always the latest one, older ones dropped unseen.
 pub type Frames = Receiver<Arc<Frame>>;
 
+/// Side-channel event delivered for a session outside its frame snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// The running program wrote text to the clipboard via OSC 52.
+    ClipboardWrite {
+        /// The emitting session.
+        id: SessionId,
+        /// UTF-8 text payload.
+        text: String,
+    },
+    /// The running program asked to read the clipboard via OSC 52.
+    ClipboardRead {
+        /// The emitting session.
+        id: SessionId,
+        /// Selection identifier (usually `"c"`).
+        selection: String,
+    },
+}
+
 /// A session's history and directory from [`Session::export`], to start a later session with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
@@ -74,6 +93,7 @@ enum Event {
     Finish(SessionId, bool),
     Export(SessionId, Sender<History>),
     Text(SessionId, (Cell, Cell), Sender<String>),
+    SubscribeEvents(Sender<SessionEvent>),
     Flush(std::sync::mpsc::Sender<()>),
     Reply(Reply),
     Lost(String),
@@ -193,6 +213,13 @@ impl Client {
         (session, updates, queued.then_some(notify))
     }
 
+    /// Subscribes to side-channel session events (OSC 52 clipboard and inline image payloads).
+    pub fn side_events(&self) -> Receiver<SessionEvent> {
+        let (tx, rx) = async_channel::bounded(128);
+        let _ = self.events.try_send(Event::SubscribeEvents(tx));
+        rx
+    }
+
     /// Waits until every request made so far has been written, or until `timeout`. Call it
     /// before the process exits so closing sessions reach the server. False means the client
     /// stopped or was too busy to accept the flush.
@@ -249,6 +276,18 @@ impl Session {
             id: self.id,
             cols,
             rows,
+            cell: None,
+        })
+    }
+
+    /// Like [`Session::resize`], also reporting the size of a cell in device pixels, which
+    /// programs use to size the images they draw.
+    pub fn resize_with_cell(&self, cols: u16, rows: u16, cell: (u16, u16)) -> bool {
+        self.send(Request::Resize {
+            id: self.id,
+            cols,
+            rows,
+            cell: Some(cell),
         })
     }
 
@@ -268,6 +307,27 @@ impl Session {
             lines,
             at,
         });
+    }
+
+    /// Forwards a pointer press, release, or motion event to a program tracking the mouse.
+    pub fn mouse(
+        &self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        col: u16,
+        row: u16,
+        mods: Mods,
+        any_pressed: bool,
+    ) -> bool {
+        self.send(Request::Mouse {
+            id: self.id,
+            action,
+            button,
+            col,
+            row,
+            mods,
+            any_pressed,
+        })
     }
 
     /// Captures the session's history to restore later. A full-screen program loses its
@@ -313,6 +373,17 @@ type ReadySender = Sender<Result<Vec<SessionInfo>, String>>;
 struct Sink {
     frames: Sender<Arc<Frame>>,
     last: Option<Arc<Frame>>,
+    /// Pixels of the images the last frame places.
+    images: HashMap<u64, Arc<ImageData>>,
+}
+
+/// Gives each placement its pixels, and forgets the images no longer placed. The server keeps
+/// the same set, so it sends an image again only after it left the frame.
+fn attach_images(frame: &mut Frame, images: &mut HashMap<u64, Arc<ImageData>>) {
+    for placement in &mut frame.images {
+        placement.data = images.get(&placement.id).cloned();
+    }
+    images.retain(|id, _| frame.images.iter().any(|p| p.id == *id));
 }
 
 fn failure(reason: &str) -> Arc<Frame> {
@@ -344,6 +415,7 @@ async fn drive(
     let mut sinks: HashMap<SessionId, Sink> = HashMap::new();
     let mut exports: HashMap<SessionId, Vec<Sender<History>>> = HashMap::new();
     let mut texts: HashMap<SessionId, Vec<Sender<String>>> = HashMap::new();
+    let mut event_sink: Option<Sender<SessionEvent>> = None;
     let mut lost: Option<String> = None;
     let mut write_buf = Vec::new();
     // Keep outstanding history requests within the server's slow queue budget.
@@ -369,7 +441,12 @@ async fn drive(
                     let _ = frames.force_send(failure(reason));
                 }
                 None => {
-                    sinks.insert(id, Sink { frames, last: None });
+                    let sink = Sink {
+                        frames,
+                        last: None,
+                        images: HashMap::new(),
+                    };
+                    sinks.insert(id, sink);
                 }
             },
             Event::Finish(id, close) => {
@@ -407,6 +484,9 @@ async fn drive(
                     }
                 }
             }
+            Event::SubscribeEvents(tx) => {
+                event_sink = Some(tx);
+            }
             Event::Flush(done) => {
                 let _ = done.send(());
             }
@@ -433,15 +513,32 @@ async fn drive(
                         diag::session(id, Log::FirstFrame);
                     }
                     diag::stage(id, Stage::FrameReceived);
-                    let frame = match sink.last.take() {
+                    let mut frame = match sink.last.take() {
                         Some(last) => match Arc::try_unwrap(last) {
-                            Ok(previous) => Arc::new(update.apply_owned(Some(previous))),
-                            Err(previous) => Arc::new(update.apply(Some(&previous))),
+                            Ok(previous) => update.apply_owned(Some(previous)),
+                            Err(previous) => update.apply(Some(&previous)),
                         },
-                        None => Arc::new(update.apply(None)),
+                        None => update.apply(None),
                     };
+                    attach_images(&mut frame, &mut sink.images);
+                    let frame = Arc::new(frame);
                     sink.last = Some(frame.clone());
                     let _ = sink.frames.force_send(frame);
+                }
+            }
+            Event::Reply(Reply::ClipboardWrite { id, text }) => {
+                if let Some(sink) = &event_sink {
+                    let _ = sink.try_send(SessionEvent::ClipboardWrite { id, text });
+                }
+            }
+            Event::Reply(Reply::ClipboardRead { id, selection }) => {
+                if let Some(sink) = &event_sink {
+                    let _ = sink.try_send(SessionEvent::ClipboardRead { id, selection });
+                }
+            }
+            Event::Reply(Reply::Image { id, image_id, data }) => {
+                if let Some(sink) = sinks.get_mut(&id) {
+                    sink.images.insert(image_id, data);
                 }
             }
             Event::Reply(Reply::Gone { id }) => {

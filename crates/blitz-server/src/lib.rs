@@ -8,7 +8,7 @@
 //! when a frontend closes it or its shell exits with nobody watching. The server exits once
 //! it has no sessions and no frontends.
 
-use blitz_core::{Frame, SessionId};
+use blitz_core::{Frame, ImageData, SessionId};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use blitz_ipc::{
     Endpoint, Gate, Listener, SessionInfo, Stream,
@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{broadcast, mpsc, watch},
     task::AbortHandle,
     time::Instant as TokioInstant,
 };
@@ -67,6 +67,7 @@ struct Entry {
     session: Arc<blitz_terminal::Session>,
     launch: blitz_core::Launch,
     frames: watch::Receiver<Arc<Frame>>,
+    side_events: broadcast::Sender<blitz_terminal::SessionEvent>,
     viewers: usize,
     ended: bool,
     order: u64,
@@ -93,6 +94,7 @@ impl Outgoing {
 /// One task consumes these in order, so replies keep request order while input stays free.
 type SlowSender = mpsc::Sender<Slow>;
 
+#[allow(clippy::large_enum_variant)]
 enum Slow {
     Reply(Reply),
     Export {
@@ -399,9 +401,17 @@ async fn handle(
                 diag::session(id, Log::InputRejected);
             }
         }
-        Request::Resize { id, cols, rows } => {
+        Request::Resize {
+            id,
+            cols,
+            rows,
+            cell,
+        } => {
             if let Some(entry) = lock(state).sessions.get(&id) {
-                entry.session.resize(cols, rows);
+                match cell {
+                    Some(cell) => entry.session.resize_with_cell(cols, rows, cell),
+                    None => entry.session.resize(cols, rows),
+                };
             }
         }
         Request::Find { id, pattern, step } => {
@@ -412,6 +422,21 @@ async fn handle(
         Request::Scroll { id, lines, at } => {
             if let Some(entry) = lock(state).sessions.get(&id) {
                 entry.session.scroll(lines, at);
+            }
+        }
+        Request::Mouse {
+            id,
+            action,
+            button,
+            col,
+            row,
+            mods,
+            any_pressed,
+        } => {
+            if let Some(entry) = lock(state).sessions.get(&id) {
+                entry
+                    .session
+                    .mouse(action, button, col, row, mods, any_pressed);
             }
         }
         Request::Close { id } => {
@@ -457,10 +482,11 @@ fn spawn(
         return;
     }
     diag::session(id, Log::SpawnReceived);
-    let (session, updates) =
-        blitz_terminal::Session::spawn_tracked(id, launch.clone(), cols, rows, history);
+    let (session, updates, side_rx) =
+        blitz_terminal::Session::spawn_with_events(id, launch.clone(), cols, rows, history);
     let session = Arc::new(session);
     let (frames, latest) = watch::channel(Arc::<Frame>::default());
+    let (side_events, _) = broadcast::channel(64);
     guard.created += 1;
     let order = guard.created;
     guard.sessions.insert(
@@ -469,12 +495,23 @@ fn spawn(
             session,
             launch,
             frames: latest,
+            side_events: side_events.clone(),
             viewers: 0,
             ended: false,
             order,
         },
     );
     tokio::spawn(pump(state.clone(), id, updates, frames));
+    tokio::spawn(pump_events(side_rx, side_events));
+}
+
+async fn pump_events(
+    events: async_channel::Receiver<blitz_terminal::SessionEvent>,
+    tx: broadcast::Sender<blitz_terminal::SessionEvent>,
+) {
+    while let Ok(event) = events.recv().await {
+        let _ = tx.send(event);
+    }
 }
 
 /// Keeps a session's latest frame, whether or not anyone is watching, and notices its end.
@@ -505,14 +542,14 @@ async fn attach(
     if views.contains_key(&id) {
         return;
     }
-    let frames = lock(state).sessions.get_mut(&id).map(|entry| {
+    let info = lock(state).sessions.get_mut(&id).map(|entry| {
         entry.viewers += 1;
-        entry.frames.clone()
+        (entry.frames.clone(), entry.side_events.subscribe())
     });
-    match frames {
-        Some(frames) => {
+    match info {
+        Some((frames, events)) => {
             diag::session(id, Log::Attached);
-            let task = tokio::spawn(view(id, frames, out.clone()));
+            let task = tokio::spawn(view(id, frames, events, out.clone()));
             views.insert(id, task.abort_handle());
         }
         None => {
@@ -532,32 +569,83 @@ fn detach(state: &Shared, id: SessionId) {
     }
 }
 
-/// Sends one attachment its frames: all rows first, then the rows that changed. While the
-/// connection is busy, newer frames replace older ones instead of queueing.
-async fn view(id: SessionId, mut frames: watch::Receiver<Arc<Frame>>, out: mpsc::Sender<Outgoing>) {
+/// Sends one attachment its frames and side-channel events: all rows first, then the rows that
+/// changed. While the connection is busy, newer frames replace older ones instead of queueing.
+/// The pixels of an image go ahead of the first frame that places it.
+async fn view(
+    id: SessionId,
+    mut frames: watch::Receiver<Arc<Frame>>,
+    mut events: broadcast::Receiver<blitz_terminal::SessionEvent>,
+    out: mpsc::Sender<Outgoing>,
+) {
+    let event_out = out.clone();
+    let event_task = tokio::spawn(async move {
+        loop {
+            let reply = match events.recv().await {
+                Ok(blitz_terminal::SessionEvent::ClipboardWrite { text }) => {
+                    Reply::ClipboardWrite { id, text }
+                }
+                Ok(blitz_terminal::SessionEvent::ClipboardRead { selection }) => {
+                    Reply::ClipboardRead { id, selection }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            if event_out.send(Outgoing::reply(reply)).await.is_err() {
+                return;
+            }
+        }
+    });
     let mut last: Option<Arc<Frame>> = None;
-    loop {
-        let Ok(permit) = out.reserve().await else {
-            return;
+    // The images the frontend holds: those the last frame placed.
+    let mut sent: Vec<(u64, Arc<ImageData>)> = Vec::new();
+    'frames: loop {
+        let Ok(mut permit) = out.reserve().await else {
+            break;
         };
         let frame = frames.borrow_and_update().clone();
         if last.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &frame)) {
+            let mut placed: Vec<(u64, Arc<ImageData>)> = Vec::new();
+            for placement in &frame.images {
+                let Some(data) = &placement.data else {
+                    continue;
+                };
+                if placed.iter().any(|(image, _)| *image == placement.id) {
+                    continue;
+                }
+                placed.push((placement.id, data.clone()));
+                if sent
+                    .iter()
+                    .any(|(image, held)| *image == placement.id && Arc::ptr_eq(held, data))
+                {
+                    continue;
+                }
+                permit.send(Outgoing::reply(Reply::Image {
+                    id,
+                    image_id: placement.id,
+                    data: data.clone(),
+                }));
+                let Ok(next) = out.reserve().await else {
+                    break 'frames;
+                };
+                permit = next;
+            }
+            sent = placed;
             permit.send(Outgoing::Update {
                 id,
-                previous: last.clone(),
-                next: frame.clone(),
+                previous: last.replace(frame.clone()),
+                next: frame,
             });
             diag::stage(id, Stage::FrameQueued);
-            last = Some(frame);
         } else {
             drop(permit);
         }
         if frames.changed().await.is_err() {
-            return;
+            break;
         }
     }
+    event_task.abort();
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,7 +662,8 @@ mod tests {
                 .await
                 .expect("the filler fits");
             let (updates, watched) = watch::channel(Arc::new(Frame::default()));
-            let task = tokio::spawn(view(SessionId(1), watched, out.clone()));
+            let (_events_tx, events_rx) = broadcast::channel(4);
+            let task = tokio::spawn(view(SessionId(1), watched, events_rx, out.clone()));
             tokio::task::yield_now().await;
 
             let first = Frame {

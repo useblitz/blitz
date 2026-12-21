@@ -123,6 +123,10 @@ pub struct Terminal {
     pub restore_history: bool,
     /// Search command and directory history in the Command Bar, and remember visited folders.
     pub history: bool,
+    /// Allow programs to write to the system clipboard via OSC 52.
+    pub clipboard_write: bool,
+    /// Allow programs to read from the system clipboard via OSC 52.
+    pub clipboard_read: bool,
     /// Local diagnostic detail at process startup.
     pub log_level: &'static str,
 }
@@ -385,6 +389,20 @@ pub(crate) const SPECS: &[Spec] = &[
         about: "Search command and directory history in the Command Bar, and remember visited\n\
                 folders.",
         kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "clipboard_write",
+        about: "Allow running programs (such as SSH, tmux or Neovim) to copy text to the\n\
+                system clipboard using OSC 52.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "clipboard_read",
+        about: "Allow running programs to read the system clipboard using OSC 52.\n\
+                Keep this off unless you trust every program running in your terminal.",
+        kind: Kind::Bool(false),
     },
     Spec {
         section: "ui",
@@ -796,6 +814,8 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
     let mkdir_cd = matches!(get("terminal", "mkdir_cd"), Value::Bool(true));
     let restore_history = matches!(get("terminal", "restore_history"), Value::Bool(true));
     let history = matches!(get("terminal", "history"), Value::Bool(true));
+    let clipboard_write = matches!(get("terminal", "clipboard_write"), Value::Bool(true));
+    let clipboard_read = matches!(get("terminal", "clipboard_read"), Value::Bool(true));
     let new_tab_on_last_close = matches!(get("ui", "new_tab_on_last_close"), Value::Bool(true));
     let vertical_tabs = matches!(get("ui", "vertical_tabs"), Value::Bool(true));
     let reduced_motion = matches!(get("ui", "reduced_motion"), Value::Bool(true));
@@ -820,6 +840,8 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             program_background: matches!(get("terminal", "program_background"), Value::Bool(true)),
             restore_history,
             history,
+            clipboard_write,
+            clipboard_read,
             log_level: match get("terminal", "log_level") {
                 Value::Choice(v) => v,
                 _ => unreachable!("choice spec"),

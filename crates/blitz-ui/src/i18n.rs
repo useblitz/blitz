@@ -420,6 +420,22 @@ texts! {
         "settings.bar_history_about",
         "Search command and directory history in the Command Bar, and remember visited folders.",
     ),
+    ClipboardWriteTitle => (
+        "settings.clipboard_write_title",
+        "Allow clipboard writes (OSC 52)",
+    ),
+    ClipboardWriteAbout => (
+        "settings.clipboard_write_about",
+        "Let running programs (such as SSH, tmux or Neovim) copy text to the system clipboard.",
+    ),
+    ClipboardReadTitle => (
+        "settings.clipboard_read_title",
+        "Allow clipboard reads (OSC 52)",
+    ),
+    ClipboardReadAbout => (
+        "settings.clipboard_read_about",
+        "Let running programs read the system clipboard. Keep off unless you trust every program.",
+    ),
     BannerTitle => ("settings.banner_title", "Shell banner"),
     BannerAbout => (
         "settings.banner_about",

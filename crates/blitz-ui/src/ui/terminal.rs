@@ -479,6 +479,67 @@ fn past_edge(app: &Blitz, id: TabId, position: Point<Pixels>) -> Option<f32> {
     Some(f32::from(distance) / pane.line)
 }
 
+fn map_mouse_button(button: MouseButton) -> Option<blitz_core::MouseButton> {
+    match button {
+        MouseButton::Left => Some(blitz_core::MouseButton::Left),
+        MouseButton::Middle => Some(blitz_core::MouseButton::Middle),
+        MouseButton::Right => Some(blitz_core::MouseButton::Right),
+        MouseButton::Navigate(gpui::NavigationDirection::Back) => {
+            Some(blitz_core::MouseButton::Back)
+        }
+        MouseButton::Navigate(gpui::NavigationDirection::Forward) => {
+            Some(blitz_core::MouseButton::Forward)
+        }
+    }
+}
+
+fn mouse_mods(mods: gpui::Modifiers) -> blitz_core::Mods {
+    blitz_core::Mods {
+        shift: mods.shift,
+        ctrl: mods.control,
+        alt: mods.alt,
+    }
+}
+
+fn send_mouse(
+    app: &Blitz,
+    id: TabId,
+    action: blitz_core::MouseAction,
+    button: Option<blitz_core::MouseButton>,
+    cell: blitz_core::Cell,
+    mods: blitz_core::Mods,
+    any_pressed: bool,
+) {
+    if let Some(session) = app.live.get(&id).and_then(|tab| tab.session.as_ref()) {
+        session.mouse(
+            action,
+            button,
+            cell.col as u16,
+            cell.row as u16,
+            mods,
+            any_pressed,
+        );
+    }
+}
+
+/// Tells a program tracking the mouse that the button it was sent is up again.
+pub fn release_button(app: &mut Blitz, released: MouseButton) {
+    if let Some((id, button, last)) = app.ui.mouse_tracked
+        && map_mouse_button(released) == Some(button)
+    {
+        app.ui.mouse_tracked = None;
+        send_mouse(
+            app,
+            id,
+            blitz_core::MouseAction::Release,
+            Some(button),
+            last,
+            blitz_core::Mods::default(),
+            false,
+        );
+    }
+}
+
 /// Extends a text selection while the left button is held, anywhere on the screen.
 pub fn pointer_move(
     app: &mut Blitz,
@@ -486,6 +547,25 @@ pub fn pointer_move(
     window: &mut Window,
     cx: &mut Context<Blitz>,
 ) {
+    if let Some((id, button, _)) = app.ui.mouse_tracked {
+        if event.pressed_button.is_none() {
+            pointer_up(app, window, cx);
+            return;
+        }
+        if let Some(cell) = grid_cell_at(app, id, event.position) {
+            app.ui.mouse_tracked = Some((id, button, cell));
+            send_mouse(
+                app,
+                id,
+                blitz_core::MouseAction::Motion,
+                Some(button),
+                cell,
+                mouse_mods(event.modifiers),
+                true,
+            );
+        }
+        return;
+    }
     if !app.ui.selecting {
         return;
     }
@@ -554,6 +634,18 @@ pub fn follow_drag(app: &mut Blitz, id: TabId) {
 }
 
 pub fn pointer_up(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) {
+    if let Some((id, button, last)) = app.ui.mouse_tracked.take() {
+        send_mouse(
+            app,
+            id,
+            blitz_core::MouseAction::Release,
+            Some(button),
+            last,
+            blitz_core::Mods::default(),
+            false,
+        );
+        return;
+    }
     let link = app.ui.pressed_link.take();
     app.ui.drag = None;
     if std::mem::take(&mut app.ui.selecting) {
@@ -622,12 +714,8 @@ fn banner_runs_use_live_theme_colors() {
         width: text.len(),
         text: text.to_owned(),
         bold,
-        italic: false,
-        underline: false,
         fg: Some(0x123456),
-        bg: None,
-        fg_source: None,
-        bg_source: None,
+        ..blitz_core::Run::default()
     };
     let theme = blitz_plugins::Theme {
         ui: blitz_plugins::theme::Ui {
@@ -727,15 +815,28 @@ fn loading_delay(empty: bool, elapsed: Duration) -> Option<Duration> {
 struct Face {
     bold: bool,
     italic: bool,
-    underline: bool,
+    underline: blitz_core::UnderlineStyle,
+    underline_color: Option<Hsla>,
+    strikethrough: bool,
+    overline: bool,
 }
 
 impl Face {
-    fn of(bold: bool, italic: bool, underline: bool) -> Self {
+    fn from_run(run: &blitz_core::Run) -> Self {
+        let underline = if run.underline_style != blitz_core::UnderlineStyle::None {
+            run.underline_style
+        } else if run.underline {
+            blitz_core::UnderlineStyle::Single
+        } else {
+            blitz_core::UnderlineStyle::None
+        };
         Self {
-            bold,
-            italic,
+            bold: run.bold,
+            italic: run.italic,
             underline,
+            underline_color: run.underline_color.map(|c| rgb(c).into()),
+            strikethrough: run.strikethrough,
+            overline: run.overline,
         }
     }
 }
@@ -757,17 +858,33 @@ fn text_run(
     if face.italic {
         mono.style = FontStyle::Italic;
     }
+    let ul_color = face.underline_color.unwrap_or(fg);
+    let underline = match face.underline {
+        blitz_core::UnderlineStyle::Single | blitz_core::UnderlineStyle::Double => {
+            Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(ul_color),
+                wavy: false,
+            })
+        }
+        blitz_core::UnderlineStyle::Curly => Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(ul_color),
+            wavy: true,
+        }),
+        _ => None,
+    };
+    let strikethrough = face.strikethrough.then_some(gpui::StrikethroughStyle {
+        thickness: px(1.),
+        color: Some(fg),
+    });
     TextRun {
         len,
         font: mono,
         color: fg,
         background_color: None,
-        underline: face.underline.then_some(UnderlineStyle {
-            thickness: px(1.),
-            color: Some(fg),
-            wavy: false,
-        }),
-        strikethrough: None,
+        underline,
+        strikethrough,
     }
 }
 
@@ -892,6 +1009,46 @@ pub fn pane(
     let caret = app.ui.caret.clone();
     let owns_caret = focused && app.rename.is_none();
     let error = frame.error.clone();
+    let mouse_tracking = frame.mouse_tracking;
+    let cached_images: Vec<(
+        blitz_core::ImagePlacement,
+        std::sync::Arc<gpui::RenderImage>,
+    )> = frame
+        .images
+        .iter()
+        .filter_map(|p| {
+            let image = super::render_image(&mut app.ui.images, p.data.as_ref()?)?;
+            Some((p.clone(), image))
+        })
+        .collect();
+    let known_cell = app
+        .ui
+        .cell_sizes
+        .get(&id)
+        .filter(|(session, _)| *session == session_id)
+        .map(|(_, cell)| *cell);
+    let has_blink = frame.rows.iter().flatten().any(|r| r.blink);
+    let blink_dim = has_blink
+        && app.ui.reduced != Some(true)
+        && ((std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            / 500)
+            % 2
+            == 1);
+    if has_blink && app.ui.reduced != Some(true) && !std::mem::replace(&mut app.ui.blinking, true) {
+        cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = view.update(cx, |app, cx| {
+                app.ui.blinking = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     let empty = loading && error.is_none() && frame.rows.iter().all(|row| row.is_empty());
     let elapsed = opened.elapsed();
     let starting = loading_logo(empty, elapsed);
@@ -994,11 +1151,17 @@ pub fn pane(
             let height = f32::from(bounds.size.height) - 2. * pad_y;
             let columns = (width / cell).floor().clamp(1., u16::MAX as f32) as u16;
             let rows = (height / metrics.line).floor().clamp(1., u16::MAX as f32) as u16;
-            if known != (columns, rows) && !resizing {
+            // Images are sized in device pixels, so programs hear the cell size in them.
+            let scale = window.scale_factor();
+            let cell_size = (
+                (cell * scale).round() as u16,
+                (metrics.line * scale).round() as u16,
+            );
+            if (known != (columns, rows) || known_cell != Some(cell_size)) && !resizing {
                 let view = view.clone();
                 window.on_next_frame(move |window, cx| {
                     view.update(cx, |app, cx| {
-                        app.dispatch(Action::Resize(id, columns, rows), window, cx)
+                        app.dispatch(Action::Resize(id, columns, rows, cell_size), window, cx)
                     });
                 });
             }
@@ -1139,23 +1302,126 @@ pub fn pane(
                             .ok();
                     };
 
+                let paint_images = |window: &mut Window, above: bool| {
+                    for (placement, image) in &cached_images {
+                        if (placement.z_index >= 0) != above {
+                            continue;
+                        }
+                        let across =
+                            placement.width as f32 / f32::from(placement.cell_width.max(1));
+                        let down =
+                            placement.height as f32 / f32::from(placement.cell_height.max(1));
+                        let full = Bounds::new(
+                            at(placement.col, placement.row),
+                            size(cell_px * across, line * down),
+                        );
+                        let mut paint = |shown: Bounds<Pixels>| {
+                            let _ = window.paint_image(
+                                shown,
+                                full,
+                                gpui::Corners::default(),
+                                image.clone(),
+                                0,
+                                false,
+                            );
+                        };
+                        if placement.clip.is_empty() {
+                            paint(full);
+                        }
+                        for cells in &placement.clip {
+                            paint(Bounds::new(
+                                at(cells.col, cells.row),
+                                size(cell_px * cells.width as f32, line * cells.height as f32),
+                            ));
+                        }
+                    }
+                };
+                paint_images(window, false);
+
                 for &(r, from, index) in &lines {
                     let row = &from.rows[index];
                     for run in row {
-                        if run.text.trim_end().is_empty() {
-                            continue;
-                        }
-                        let face = Face::of(run.bold, run.italic, run.underline);
-                        let fg = banner_color(row, run, palette)
+                        let face = Face::from_run(run);
+                        let mut fg = banner_color(row, run, palette)
                             .unwrap_or_else(|| color(run.fg_source, run.fg, palette.term_fg()));
-                        paint(window, at(run.col, r), &run.text, run.width, face, fg);
+                        if run.faint {
+                            fg.a *= 0.6;
+                        }
+                        if run.blink && blink_dim {
+                            fg.a *= 0.25;
+                        }
+                        let pos = at(run.col, r);
+                        if !run.text.trim_end().is_empty() {
+                            paint(window, pos, &run.text, run.width, face, fg);
+                        }
+                        let run_w = cell_px * run.width as f32;
+                        let ul_color = face.underline_color.unwrap_or(fg);
+                        match face.underline {
+                            blitz_core::UnderlineStyle::Double => {
+                                let y = pos.y + line - px(3.);
+                                window.paint_quad(fill(
+                                    Bounds::new(point(pos.x, y), size(run_w, px(1.))),
+                                    ul_color,
+                                ));
+                            }
+                            blitz_core::UnderlineStyle::Dotted => {
+                                let y = pos.y + line - px(1.5);
+                                let step = 3.0_f32;
+                                let mut x = 0.0_f32;
+                                let max_x = f32::from(run_w);
+                                while x < max_x {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(pos.x + px(x), y),
+                                            size(px(1.5_f32.min(max_x - x)), px(1.)),
+                                        ),
+                                        ul_color,
+                                    ));
+                                    x += step;
+                                }
+                            }
+                            blitz_core::UnderlineStyle::Dashed => {
+                                let y = pos.y + line - px(1.5);
+                                let step = 6.0_f32;
+                                let mut x = 0.0_f32;
+                                let max_x = f32::from(run_w);
+                                while x < max_x {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(pos.x + px(x), y),
+                                            size(px(3.5_f32.min(max_x - x)), px(1.)),
+                                        ),
+                                        ul_color,
+                                    ));
+                                    x += step;
+                                }
+                            }
+                            _ => {}
+                        }
+                        if face.overline {
+                            window.paint_quad(fill(Bounds::new(pos, size(run_w, px(1.))), fg));
+                        }
                     }
                 }
+                paint_images(window, true);
 
                 if let Some((start, end)) = hovered {
-                    let width = cell_px * (end.col + 1 - start.col) as f32;
-                    let top = at(start.col, start.row as isize) + point(px(0.), line - px(1.));
-                    window.paint_quad(fill(Bounds::new(top, size(width, px(1.))), palette.fg()));
+                    for r in start.row..=end.row {
+                        let col_start = if r == start.row { start.col } else { 0 };
+                        let col_end = if r == end.row {
+                            end.col
+                        } else {
+                            columns.saturating_sub(1)
+                        };
+                        if col_end >= col_start {
+                            let width = cell_px * (col_end + 1 - col_start) as f32;
+                            let top = at(col_start, r as isize) + point(px(0.), line - px(1.));
+                            window.paint_quad(fill(
+                                Bounds::new(top, size(width, px(1.))),
+                                palette.fg(),
+                            ));
+                        }
+                    }
                 }
 
                 let mut caret_bounds = Bounds::new(origin, size(px(1.), line));
@@ -1220,7 +1486,14 @@ pub fn pane(
                                 block.origin,
                                 &glyph,
                                 1,
-                                Face::of(run.bold, run.italic, false),
+                                Face {
+                                    bold: run.bold,
+                                    italic: run.italic,
+                                    underline: blitz_core::UnderlineStyle::None,
+                                    underline_color: None,
+                                    strikethrough: false,
+                                    overline: false,
+                                },
                                 palette.background(),
                             );
                         }
@@ -1265,6 +1538,25 @@ pub fn pane(
         }))
         .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
             let idle = event.pressed_button.is_none() && app.menu.is_none();
+            if mouse_tracking && !event.modifiers.shift && app.menu.is_none() {
+                if let Some(cell) = grid_cell_at(app, id, event.position)
+                    && pointer_moved(app, id, cell)
+                {
+                    let btn = event.pressed_button.and_then(map_mouse_button);
+                    send_mouse(
+                        app,
+                        id,
+                        blitz_core::MouseAction::Motion,
+                        btn,
+                        cell,
+                        mouse_mods(event.modifiers),
+                        btn.is_some(),
+                    );
+                }
+                if !idle {
+                    return;
+                }
+            }
             if !idle {
                 app.ui.coverage.borrow_mut().pointers.remove(&id);
                 links::hover(app, id, None, cx);
@@ -1309,6 +1601,21 @@ pub fn pane(
                     app.dispatch(Action::Select(id), window, cx);
                     return;
                 };
+                if mouse_tracking && !event.modifiers.shift {
+                    app.dispatch(Action::Select(id), window, cx);
+                    let btn = blitz_core::MouseButton::Left;
+                    app.ui.mouse_tracked = Some((id, btn, cell));
+                    send_mouse(
+                        app,
+                        id,
+                        blitz_core::MouseAction::Press,
+                        Some(btn),
+                        cell,
+                        mouse_mods(event.modifiers),
+                        true,
+                    );
+                    return;
+                }
                 let unit = Unit::from_clicks(event.click_count);
                 let extend = event.modifiers.shift && unit == Unit::Cell;
                 app.ui.selecting = true;
@@ -1324,8 +1631,48 @@ pub fn pane(
             }),
         )
         .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                if mouse_tracking
+                    && !event.modifiers.shift
+                    && let Some(cell) = cell_at(app, id, event.position)
+                {
+                    app.dispatch(Action::Select(id), window, cx);
+                    let btn = blitz_core::MouseButton::Middle;
+                    app.ui.mouse_tracked = Some((id, btn, cell));
+                    send_mouse(
+                        app,
+                        id,
+                        blitz_core::MouseAction::Press,
+                        Some(btn),
+                        cell,
+                        mouse_mods(event.modifiers),
+                        true,
+                    );
+                }
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                if mouse_tracking
+                    && !event.modifiers.shift
+                    && let Some(cell) = cell_at(app, id, event.position)
+                {
+                    app.dispatch(Action::Select(id), window, cx);
+                    let btn = blitz_core::MouseButton::Right;
+                    app.ui.mouse_tracked = Some((id, btn, cell));
+                    send_mouse(
+                        app,
+                        id,
+                        blitz_core::MouseAction::Press,
+                        Some(btn),
+                        cell,
+                        mouse_mods(event.modifiers),
+                        true,
+                    );
+                    return;
+                }
                 app.dispatch(Action::TerminalMenu(id, event.position), window, cx);
             }),
         )

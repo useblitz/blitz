@@ -32,6 +32,12 @@ sessions. Before PTY output reaches Ghostty, `blitz-terminal` rewrites the `OSC 
 them on every keystroke do not scroll the bottom row. The loopback benchmark transport was for
 synthetic data only.
 
+An inline image is marked in Ghostty's grid: a Sixel or iTerm2 image writes blank cells tagged
+with a private OSC 8 link, so erasing, overwriting, scrolling and the alternate screen treat it
+like text. Each snapshot places the images from the tagged cells still there, clipped to them.
+Kitty images use Ghostty's own placements. Pixels are shared with the frame by reference, and the
+server sends each image once per attachment, ahead of the first frame that places it.
+
 ## Local diagnostics
 
 `blitz-diagnostics` accepts typed events and pipeline stages. This deliberately excludes

@@ -163,16 +163,9 @@ mod tests {
                 .iter()
                 .map(|row| {
                     vec![Run {
-                        col: 0,
                         width: row.chars().count(),
                         text: (*row).into(),
-                        fg: None,
-                        bg: None,
-                        fg_source: None,
-                        bg_source: None,
-                        bold: false,
-                        italic: false,
-                        underline: false,
+                        ..Run::default()
                     }]
                 })
                 .collect(),

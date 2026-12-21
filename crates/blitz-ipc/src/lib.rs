@@ -15,7 +15,7 @@ mod unix;
 #[cfg(windows)]
 mod win;
 
-pub use client::{Client, Frames, History, Options, Ready, Session};
+pub use client::{Client, Frames, History, Options, Ready, Session, SessionEvent};
 pub use elevate::ElevateError;
 pub use endpoint::{Duplex, Endpoint, Gate, Listener, Stream};
 pub use protocol::SessionInfo;
