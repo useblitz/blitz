@@ -16,7 +16,10 @@ use ghostty_vt::{
     screen::{CellContentTag, CellWide, Screen as ScreenKind},
     selection::Selection,
     style::{RgbColor, StyleColor, Underline},
-    terminal::{ClipboardWritePolicy, Mode, Point, PointCoordinate},
+    terminal::{
+        ClipboardWritePolicy, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes, Mode,
+        Point, PointCoordinate, PrimaryDeviceAttributes,
+    },
 };
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -320,9 +323,20 @@ impl Screen {
         })?;
         // Kitty placements and size reports need a cell size before the first resize.
         term.resize(cols, rows, DEFAULT_CELL.0.into(), DEFAULT_CELL.1.into())?;
+        // Sixel support, which OpenConsole passes on to programs that ask.
+        term.set_device_attributes(Some(DeviceAttributes {
+            primary: PrimaryDeviceAttributes::new(
+                ConformanceLevel::LEVEL_2,
+                &[
+                    DeviceAttributeFeature::SIXEL,
+                    DeviceAttributeFeature::ANSI_COLOR,
+                ],
+            ),
+            ..DeviceAttributes::default()
+        }));
         // Programs pick an image protocol from this reply. libghostty's own would have them
-        // take Blitz for Ghostty and use Kitty graphics, which ConPTY drops. iTerm2 inline
-        // images pass through it and work everywhere.
+        // take Blitz for Ghostty and draw with Kitty's Unicode placeholders, which are not
+        // supported. iTerm2 inline images also pass through the ConPTY built into Windows.
         term.set_xtversion(Some(format!(
             "Blitz {} (iTerm2 compatible)",
             env!("CARGO_PKG_VERSION")
@@ -395,8 +409,8 @@ impl Screen {
                 StreamEvent::ClipboardRead { selection } => {
                     self.pending_clipboard_reads.push(selection);
                 }
-                StreamEvent::SixelImage { body } => {
-                    if let Some(graphic) = graphics::decode_sixel(&body) {
+                StreamEvent::SixelImage { params, body } => {
+                    if let Some(graphic) = graphics::decode_sixel(&params, &body) {
                         self.place_image(graphic, true);
                     }
                 }
@@ -411,7 +425,8 @@ impl Screen {
     }
 
     /// Tags the cells a decoded image covers, starting at the cursor. A Sixel image leaves the
-    /// cursor on the line below it, an iTerm2 one after its last row.
+    /// cursor on the line below it, or on Windows where OpenConsole leaves it; an iTerm2 one
+    /// after its last row.
     fn place_image(&mut self, graphic: DecodedGraphic, below: bool) {
         let (Ok(cols), Ok(rows), Ok(x), Ok(y)) = (
             self.term.cols(),
@@ -432,6 +447,15 @@ impl Screen {
         if !graphic.move_cursor {
             tall = tall.min(u32::from(rows.saturating_sub(y)).max(1));
         }
+        // The rows to move down through, and how many of them to return up from the last.
+        let (lines, back) = match graphic.conhost {
+            Some(conhost) => {
+                let lines = conhost.rows.max(conhost.cursor + 1);
+                tall = tall.min(lines);
+                (lines, lines - 1 - conhost.cursor)
+            }
+            None => (tall, 0),
+        };
         self.next_image_id = self.next_image_id.wrapping_add(1);
         let id = STORED_ID_BIT | self.next_image_id;
         let data = Arc::new(graphic.data);
@@ -452,7 +476,7 @@ impl Screen {
         let column = u32::from(x) + 1;
         let next_line = format!("\x1bD\x1b[{column}G");
         let mut vt = String::new();
-        for row in 0..tall {
+        for row in 0..lines {
             if row > 0 {
                 if graphic.move_cursor {
                     vt += &next_line;
@@ -460,15 +484,22 @@ impl Screen {
                     let _ = write!(vt, "\x1b[B\x1b[{column}G");
                 }
             }
-            let _ = write!(
-                vt,
-                "\x1b]8;id=blitz-{id:x}-{row};{IMAGE_LINK}{id:x}/{row}\x1b\\{:wide$}\x1b]8;;\x1b\\",
-                ""
-            );
+            if row < tall {
+                let _ = write!(
+                    vt,
+                    "\x1b]8;id=blitz-{id:x}-{row};{IMAGE_LINK}{id:x}/{row}\x1b\\{:wide$}\x1b]8;;\x1b\\",
+                    ""
+                );
+            }
         }
         if !graphic.move_cursor {
             if tall > 1 {
                 let _ = write!(vt, "\x1b[{}A", tall - 1);
+            }
+            let _ = write!(vt, "\x1b[{column}G");
+        } else if graphic.conhost.is_some() {
+            if back > 0 {
+                let _ = write!(vt, "\x1b[{back}A");
             }
             let _ = write!(vt, "\x1b[{column}G");
         } else if below {
@@ -1820,7 +1851,7 @@ mod tests {
     fn sizes_images_by_the_reported_cell() -> anyhow::Result<()> {
         let mut s = Screen::new(40, 10)?;
         s.resize(40, 10, (10, 20))?;
-        s.output(&mut b"\x1b[16t\x1b[>q".to_vec());
+        s.output(&mut b"\x1b[16t\x1b[>q\x1b[c".to_vec());
         let replies: Vec<u8> = s
             .term
             .events()
@@ -1832,6 +1863,8 @@ mod tests {
             .collect();
         let replies = String::from_utf8(replies)?;
         assert!(replies.contains("\x1b[6;20;10t"), "{replies:?}");
+        // Attribute 4 tells programs that Sixel works.
+        assert!(replies.contains("\x1b[?62;4;22c"), "{replies:?}");
         // yazi takes the image protocol from this.
         assert!(replies.contains("(iTerm2 compatible)"), "{replies:?}");
         assert!(!replies.contains("ghostty"), "{replies:?}");
@@ -1848,10 +1881,11 @@ mod tests {
     #[test]
     fn places_sixel_and_kitty_images() -> anyhow::Result<()> {
         let mut s = Screen::new(40, 10)?;
-        // Sixel 2x1 red image. The cursor moves to the line below it.
+        // Sixel 2x1 red image. The cursor moves to the line below it, or on Windows stays on
+        // the row of its last band.
         let frame = feed(&mut s, "\x1bP0;1q#1;2;100;0;0!2@\x1b\\")?;
         assert_eq!(frame.images.len(), 1);
-        assert_eq!(frame.cursor, Some((0, 1)));
+        assert_eq!(frame.cursor, Some((0, usize::from(!cfg!(windows)))));
         let data = frame.images[0].data.clone().expect("pixels");
         assert_eq!((data.width, data.height), (2, 1));
         assert_eq!(&data.rgba[0..4], &[255, 0, 0, 255]);

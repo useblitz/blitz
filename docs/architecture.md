@@ -38,6 +38,13 @@ like text. Each snapshot places the images from the tagged cells still there, cl
 Kitty images use Ghostty's own placements. Pixels are shared with the frame by reference, and the
 server sends each image once per attachment, ahead of the first frame that places it.
 
+On Windows `portable-pty` uses a `conpty.dll` found beside the server over the one in the system.
+`scripts/conpty.ps1` fetches the pinned pair, `conpty.dll` and `OpenConsole.exe`, which releases
+and `just` builds ship. A server that keeps running across an update still holds its old DLL, so
+a new pair raises the protocol `VERSION`. OpenConsole reads Sixel itself to follow the cursor,
+assuming cells 20 pixels tall, and passes the image on. Blitz places Sixel images by the same
+rule, or later output would land on other rows than OpenConsole expects.
+
 ## Local diagnostics
 
 `blitz-diagnostics` accepts typed events and pipeline stages. This deliberately excludes

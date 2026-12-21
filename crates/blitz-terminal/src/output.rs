@@ -15,8 +15,8 @@ pub(crate) enum StreamEvent {
     ClipboardRead { selection: String },
     /// An iTerm2 inline image payload (the body after `OSC 1337 ; File=`).
     Iterm2Image { body: Vec<u8> },
-    /// A Sixel DCS payload (the body after `q` and before `ST`).
-    SixelImage { body: Vec<u8> },
+    /// A Sixel DCS: its parameters before `q`, and the body after it and before `ST`.
+    SixelImage { params: Vec<u8>, body: Vec<u8> },
 }
 
 /// Filters OSC 133 prompt markers in place and captures OSC 52 reads, OSC 1337 inline images,
@@ -35,6 +35,8 @@ pub(crate) struct Filter {
     pub running: bool,
     vscode: bool,
     capture: Vec<u8>,
+    /// The parameters of the DCS being read.
+    params: Vec<u8>,
     /// Sequences completed by the last [`Filter::apply`], each with the offset just past its
     /// end, so the caller can handle them at the right point in the stream.
     events: Vec<(usize, StreamEvent)>,
@@ -165,7 +167,8 @@ impl Filter {
     fn finish_sixel(&mut self) {
         if !self.capture.is_empty() {
             let body = std::mem::take(&mut self.capture);
-            self.emit(StreamEvent::SixelImage { body });
+            let params = std::mem::take(&mut self.params);
+            self.emit(StreamEvent::SixelImage { params, body });
         }
     }
 
@@ -198,7 +201,10 @@ impl Filter {
                 self.vscode = false;
                 State::OscPrefix(Prefix::Start)
             }
-            (State::Escape, b'P') => State::DcsParams,
+            (State::Escape, b'P') => {
+                self.params.clear();
+                State::DcsParams
+            }
             (State::Escape, ESC) => State::Escape,
             (State::Escape, _) => State::Ground,
 
@@ -245,7 +251,10 @@ impl Filter {
             (State::Osc, _) => State::Osc,
             (State::OscEscape, b'\\') => State::Ground,
             (State::OscEscape, b']') => State::OscPrefix(Prefix::Start),
-            (State::OscEscape, b'P') => State::DcsParams,
+            (State::OscEscape, b'P') => {
+                self.params.clear();
+                State::DcsParams
+            }
             (State::OscEscape, ESC) => State::Escape,
             (State::OscEscape, _) => State::Ground,
 
@@ -287,7 +296,13 @@ impl Filter {
             (State::Osc1337Escape, _) => self.restart(byte),
 
             // DCS parameter bytes before final byte. `q` starts a Sixel stream.
-            (State::DcsParams, b'0'..=b'9' | b';') => State::DcsParams,
+            (State::DcsParams, b'0'..=b'9' | b';') => {
+                // Sixel takes three short numbers.
+                if self.params.len() < 32 {
+                    self.params.push(*byte);
+                }
+                State::DcsParams
+            }
             (State::DcsParams, b'q') => {
                 self.capture.clear();
                 State::DcsSixel
@@ -421,6 +436,7 @@ mod tests {
         let input = [sixel, iterm, b"cd"].concat();
         let expected = vec![
             StreamEvent::SixelImage {
+                params: b"0;1".to_vec(),
                 body: b"#1;2;100;0;0@".to_vec(),
             },
             StreamEvent::Iterm2Image {

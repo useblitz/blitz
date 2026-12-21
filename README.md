@@ -55,8 +55,8 @@ just run
 ```
 
 `just run` builds the session server and opens Blitz. For an optimized build, run
-`just release`. Keep `blitz` and `blitz-server` together in `target/release/` or copy both
-to the same directory. Builds in `target/` do not update themselves.
+`just release`. Keep `blitz` and `blitz-server`, and on Windows `conpty.dll` and `OpenConsole.exe`, together in
+`target/release/` or copy them all to the same directory. Builds in `target/` do not update themselves.
 
 ## First session
 

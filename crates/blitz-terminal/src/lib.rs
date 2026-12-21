@@ -735,7 +735,7 @@ fn run(
                         if regrid || cell != screen.cell_size() {
                             screen.invalidate_search();
                             screen.resize(next.cols, next.rows, cell)?;
-                            // ConPTY has no use for a cell size, and repaints over images
+                            // ConPTY has no use for a cell size, and the built-in one repaints over images
                             // when resized.
                             if let Some(pty) = master.as_ref().filter(|_| regrid || cfg!(unix)) {
                                 pty.resize(next)?;

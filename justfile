@@ -4,19 +4,28 @@ export RUSTDOCFLAGS := "-D warnings"
 default:
     @just --list
 
-run:
+# Put the pinned OpenConsole beside the programs built with a profile. Without it, Blitz uses
+# the ConPTY built into Windows.
+[windows]
+conpty profile="debug":
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\conpty.ps1 target\{{profile}}
+
+[unix]
+conpty profile="debug":
+
+run: conpty
     cargo build --locked --bin blitz-server
     cargo run --locked --bin blitz
 
-release:
+release: (conpty "release")
     cargo build --locked --release --bin blitz --bin blitz-server
 
-dist:
+dist: (conpty "dist")
     cargo build --locked --profile dist --bin blitz --bin blitz-server
 
 # Launch Blitz temporarily like a fresh install using an isolated temp profile.
 # Leaves existing user settings, data, plugins, downloads, logs and keys untouched.
-fresh *args:
+fresh *args: conpty
     cargo build --locked --bin blitz --bin blitz-server
     cargo run --locked -q -p blitz-ui --example fresh -- {{args}}
 

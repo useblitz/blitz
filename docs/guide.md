@@ -154,12 +154,16 @@ computer. Network paths are not followed.
 ## Images and the clipboard
 
 Programs can show images with the iTerm2 inline image protocol or Sixel, and yazi previews files
-this way. On Windows the system's pseudoconsole drops Sixel and Kitty graphics before Blitz sees
-them, so a program must use the iTerm2 protocol there. Blitz names itself iTerm2 compatible when
-asked, which is how yazi chooses it. Kitty's Unicode placeholder images are not shown.
+this way. Kitty graphics work too, except its Unicode placeholder images. Blitz names itself
+iTerm2 compatible when asked, which is how yazi chooses that protocol.
+
+On Windows, shells run in the OpenConsole shipped with Blitz. Without its `conpty.dll` and
+`OpenConsole.exe` beside `blitz-server`, Blitz uses the ConPTY built into Windows, which passes on
+only iTerm2 images and no clipboard reads. OpenConsole counts every Sixel row as 20 pixels, so
+Blitz shrinks a Sixel image where its cells are shorter than that.
 
 Programs such as tmux or Neovim can copy to the clipboard with OSC 52. Reading it is off unless
-you set `terminal.clipboard_read`, and Windows' pseudoconsole does not pass the request on.
+you set `terminal.clipboard_read`.
 
 ## Keyboard shortcuts
 

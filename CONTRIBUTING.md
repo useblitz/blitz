@@ -22,6 +22,7 @@ server locks that file, so close every Blitz window before rebuilding the server
 | --- | --- |
 | `just` | List recipes |
 | `just run` | Build the session server and launch Blitz |
+| `just conpty` | On Windows, fetch the pinned OpenConsole into `target/debug/`; `run`, `fresh`, `release` and `dist` do this themselves |
 | `just release` | Build optimized Blitz and session server binaries in `target/release/` |
 | `just dist` | Build maximum-optimization release binaries in `target/dist/` |
 | `just fresh` | Launch Blitz temporarily like a fresh install with isolated `BLITZ_CONFIG_DIR`, `BLITZ_DATA_DIR` and `BLITZ_SERVER_DIR` under the system temp folder, removed after exit. Leaves existing user config and data untouched |

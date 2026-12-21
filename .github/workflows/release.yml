@@ -95,7 +95,9 @@ jobs:
           mkdir package
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/dist/blitz.exe target/dist/blitz-server.exe package/
-            (cd package && 7z a -tzip "../$name.zip" blitz.exe blitz-server.exe)
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/conpty.ps1 package
+            (cd package && 7z a -tzip "../$name.zip" blitz.exe blitz-server.exe \
+              conpty.dll OpenConsole.exe OpenConsole-LICENSE.txt)
             echo "ARCHIVE=$name.zip" >> "$GITHUB_ENV"
           else
             cp target/dist/blitz target/dist/blitz-server package/

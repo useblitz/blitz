@@ -9,13 +9,15 @@ Updating ends running shells, because the session protocol changed.
 ### Added
 
 - Show inline images from programs that use the iTerm2 protocol or Sixel, such as yazi's file
-  previews. Blitz now names itself iTerm2 compatible when a program asks. Windows' own
-  pseudoconsole drops Sixel and Kitty graphics, so on Windows only iTerm2 images appear.
+  previews, and from programs that use Kitty graphics. Blitz now names itself iTerm2 compatible
+  when a program asks.
+- Run shells on Windows in OpenConsole 1.25, shipped with Blitz, instead of the ConPTY built
+  into Windows, which drops Sixel and Kitty graphics. A copy updating from 0.4.0 keeps the
+  built-in one until its following update.
 - Send mouse clicks and movement to programs that track the mouse. Hold Shift to select text
   instead.
 - Let programs copy to the clipboard with OSC 52 (`terminal.clipboard_write`, on by default),
-  and read it where allowed (`terminal.clipboard_read`, off by default). Windows' pseudoconsole
-  does not pass the read request on.
+  and read it where allowed (`terminal.clipboard_read`, off by default).
 - Open OSC 8 hyperlinks to web and mail addresses and local files, and links that wrap across
   rows.
 - Show double, curly, dotted, dashed and colored underlines, strikethrough, overline, faint and

@@ -41,10 +41,15 @@ pub(crate) const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// The changelog shipped with this build, so the Updates page works offline.
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// The programs a release replaces, by file name.
-fn programs() -> [String; 2] {
+/// The programs a release replaces, by file name. On Windows these include the console host
+/// the server runs shells in.
+fn programs() -> Vec<String> {
     let suffix = std::env::consts::EXE_SUFFIX;
-    [format!("blitz-server{suffix}"), format!("blitz{suffix}")]
+    let mut programs = vec![format!("blitz-server{suffix}"), format!("blitz{suffix}")];
+    if cfg!(windows) {
+        programs.extend(["conpty.dll".into(), "OpenConsole.exe".into()]);
+    }
+    programs
 }
 
 /// This platform's key in a manifest, such as `windows-x86_64`.

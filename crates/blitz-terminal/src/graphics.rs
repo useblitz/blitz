@@ -15,6 +15,44 @@ pub(crate) const MAX_IMAGE_BYTES: usize = 16 << 20;
 /// Maximum encoded payload accepted for a single Sixel or OSC 1337 image.
 pub(crate) const MAX_ENCODED_BYTES: usize = 24 << 20;
 
+/// The cell height OpenConsole assumes when it works out where a Sixel image ends.
+const CONHOST_CELL: u32 = 20;
+
+/// Where OpenConsole, which reads Sixel itself before passing it on, takes an image to be. On
+/// Windows Blitz places it the same way, so that both agree where later output goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Conhost {
+    /// Vertical stretch, from the image's pixel aspect ratio.
+    aspect: u32,
+    /// Rows from the image's first to the one the cursor is left on.
+    pub cursor: u32,
+    /// Rows the image reaches, which the screen scrolls to fit.
+    pub rows: u32,
+}
+
+impl Conhost {
+    /// The layout of an image `height` pixels tall, whose last band of sixels starts `band`
+    /// pixels down, given the DCS parameters and the raster attributes.
+    fn new(params: &[u8], raster: Option<(u32, u32)>, height: u32, band: u32) -> Self {
+        // The first DCS parameter names a DEC aspect ratio; raster attributes replace it.
+        let named = match params.split(|byte| *byte == b';').next() {
+            Some(b"2") => 5,
+            Some(b"3" | b"4") => 3,
+            Some(b"7" | b"8" | b"9") => 1,
+            _ => 2,
+        };
+        let aspect = match raster {
+            Some((pan, pad)) if pan > 0 && pad > 0 => pan.div_ceil(pad).min(10),
+            _ => named,
+        };
+        Self {
+            aspect,
+            cursor: band.saturating_mul(aspect) / CONHOST_CELL,
+            rows: height.saturating_mul(aspect).div_ceil(CONHOST_CELL),
+        }
+    }
+}
+
 /// A decoded Sixel or iTerm2 image and how it asked to be shown.
 pub(crate) struct DecodedGraphic {
     pub data: ImageData,
@@ -25,6 +63,8 @@ pub(crate) struct DecodedGraphic {
     preserve_aspect: bool,
     /// Whether the cursor ends up after the image.
     pub move_cursor: bool,
+    /// Set for a Sixel image that OpenConsole also reads.
+    pub conhost: Option<Conhost>,
 }
 
 impl DecodedGraphic {
@@ -47,6 +87,12 @@ impl DecodedGraphic {
             (None, Some(h)) => (natural_w * h / natural_h, h),
             (None, None) => (natural_w, natural_h),
         };
+        if let Some(conhost) = self.conhost {
+            // Cells shorter than OpenConsole's would leave the image covering later output.
+            let scale = (f32::from(cell.1) / CONHOST_CELL as f32).min(1.);
+            w *= scale;
+            h *= conhost.aspect as f32 * scale;
+        }
         if w > max_w {
             h *= max_w / w;
             w = max_w;
@@ -243,6 +289,7 @@ pub(crate) fn parse_iterm2_image(body: &[u8]) -> Option<DecodedGraphic> {
         height,
         preserve_aspect,
         move_cursor,
+        conhost: None,
     })
 }
 /// Decodes a Sixel DCS body (everything between `q` and `ST`).
@@ -250,7 +297,7 @@ pub(crate) fn parse_iterm2_image(body: &[u8]) -> Option<DecodedGraphic> {
 /// Supports color registers (`#Pc;2;r;g;b` RGB percentages and `#Pc;1;h;l;s` HSL),
 /// raster attributes (`"pan;pad;ph;pv`), repeat introducer (`!Pn<ch>`), carriage return (`$`),
 /// graphics newline (`-`), and 6-pixel-tall sixel data characters (`?`–`~`).
-pub(crate) fn decode_sixel(data: &[u8]) -> Option<DecodedGraphic> {
+pub(crate) fn decode_sixel(params: &[u8], data: &[u8]) -> Option<DecodedGraphic> {
     if data.len() > MAX_ENCODED_BYTES {
         return None;
     }
@@ -286,6 +333,7 @@ pub(crate) fn decode_sixel(data: &[u8]) -> Option<DecodedGraphic> {
     let mut x: usize = 0;
     let mut y: usize = 0;
     let mut color_idx: usize = 0;
+    let mut raster = None;
     let mut i: usize = 0;
 
     let parse_params = |idx: &mut usize| -> Vec<u32> {
@@ -350,6 +398,9 @@ pub(crate) fn decode_sixel(data: &[u8]) -> Option<DecodedGraphic> {
             b'"' => {
                 i += 1;
                 let params = parse_params(&mut i);
+                if let [pan, pad, ..] = params[..] {
+                    raster = Some((pan, pad));
+                }
                 if params.len() >= 4 {
                     let ph = params[2] as usize;
                     let pv = params[3] as usize;
@@ -486,6 +537,10 @@ pub(crate) fn decode_sixel(data: &[u8]) -> Option<DecodedGraphic> {
         height: Size::Auto,
         preserve_aspect: true,
         move_cursor: true,
+        conhost: cfg!(windows).then(|| {
+            let band = u32::try_from(y).unwrap_or(u32::MAX);
+            Conhost::new(params, raster, out_h as u32, band)
+        }),
     })
 }
 
@@ -519,7 +574,7 @@ mod tests {
     fn decodes_minimal_sixel_image_and_repeat() {
         // 1x1 red pixel via color register #1 (100%, 0%, 0%) and sixel '@' (bit 0).
         let sixel = b"#1;2;100;0;0!3@";
-        let img = decode_sixel(sixel).expect("valid sixel").data;
+        let img = decode_sixel(b"", sixel).expect("valid sixel").data;
         assert_eq!((img.width, img.height), (3, 1));
         assert_eq!(img.rgba, [255, 0, 0, 255].repeat(3));
     }
@@ -573,5 +628,31 @@ mod tests {
         let graphic = parse_iterm2_image(&body).expect("image");
         assert_eq!(graphic.data.width, MAX_IMAGE_DIM);
         assert_eq!(graphic.draw_size((10, 20), (1000, 24)), (6000, 100));
+    }
+
+    #[test]
+    fn places_sixel_as_openconsole_counts_rows() {
+        let square = Some((1, 1));
+        // Parameters, raster attributes, height and last band, then the cursor row OpenConsole
+        // 1.25 reported and the rows the image reaches.
+        for (params, raster, height, band, cursor, rows) in [
+            (&b""[..], square, 6, 0, 0, 1),
+            (b"", square, 42, 36, 1, 3),
+            (b"", square, 120, 114, 5, 6),
+            // A final line break moves the cursor past the last band.
+            (b"", square, 42, 42, 2, 3),
+            (b"", square, 60, 60, 3, 3),
+            // Without raster attributes the first parameter sets the pixels' shape, 2:1 if
+            // it is left out.
+            (b"", None, 60, 54, 5, 6),
+            (b"9;1", None, 60, 54, 2, 3),
+        ] {
+            let layout = Conhost::new(params, raster, height, band);
+            assert_eq!(
+                (layout.cursor, layout.rows),
+                (cursor, rows),
+                "{height} {band}"
+            );
+        }
     }
 }
