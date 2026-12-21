@@ -4,6 +4,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-21
+
 ### Added
 
 - Show a compact Blitz banner with the Blitz and shell versions when a new PowerShell, Nushell
