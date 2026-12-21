@@ -66,24 +66,57 @@ pub enum Field {
 }
 use Field::*;
 
-pub const STEPS: &[(Text, &[Field])] = &[
-    (Text::Welcome, &[Field::Language, Theme, Font, Size]),
-    (
-        Text::Privacy,
-        &[BarHistory, History, ClipboardWrite, ClipboardRead],
-    ),
-    (
-        Text::GroupAi,
-        &[
-            AiSource,
-            AiBuiltinModel,
-            AiReasoning,
-            AiUrl,
-            AiModel,
-            AiKey,
-            AiRouterModel,
+/// One page of onboarding: its heading, the line under it and the rows it offers.
+pub struct Step {
+    pub title: Text,
+    pub about: Text,
+    pub fields: &'static [Field],
+}
+
+/// The pages of onboarding with something of their own besides rows.
+pub const WELCOME_STEP: usize = 0;
+pub const SHELL_STEP: usize = 1;
+pub const LOOK_STEP: usize = 2;
+
+pub const STEPS: &[Step] = &[
+    Step {
+        title: Text::Welcome,
+        about: Text::SetupNote,
+        fields: &[Field::Language],
+    },
+    Step {
+        title: Text::SetupShellTitle,
+        about: Text::SetupShellAbout,
+        fields: &[],
+    },
+    Step {
+        title: Text::SetupLookTitle,
+        about: Text::SetupLookAbout,
+        fields: &[Field::Theme, Field::Font, Field::Size],
+    },
+    Step {
+        title: Text::Privacy,
+        about: Text::SetupPrivacyAbout,
+        fields: &[
+            Field::BarHistory,
+            Field::History,
+            Field::ClipboardWrite,
+            Field::ClipboardRead,
         ],
-    ),
+    },
+    Step {
+        title: Text::AskAi,
+        about: Text::SetupAiAbout,
+        fields: &[
+            Field::AiSource,
+            Field::AiBuiltinModel,
+            Field::AiReasoning,
+            Field::AiUrl,
+            Field::AiModel,
+            Field::AiKey,
+            Field::AiRouterModel,
+        ],
+    },
 ];
 
 pub const AI_GROUP: usize = 4;
@@ -590,6 +623,8 @@ pub enum Target {
     Back,
     Next,
     Skip,
+    /// Finishes onboarding from the welcome page, with every choice as it stands.
+    Defaults,
     PluginInstall,
     /// Opens the folder installed plugins live in.
     PluginsFolder,
@@ -667,15 +702,12 @@ impl Page {
         self.clear_search();
         self.preparation_error = None;
         self.setup = Some(index);
-        self.focus = STEPS[index]
-            .1
-            .first()
-            .copied()
-            .map_or(Target::Shell(None), Target::Control);
+        // Enter walks through onboarding with every default; Tab reaches the choices.
+        self.focus = Target::Next;
     }
 
     pub fn shell_step(&self) -> bool {
-        self.setup == Some(0)
+        self.setup == Some(SHELL_STEP)
     }
 
     pub fn select_group(&mut self, group: usize) {
@@ -711,7 +743,7 @@ impl Page {
             .into_iter()
             .find(|f| f.key().eq_ignore_ascii_case(query));
         let matches = move |f: Field| match (self.setup, exact) {
-            (Some(i), _) => STEPS[i].1.contains(&f),
+            (Some(i), _) => STEPS[i].fields.contains(&f),
             (_, Some(field)) => f == field,
             _ => f.matches(query, self.group, language),
         };
@@ -885,6 +917,7 @@ impl Blitz {
                     self.choose_shell(choice, cx);
                 }
             }
+            Target::Defaults => self.prepare_setup(window, cx),
             Target::Back | Target::Next | Target::Skip => {
                 let Some(i) = self.settings.setup else { return };
                 if target == Target::Back {
@@ -1050,9 +1083,18 @@ impl Blitz {
             ]
         };
         let problems = self.problems();
+        // The welcome page leads with its buttons; the language sits under them.
+        let welcome = self.settings.setup == Some(WELCOME_STEP);
+        if welcome {
+            order.extend([Target::Next, Target::Defaults]);
+        }
+
         for f in self.settings.fields(&self.language, &self.config.settings) {
             order.push(Target::Control(f));
-            if self.setting_changed(f) || problems.iter().any(|problem| problem.key == f.key()) {
+            // The welcome page shows the language without its row, so without a Reset.
+            let changed =
+                self.setting_changed(f) || problems.iter().any(|problem| problem.key == f.key());
+            if changed && !welcome {
                 order.push(Target::Reset(f));
             }
         }
@@ -1067,7 +1109,9 @@ impl Blitz {
             if !self.gated() {
                 order.push(Target::Skip);
             }
-            order.push(Target::Next);
+            if !welcome {
+                order.push(Target::Next);
+            }
         } else if self.settings.group == UPDATES_GROUP && self.settings.query.text.trim().is_empty()
         {
             order.push(Target::Update);
@@ -1110,14 +1154,21 @@ impl Blitz {
                 .fields(&self.language, &self.config.settings)
                 .position(|field| field == f)
         {
-            self.settings.scroll.scroll_to_item(i + 1);
+            // The look page puts its preview above the rows.
+            let lead = if self.settings.setup == Some(LOOK_STEP) {
+                2
+            } else {
+                1
+            };
+            self.settings.scroll.scroll_to_item(i + lead);
         }
         // The message comes first in the list, then the install field, then one item per plugin.
         match next {
+            // The message comes first, then the system's shell and the others.
             Target::Shell(choice) => self
                 .settings
                 .scroll
-                .scroll_to_item(STEPS[0].1.len() + choice.map_or(2, |i| i + 3)),
+                .scroll_to_item(choice.map_or(1, |i| i + 2)),
             // The message comes first, then the install field, the heading and the plugins.
             Target::PluginInstall => self.settings.scroll.scroll_to_item(1),
             Target::PluginsFolder | Target::PluginsRefresh => {
@@ -1346,22 +1397,25 @@ mod tests {
         let settings = Settings::default();
         let visible = |page: &Page| page.fields(&language, &settings).collect::<Vec<_>>();
         page.query.text = "font".into();
-        page.setup_step(0);
-        assert_eq!(visible(&page), [Field::Language, Theme, Font, Size]);
-        assert!(page.shell_step());
-        assert_eq!(page.focus, Target::Control(Field::Language));
+        page.setup_step(WELCOME_STEP);
+        assert_eq!(visible(&page), [Field::Language]);
+        assert_eq!(page.focus, Target::Next);
         page.type_to_search("x");
         assert!(page.query.text.is_empty());
-        page.setup_step(1);
+        page.setup_step(SHELL_STEP);
+        assert!(visible(&page).is_empty() && page.shell_step());
+        page.setup_step(LOOK_STEP);
+        assert_eq!(visible(&page), [Theme, Font, Size]);
+        page.setup_step(LOOK_STEP + 1);
         assert_eq!(
             visible(&page),
             [BarHistory, History, ClipboardWrite, ClipboardRead]
         );
-        page.setup_step(2);
+        page.setup_step(LOOK_STEP + 2);
         assert_eq!(visible(&page), [AiSource]);
         page.pending.push_back((AiSource, Some("local".into())));
-        page.setup_step(1);
-        page.setup_step(2);
+        page.setup_step(LOOK_STEP + 1);
+        page.setup_step(LOOK_STEP + 2);
         assert_eq!(visible(&page), [AiSource, AiUrl, AiModel]);
         page.select_group(PLUGINS_GROUP);
         assert!(page.setup.is_none());

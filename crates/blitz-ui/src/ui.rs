@@ -17,8 +17,10 @@ pub(super) mod icons;
 mod links;
 #[path = "ui/menu.rs"]
 mod menu;
+mod onboarding;
 #[path = "ui/panes.rs"]
 mod panes;
+mod pixels;
 #[path = "ui/plugin_tab.rs"]
 mod plugin_tab;
 #[path = "ui/scroll.rs"]
@@ -56,6 +58,7 @@ use super::Blitz;
 #[derive(Default)]
 pub(super) struct UiState {
     sound: sound::Player,
+    onboarding: onboarding::State,
     backdrop: glass::State,
     near_tabs: bool,
     reveal: Option<theme::Tween>,

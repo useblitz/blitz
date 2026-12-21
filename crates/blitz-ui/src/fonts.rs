@@ -250,16 +250,18 @@ fn fetch(store: &Store, font: &Font) -> Result<Vec<Vec<u8>>, FontNotice> {
 
 impl Blitz {
     /// Starts downloading the plugin fonts the settings name that are not available yet.
+    /// Until onboarding finishes, only the chosen font, which its preview needs.
     pub(crate) fn fetch_fonts(&mut self, cx: &mut Context<Self>) {
-        if (self.settings.setup.is_some() || (self.config.first_run && !self.restored))
-            && !self.settings.preparing
-        {
-            return;
-        }
+        let onboarding = (self.settings.setup.is_some()
+            || (self.config.first_run && !self.restored))
+            && !self.settings.preparing;
         let settings = &self.config.settings;
         let fonts = &mut self.fonts;
         let mut started = Vec::new();
-        for (_, family) in wanted(settings) {
+        for (setting, family) in wanted(settings) {
+            if onboarding && setting != "terminal.font_family" {
+                continue;
+            }
             let lower = key(family);
             if fonts.available.contains_key(&lower)
                 || fonts.pending.contains_key(&lower)

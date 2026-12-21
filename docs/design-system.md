@@ -484,17 +484,48 @@ switch. Use the same visible rows for rendering, Tab order and scrolling.
 
 ### Quick setup
 
-The closest Element patterns are the Settings form and the shell picker described here.
-Reuse their rows, checked choices, shell logos and keyboard focus styles. Each shell card
-shows its name and, below it in the muted color, the manifest's one-sentence description;
-System default has its own. A new profile starts with Nushell chosen. Onboarding
-runs only on first launch and shows no tabs: the ribbon keeps only its drag area and window
-controls. Settings has no entry back into it. Adapt Affect UI's [Stepper Form](https://www.affectui.com/components/stepper-form)
-with persistent choices and focus on the first control. Use a single heading without a step
-counter. Keep the actions outside the scrolling rows without a divider. Tab follows the
-visible controls and then the actions. Enter activates the focused control. Steps change
-without animation. First launch offers no skip or new tab until preparation finishes.
+Element has no onboarding. The closest patterns are its Settings form and the shell picker
+described here: reuse their rows, checked choices, shell logos and keyboard focus styles.
+Adapt Affect UI's [Stepper Form](https://www.affectui.com/components/stepper-form) with
+persistent choices. Onboarding runs only on first launch and shows no tabs: the ribbon keeps
+only its drag area and window controls. Settings has no entry back into it.
 
+Five pages: welcome, shell, look, privacy and Ask AI. Every title, the welcome page's included,
+is set like the Settings heading: 15 px on a 20 px line, spaced the same.
+
+- **Welcome**: the pixel art fills the room above, 56 px clear of the title, one muted line saying how long
+  setup takes and where to change things later, **Get started** and **Use the defaults**, and
+  the language select. Use the defaults finishes at once with the current choices.
+- **Later pages**: the title with one muted line under it and no art. Below the rows'
+  own scrolling, **Back** on the left, the page dots in the middle and **Next** or **Finish**
+  on the right, in line with the rows and without a divider.
+- **Shell**: each card shows the shell's logo, name and, below it in the muted color, the
+  manifest's one-sentence description; System default has its own. A new profile starts with
+  Nushell chosen.
+- **Look**: a few terminal lines in the chosen theme, font and size (shown at 20 px at most),
+  then the Theme, Terminal font and Font size rows. Choosing a font downloads it at once so
+  the preview shows it, with Geist Mono standing in meanwhile.
+
+Buttons are the settings' own: 28 px high, bordered, with the hover fill for hover and
+keyboard focus. The one that moves forward has the accent border and text, like **Restart to
+update**. The page dots are 6 px, rounded up to the control radius, with the current one
+stretched to 16 px; they only show the position. Neither reference library has such dots, and
+Affect UI's Stepper Form gives no measures for its own. Focus starts on the forward button on
+every page, so Enter walks through onboarding with every default. Tab follows the choices and
+then the actions; Enter activates the focused control. Steps change without animation. First
+launch offers no skip or new tab until preparation finishes. Below 500 px of window height
+the muted lines and the shortcut list are left out.
+
+#### Pixel art
+
+Only the welcome page has it, as neither reference library has pixel art. It follows the
+dithered pixel skyline of [infer.cheap](https://infer.cheap): square cells 7 px wide on an
+8 px pitch, blocks two to seven columns wide, each shaded from foot to roof through orange,
+pink, light blue, blue and cream with ordered (4 by 4 Bayer) dithering, a short grow-in and a
+slow twinkle. The colors are the reference's, not the theme's; on a light background the top
+one turns from cream to ink. The skyline is low in the middle, under the Blitz mark in the
+top color. The art redraws about 30 times a second while it is on screen. Reduced motion
+shows the finished picture, still.
 ### Searchable selects
 
 Keep Element's checked menu for up to five options. With six or more, adapt Affect UI's
@@ -673,7 +704,10 @@ gate shares the tab font size and line height, and caps the same tab radius at h
 height, so pill ends become square when the radius is zero. Long lists wrap rather than
 end in an ellipsis. No heading or percentage. The track shows from the start, fills by
 the average share once every size is known, and stays striped across while a size is
-unknown. The group sits 40 px above center. In the ribbon, stack concurrent transfers
+unknown. The group sits 40 px above center. 32 px under it, a few shortcuts in bordered key
+caps.
+
+In the ribbon, stack concurrent transfers
 in horizontal bands inside the same track, clipped to the outer tab corners. Keep
 partial fills square at the advancing edge. Use Bootstrap-style slanted stripes in the
 accent at 22% over a 10% tint, moving 16 px/s. With no known size, fill the band.

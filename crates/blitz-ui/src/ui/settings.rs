@@ -11,11 +11,12 @@ use super::{
 use crate::{
     Blitz,
     i18n::Text,
-    settings::{Field, GROUPS, STEPS, Target},
+    settings::{Field, GROUPS, LOOK_STEP, Target, WELCOME_STEP},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+    prelude::FluentBuilder, px,
 };
 
 pub(super) const INPUT_HEIGHT: f32 = 28.;
@@ -63,7 +64,7 @@ fn category_span(widths: &[f32], index: usize) -> (f32, f32) {
     (start, start + widths[index])
 }
 
-fn button(app: &Blitz, target: Target, cx: &mut Context<Blitz>) -> Stateful<Div> {
+pub(super) fn button(app: &Blitz, target: Target, cx: &mut Context<Blitz>) -> Stateful<Div> {
     let p = app.palette();
     div()
         .id(format!("settings-{target:?}"))
@@ -287,6 +288,14 @@ fn categories(
     strip.into_any_element()
 }
 
+/// The title of a Settings or onboarding page.
+pub(super) fn title(text: SharedString) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(15.))
+        .line_height(px(20.))
+        .child(text)
+}
 fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context<Blitz>) -> Div {
     let p = app.palette();
     let short = window.viewport_size().height < px(360.);
@@ -319,13 +328,7 @@ fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context
         .items_center()
         .gap(px(6.))
         .px(px(8.))
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .child(app.tr(Text::Settings)),
-        )
+        .child(title(app.tr(Text::Settings)))
         .child(div().flex_1())
         .child(search(
             app,
@@ -360,7 +363,12 @@ fn navigation(app: &mut Blitz, width: f32, window: &mut Window, cx: &mut Context
         )
 }
 
-fn control(app: &Blitz, field: Field, value: &str, cx: &mut Context<Blitz>) -> AnyElement {
+pub(super) fn control(
+    app: &Blitz,
+    field: Field,
+    value: &str,
+    cx: &mut Context<Blitz>,
+) -> AnyElement {
     use Field::*;
     let p = app.palette();
     let target = Target::Control(field);
@@ -482,7 +490,7 @@ fn control(app: &Blitz, field: Field, value: &str, cx: &mut Context<Blitz>) -> A
         .into_any_element()
 }
 
-fn row(
+pub(super) fn row(
     app: &mut Blitz,
     field: Field,
     stack: bool,
@@ -1245,45 +1253,6 @@ fn changelog(app: &Blitz) -> Div {
     page
 }
 
-fn setup_header(app: &Blitz, index: usize, short: bool) -> Div {
-    let p = app.palette();
-    div()
-        .flex_none()
-        .py(px(if short { 6. } else { 18. }))
-        .text_size(px(20.))
-        .line_height(px(26.))
-        .text_color(p.fg())
-        .child(app.tr(STEPS[index].0))
-}
-
-fn setup_actions(app: &Blitz, index: usize, cx: &mut Context<Blitz>) -> Div {
-    let p = app.palette();
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .py(px(12.))
-        .when(index > 0, |d| {
-            d.child(button(app, Target::Back, cx).child(app.tr(Text::SetupBack)))
-        })
-        .child(div().flex_1())
-        .when(!app.gated(), |d| {
-            d.child(button(app, Target::Skip, cx).child(app.tr(Text::SetupSkip)))
-        })
-        .child(
-            button(app, Target::Next, cx)
-                .border_1()
-                .border_color(p.accent())
-                .text_color(p.accent())
-                .child(app.tr(if index + 1 == STEPS.len() {
-                    Text::SetupDone
-                } else {
-                    Text::SetupNext
-                })),
-        )
-}
-
 pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> AnyElement {
     let p = app.palette();
     let width = f32::from(window.viewport_size().width) - tabs::column_width(app, window);
@@ -1294,8 +1263,11 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         return super::download::preparation(app, window, cx);
     }
     let setup = app.settings.setup;
+    if setup == Some(WELCOME_STEP) {
+        return super::onboarding::welcome(app, window, cx);
+    }
     let header = match setup {
-        Some(i) => setup_header(app, i, window.viewport_size().height < px(400.)),
+        Some(i) => super::onboarding::header(app, i, window),
         None => navigation(app, available, window, cx),
     }
     .px(px(inset));
@@ -1350,6 +1322,9 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
             list = list.child(plugin_row(app, index, &plugin, window, cx));
         }
     } else {
+        if setup == Some(LOOK_STEP) {
+            list = list.child(super::onboarding::preview(app));
+        }
         let mut last = None;
         for field in fields {
             let problem = problems
@@ -1386,7 +1361,6 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
             list = list.child(updates_page(app, cx));
         }
         if app.settings.shell_step() {
-            list = list.child(div().flex_none().p(px(8.)).child(app.tr(Text::SourceShell)));
             let options = std::iter::once((
                 None,
                 app.tr(Text::SystemDefault).to_string(),
@@ -1410,6 +1384,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                         .px(px(10.))
                         .gap(px(10.))
                         .items_start()
+                        .mx(px(8.))
                         .mb(px(6.))
                         .border_1()
                         .border_color(if selected { p.accent() } else { p.border() })
@@ -1443,7 +1418,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
                 );
             }
         }
-        if last.is_none() {
+        if last.is_none() && setup.is_none() {
             list = list.child(
                 div()
                     .p(px(8.))
@@ -1470,7 +1445,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         .child(header)
         .child(list.min_w_0())
         .when_some(setup, |d, i| {
-            d.child(setup_actions(app, i, cx).mx(px(inset)))
+            d.child(super::onboarding::actions(app, i, cx).mx(px(inset)))
         })
         .into_any_element()
 }

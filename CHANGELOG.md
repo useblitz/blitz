@@ -4,11 +4,17 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Changed
+
+- Onboarding opens on a welcome screen with animated pixel art and offers to take the
+  defaults right away. It then walks through shell, look, privacy and Ask AI one page at a
+  time, previews the chosen theme and font, downloading the font as you pick it, and shows a
+  few shortcuts while the rest downloads. Enter moves on.
+
 ### Fixed
 
 - Show the clipboard permissions, **mkdir** entering the new folder and the tool rulesets as
   switches in Settings, not as fields reading `true` or `false`.
-
 ## [0.5.0] - 2026-12-21
 
 Updating ends running shells, because the session protocol changed.
