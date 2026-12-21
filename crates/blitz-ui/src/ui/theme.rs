@@ -40,6 +40,15 @@ impl crate::Blitz {
 }
 
 impl Palette {
+    #[cfg(test)]
+    pub(super) fn from_theme(theme: blitz_plugins::Theme) -> Self {
+        Self {
+            theme,
+            radius: 0.,
+            font_size: 12.,
+        }
+    }
+
     /// The corners of menus and other floating panels, a little rounder than the controls in
     /// them. Square controls keep square panels.
     pub fn panel_radius(&self) -> f32 {

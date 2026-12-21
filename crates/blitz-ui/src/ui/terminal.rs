@@ -570,9 +570,134 @@ pub fn pointer_up(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>)
 /// unfocused appearance: enough to tell at a glance, not enough to stop reading them.
 const DIM: f32 = 0.6;
 
+/// Matches one run belonging to the built-in Blitz startup banner and returns its
+/// live theme color, so existing tabs update immediately when the theme changes.
+fn banner_color(
+    row: &[blitz_core::Run],
+    run: &blitz_core::Run,
+    palette: theme::Palette,
+) -> Option<Hsla> {
+    let first = row.first()?;
+    if first.col != 0 || !first.bold {
+        return None;
+    }
+    let art = match first.text.trim_end() {
+        "  .:*#*:." | "+####+:###+" | "+###:+####+" => {
+            if row.iter().skip(1).any(|r| !r.text.trim().is_empty()) {
+                return None;
+            }
+            return (run.col == 0).then(|| palette.accent());
+        }
+        "*##+  .:+**" => 2,
+        "**+:.  +##*" => 3,
+        _ => return None,
+    };
+    if run.col == 0 {
+        return Some(palette.accent());
+    }
+    if art == 2 {
+        // Row 2: logo, 3 spaces, bold "Blitz", optional muted version.
+        if run.col == 14 && run.text == "Blitz" {
+            return Some(palette.fg());
+        }
+        if run.col >= 19 {
+            return Some(palette.muted());
+        }
+    } else if art == 3 && run.col >= 14 {
+        // Row 3: logo, 3 spaces, muted shell name and version.
+        return Some(palette.muted());
+    }
+    None
+}
+
 /// Whether text chosen for a program's `canvas` stays readable on the theme's background.
 fn blends(canvas: Hsla, background: Hsla) -> bool {
     (canvas.l - background.l).abs() <= 0.25
+}
+
+#[test]
+fn banner_runs_use_live_theme_colors() {
+    let run = |col: usize, text: &str, bold: bool| blitz_core::Run {
+        col,
+        width: text.len(),
+        text: text.to_owned(),
+        bold,
+        italic: false,
+        underline: false,
+        fg: Some(0x123456),
+        bg: None,
+        fg_source: None,
+        bg_source: None,
+    };
+    let theme = blitz_plugins::Theme {
+        ui: blitz_plugins::theme::Ui {
+            background: blitz_plugins::theme::Color(0x000000),
+            foreground: blitz_plugins::theme::Color(0x111111),
+            active_text: blitz_plugins::theme::Color(0x222222),
+            muted: blitz_plugins::theme::Color(0x333333),
+            border: blitz_plugins::theme::Color(0x444444),
+            hover: blitz_plugins::theme::Color(0x555555),
+            active: blitz_plugins::theme::Color(0x666666),
+            accent: blitz_plugins::theme::Color(0x777777),
+            danger: blitz_plugins::theme::Color(0x888888),
+            warning: blitz_plugins::theme::Color(0x999999),
+        },
+        terminal: blitz_plugins::theme::Terminal {
+            foreground: blitz_plugins::theme::Color(0x111111),
+            cursor: blitz_plugins::theme::Color(0x111111),
+            black: blitz_plugins::theme::Color(0x000000),
+            white: blitz_plugins::theme::Color(0xffffff),
+        },
+        syntax: blitz_plugins::theme::Syntax {
+            keyword: blitz_plugins::theme::Color(0xaa0000),
+            string: blitz_plugins::theme::Color(0x00aa00),
+            function: blitz_plugins::theme::Color(0xaaaa00),
+            variable: blitz_plugins::theme::Color(0x0000aa),
+            constant: blitz_plugins::theme::Color(0xaa00aa),
+            type_name: blitz_plugins::theme::Color(0x00aaaa),
+            comment: blitz_plugins::theme::Color(0x808080),
+        },
+        bright: blitz_plugins::theme::Bright {
+            red: blitz_plugins::theme::Color(0xff0000),
+            green: blitz_plugins::theme::Color(0x00ff00),
+            yellow: blitz_plugins::theme::Color(0xffff00),
+            blue: blitz_plugins::theme::Color(0x0000ff),
+            magenta: blitz_plugins::theme::Color(0xff00ff),
+            cyan: blitz_plugins::theme::Color(0x00ffff),
+            white: blitz_plugins::theme::Color(0xffffff),
+        },
+    };
+    let palette = theme::Palette::from_theme(theme);
+
+    let top = [run(0, "  .:*#*:.  ", true)];
+    assert_eq!(banner_color(&top, &top[0], palette), Some(palette.accent()));
+
+    let mid = [
+        run(0, "*##+  .:+**", true),
+        run(11, "   ", false),
+        run(14, "Blitz", true),
+        run(19, " 0.4.0", false),
+    ];
+    assert_eq!(banner_color(&mid, &mid[0], palette), Some(palette.accent()));
+    assert_eq!(banner_color(&mid, &mid[2], palette), Some(palette.fg()));
+    assert_eq!(banner_color(&mid, &mid[3], palette), Some(palette.muted()));
+
+    let shell = [
+        run(0, "**+:.  +##*", true),
+        run(11, "   ", false),
+        run(14, "PowerShell 7.5", false),
+    ];
+    assert_eq!(
+        banner_color(&shell, &shell[0], palette),
+        Some(palette.accent())
+    );
+    assert_eq!(
+        banner_color(&shell, &shell[2], palette),
+        Some(palette.muted())
+    );
+
+    let regular = [run(0, "hello world", false)];
+    assert_eq!(banner_color(&regular, &regular[0], palette), None);
 }
 
 #[test]
@@ -1015,12 +1140,14 @@ pub fn pane(
                     };
 
                 for &(r, from, index) in &lines {
-                    for run in &from.rows[index] {
+                    let row = &from.rows[index];
+                    for run in row {
                         if run.text.trim_end().is_empty() {
                             continue;
                         }
                         let face = Face::of(run.bold, run.italic, run.underline);
-                        let fg = color(run.fg_source, run.fg, palette.term_fg());
+                        let fg = banner_color(row, run, palette)
+                            .unwrap_or_else(|| color(run.fg_source, run.fg, palette.term_fg()));
                         paint(window, at(run.col, r), &run.text, run.width, face, fg);
                     }
                 }

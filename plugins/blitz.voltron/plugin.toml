@@ -1,0 +1,34 @@
+id = "blitz.voltron"
+name = "Voltron-1.4 Mini"
+version = "1.4.0"
+license = "LicenseRef-LFM-Open-License-1.0"
+description = "A compact LFM3-based reasoning and coding model for Ask AI that runs on this computer, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# 1.73B active parameters (Lfm3ForCausalLM), supported by llama.cpp b12128+.
+# Standalone GGUF backbone without the Python TransmuteLM M8.5 n-gram engine.
+# Q4_K_M is the author's recommended default for speed and footprint.
+[[contributes.models]]
+id = "voltron-1.4-mini"
+name = "Voltron-1.4 Mini"
+license = "LicenseRef-LFM-Open-License-1.0"
+runtime = "blitz.llama-cpp/llama-server"
+file = "https://huggingface.co/Akahsizrr/voltron-1.4-mini-GGUF/resolve/4b4c07641a69f1dd5de409a91bb488f66a86cd32/voltron-1.4-mini-Q4_K_M.gguf"
+sha256 = "9ef7408c4b362cf51e25c8bec592a5246ad7d7d04f31e08dcd50b25e007b1f37"
+size = 1247083840
+context = 8192
+args = [
+    "--jinja",
+    "--reasoning-format", "deepseek",
+    "--reasoning", "on",
+    "--reasoning-budget", "256",
+    "--no-reasoning-preserve",
+    "-ngl", "99",
+    "-fa", "on",
+    "-np", "1",
+    "--temp", "0.6",
+    "--top-p", "0.95",
+]

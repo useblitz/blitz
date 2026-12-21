@@ -286,7 +286,7 @@ pub(super) fn preparation(app: &mut Blitz, window: &mut Window, cx: &gpui::App) 
     let status: SharedString = if !downloads.is_empty() {
         label(app, &names(&downloads))
     } else if app.ai_mode() == AiMode::Builtin && builtin.phase() == Phase::Starting {
-        let name = builtin.name().unwrap_or_default().to_owned();
+        let name = builtin.name().unwrap_or_default();
         app.format(Text::StartingModel, &[("name", &name)]).into()
     } else {
         SharedString::default()

@@ -1,0 +1,33 @@
+id = "blitz.granite"
+name = "Granite 4.2 3B"
+version = "4.2.0"
+license = "Apache-2.0"
+description = "IBM's compact Granite 4.2 3B reasoning model for Ask AI that runs on this computer, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# Dense reasoning model with Apache-2.0 weights. The model card recommends
+# temperature 1.0 and top_p 0.95 across all modes.
+[[contributes.models]]
+id = "granite-4.2-3b"
+name = "Granite 4.2 3B"
+license = "Apache-2.0"
+runtime = "blitz.llama-cpp/llama-server"
+file = "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf"
+sha256 = "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5"
+size = 2244011552
+context = 8192
+args = [
+    "--jinja",
+    "--reasoning-format", "deepseek",
+    "--reasoning", "on",
+    "--reasoning-budget", "256",
+    "--no-reasoning-preserve",
+    "-ngl", "99",
+    "-fa", "on",
+    "-np", "1",
+    "--temp", "1.0",
+    "--top-p", "0.95",
+]

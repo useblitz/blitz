@@ -25,8 +25,8 @@ use toml_edit::{Document, Item};
 pub use edit::update;
 pub use prefs::Prefs;
 pub use schema::{
-    Ai, AiMode, AntiAliasing, CursorStyle, DEFAULT_FONT, DEFAULT_LANGUAGE, DEFAULT_THEME, Level,
-    NERD_FONT_SYMBOLS, Settings, Terminal, Ui, describe, template,
+    Ai, AiMode, AiReasoning, AntiAliasing, CursorStyle, DEFAULT_FONT, DEFAULT_LANGUAGE,
+    DEFAULT_THEME, Level, NERD_FONT_SYMBOLS, Settings, Terminal, Ui, describe, template,
 };
 use schema::{Raw, SPECS, Value};
 

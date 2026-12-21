@@ -2769,7 +2769,12 @@ fn main() {
             let catalog = Catalog::load_all(|id| config.prefs.plugin_enabled(id));
             // One model server for every window, stopped when Blitz quits. On Windows it also
             // ends with a crashed Blitz.
-            cx.set_global(builtin::Builtin::new(&catalog));
+            let builtin = builtin::Builtin::new(&catalog);
+            builtin.configure(
+                &config.settings.ai.builtin_model,
+                config.settings.ai.reasoning,
+            );
+            cx.set_global(builtin);
             cx.on_app_quit(|cx| {
                 cx.global::<builtin::Builtin>().stop();
                 async {}

@@ -1,0 +1,30 @@
+id = "blitz.lfm3"
+name = "LFM3 1.7B"
+version = "3.0.0"
+license = "LicenseRef-LFM-Open-License-1.0"
+description = "A fast, compact tri-hybrid model from Liquid AI for Ask AI that runs on this computer, downloaded on first use."
+
+[compatibility]
+os = ["windows", "macos", "linux"]
+arch = ["x86_64", "aarch64"]
+
+# 1.73B parameters (lfm3 architecture), supported by llama.cpp b11960+.
+# Recommended general/tool-use sampling from the model card: temp 0.1, top_k 50, repeat_penalty 1.1.
+[[contributes.models]]
+id = "lfm3-1.7b"
+name = "LFM3 1.7B"
+license = "LicenseRef-LFM-Open-License-1.0"
+runtime = "blitz.llama-cpp/llama-server"
+file = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf"
+sha256 = "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+size = 1099627808
+context = 8192
+args = [
+    "--jinja",
+    "-ngl", "99",
+    "-fa", "on",
+    "-np", "1",
+    "--temp", "0.1",
+    "--top-k", "50",
+    "--repeat-penalty", "1.1",
+]

@@ -459,10 +459,45 @@ impl Blitz {
         cx.notify();
     }
 
-    /// The built-in model's name, if this computer can run one.
+    /// The selected built-in model's name, if this computer can run one.
     pub fn builtin_name(&self) -> Option<String> {
-        let (model, _) = self.shells.runnable_models().next()?;
-        Some(model.spec.name.clone())
+        let id = &self.config.settings.ai.builtin_model;
+        let selected = if id == blitz_ai::FIRST_MODEL {
+            self.shells.runnable_models().next()
+        } else {
+            self.shells
+                .runnable_models()
+                .find(|(model, _)| model.id == *id)
+                .or_else(|| self.shells.runnable_models().next())
+        };
+        selected.map(|(model, _)| model.spec.name.clone())
+    }
+
+    /// IDs of every built-in model that can run on this computer.
+    pub fn builtin_models(&self) -> Vec<String> {
+        self.shells
+            .runnable_models()
+            .map(|(model, _)| model.id.clone())
+            .collect()
+    }
+
+    /// Display label for a built-in model setting value (`auto` or a model ID).
+    pub fn builtin_model_label(&self, value: &str) -> String {
+        let model = if value == blitz_ai::FIRST_MODEL {
+            self.shells.runnable_models().next()
+        } else {
+            self.shells
+                .runnable_models()
+                .find(|(model, _)| model.id == value)
+                .or_else(|| self.shells.runnable_models().next())
+        };
+        match model {
+            Some((model, _)) => {
+                let gb = model.spec.size as f64 / 1_000_000_000.0;
+                format!("{} · {gb:.1} GB", model.spec.name)
+            }
+            None => value.to_owned(),
+        }
     }
 
     /// What the panel says while it waits. Downloads show in the ribbon's download indicator.
@@ -471,7 +506,7 @@ impl Blitz {
             let builtin = cx.global::<Builtin>();
             if builtin.phase() == Phase::Starting {
                 let model = builtin.name().unwrap_or_default();
-                return self.format(Text::AiStarting, &[("model", model)]).into();
+                return self.format(Text::AiStarting, &[("model", &model)]).into();
             }
         }
         self.tr(Text::AiThinking)
@@ -484,7 +519,7 @@ impl Blitz {
         }
         let builtin = cx.global::<Builtin>();
         match builtin.phase() {
-            Phase::Downloading { done, total } => Some((builtin.name()?.to_owned(), done, total)),
+            Phase::Downloading { done, total } => Some((builtin.name()?, done, total)),
             _ => None,
         }
     }
@@ -499,6 +534,10 @@ impl Blitz {
                 cx.background_executor().timer(pause).await;
                 let checked = view.update(cx, |app, cx| {
                     let builtin = cx.global::<Builtin>();
+                    builtin.configure(
+                        &app.config.settings.ai.builtin_model,
+                        app.config.settings.ai.reasoning,
+                    );
                     let phase = builtin.phase();
                     if app.ai_mode() != AiMode::Builtin {
                         if phase != Phase::Idle {

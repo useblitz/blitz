@@ -11,6 +11,7 @@ use blitz_ai::{
     local::{Server, ServerConfig, StartError},
 };
 use blitz_plugins::{Catalog, Model, ModelRuntime};
+use blitz_settings::AiReasoning;
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -60,6 +61,8 @@ impl Stop {
 
 #[derive(Default)]
 struct State {
+    active: Option<Arc<(Model, ModelRuntime)>>,
+    reasoning: AiReasoning,
     phase: Option<Phase>,
     server: Option<Server>,
     stop: Option<Stop>,
@@ -70,7 +73,7 @@ struct State {
 /// The process-wide model service. Cloning shares it.
 #[derive(Clone)]
 pub(crate) struct Builtin {
-    model: Option<Arc<(Model, ModelRuntime)>>,
+    models: Arc<[Arc<(Model, ModelRuntime)>]>,
     state: Arc<Mutex<State>>,
 }
 
@@ -78,14 +81,57 @@ impl gpui::Global for Builtin {}
 
 impl Builtin {
     pub fn new(catalog: &Catalog) -> Self {
-        let model = catalog
+        let models: Vec<_> = catalog
             .runnable_models()
-            .next()
-            .map(|(model, runtime)| Arc::new((model.clone(), runtime.clone())));
+            .map(|(model, runtime)| Arc::new((model.clone(), runtime.clone())))
+            .collect();
+        let active = models.first().cloned();
         Self {
-            model,
-            state: Arc::default(),
+            models: models.into(),
+            state: Arc::new(Mutex::new(State {
+                active,
+                ..State::default()
+            })),
         }
+    }
+
+    /// Selects a runnable model by ID (`auto` picks the first available one) and reasoning
+    /// budget. Switching stops any running server or pending download so it restarts on demand.
+    pub fn configure(&self, id: &str, reasoning: AiReasoning) -> bool {
+        let target = if id == blitz_ai::FIRST_MODEL {
+            self.models.first().cloned()
+        } else {
+            self.models
+                .iter()
+                .find(|entry| entry.0.id == id)
+                .or_else(|| self.models.first())
+                .cloned()
+        };
+        let (server, stop) = {
+            let mut state = self.lock();
+            let same_model = match (&state.active, &target) {
+                (Some(a), Some(b)) => a.0.id == b.0.id,
+                (None, None) => true,
+                _ => false,
+            };
+            let reasoning_matters = target
+                .as_ref()
+                .is_some_and(|entry| supports_reasoning(&entry.0.spec.args));
+            if same_model && (!reasoning_matters || state.reasoning == reasoning) {
+                state.reasoning = reasoning;
+                return false;
+            }
+            state.active = target;
+            state.reasoning = reasoning;
+            state.generation += 1;
+            state.phase = None;
+            (state.server.take(), state.stop.take())
+        };
+        if let Some(stop) = stop {
+            stop.cancel();
+        }
+        drop(server);
+        true
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -95,9 +141,12 @@ impl Builtin {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The model's name, if this computer can run one.
-    pub fn name(&self) -> Option<&str> {
-        self.model.as_ref().map(|model| model.0.spec.name.as_str())
+    /// The selected model's name, if this computer can run one.
+    pub fn name(&self) -> Option<String> {
+        self.lock()
+            .active
+            .as_ref()
+            .map(|model| model.0.spec.name.clone())
     }
 
     /// Where things stand. A server that died since it was ready counts as failed.
@@ -119,7 +168,10 @@ impl Builtin {
 
     /// Prepares and starts the model unless that is underway or done. Retries after a failure.
     pub fn start(&self) {
-        let Some(model) = self.model.clone() else {
+        let (Some(model), reasoning) = ({
+            let state = self.lock();
+            (state.active.clone(), state.reasoning)
+        }) else {
             return;
         };
         if matches!(
@@ -143,7 +195,7 @@ impl Builtin {
         let spawned = std::thread::Builder::new()
             .name("blitz-model".into())
             .spawn(move || {
-                let result = this.prepare(&model, generation, &stop);
+                let result = this.prepare(&model, reasoning, generation, &stop);
                 let mut state = this.lock();
                 if state.generation != generation {
                     return;
@@ -192,6 +244,7 @@ impl Builtin {
     fn prepare(
         &self,
         model: &(Model, ModelRuntime),
+        reasoning: AiReasoning,
         generation: u64,
         stop: &Stop,
     ) -> Result<Server, String> {
@@ -235,7 +288,7 @@ impl Builtin {
             program: runtime.program().to_path_buf(),
             model: path,
             context: spec.context,
-            args: spec.args.clone(),
+            args: apply_reasoning(&spec.args, reasoning),
         };
         match Server::start_cancellable(&config, LOAD_TIMEOUT, &stop.loading) {
             Ok(server) => Ok(server),
@@ -245,9 +298,90 @@ impl Builtin {
     }
 }
 
+fn supports_reasoning(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--reasoning" || arg == "--reasoning-budget")
+}
+
+/// Applies the user's reasoning preference to a model that opts into `--reasoning`.
+fn apply_reasoning(args: &[String], reasoning: AiReasoning) -> Vec<String> {
+    if !supports_reasoning(args) {
+        return args.to_vec();
+    }
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--reasoning" || arg == "--reasoning-budget" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with("--reasoning=") || arg.starts_with("--reasoning-budget=") {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    match reasoning {
+        AiReasoning::Off => out.extend(["--reasoning", "off"].map(String::from)),
+        AiReasoning::Low => {
+            out.extend(["--reasoning", "on", "--reasoning-budget", "256"].map(String::from));
+        }
+        AiReasoning::Medium => {
+            out.extend(["--reasoning", "on", "--reasoning-budget", "512"].map(String::from));
+        }
+        AiReasoning::High => {
+            out.extend(["--reasoning", "on", "--reasoning-budget", "-1"].map(String::from));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_overrides_only_thinking_models() {
+        let plain = vec!["--jinja".to_owned(), "--temp".to_owned(), "0.1".to_owned()];
+        assert_eq!(apply_reasoning(&plain, AiReasoning::Off), plain);
+
+        let thinking = vec![
+            "--jinja".to_owned(),
+            "--reasoning".to_owned(),
+            "on".to_owned(),
+            "--reasoning-budget".to_owned(),
+            "256".to_owned(),
+            "--temp".to_owned(),
+            "0.6".to_owned(),
+        ];
+        assert_eq!(
+            apply_reasoning(&thinking, AiReasoning::Off),
+            ["--jinja", "--temp", "0.6", "--reasoning", "off"]
+        );
+        assert_eq!(
+            apply_reasoning(&thinking, AiReasoning::Medium),
+            [
+                "--jinja",
+                "--temp",
+                "0.6",
+                "--reasoning",
+                "on",
+                "--reasoning-budget",
+                "512"
+            ]
+        );
+        assert_eq!(
+            apply_reasoning(&thinking, AiReasoning::High),
+            [
+                "--jinja",
+                "--temp",
+                "0.6",
+                "--reasoning",
+                "on",
+                "--reasoning-budget",
+                "-1"
+            ]
+        );
+    }
 
     #[test]
     fn a_stop_discards_a_preparation_that_finishes_later() {

@@ -398,6 +398,8 @@ fn control(app: &Blitz, field: Field, value: &str, cx: &mut Context<Blitz>) -> A
             | Smooth
             | Scrolling
             | AiSource
+            | AiBuiltinModel
+            | AiReasoning
             | AiModel
             | AiRouterModel
     );

@@ -146,8 +146,13 @@ impl Answer {
         } else {
             (String::new(), text.to_owned(), Vec::new())
         };
+        let command = if settings.is_empty() {
+            command(&raw)?
+        } else {
+            String::new()
+        };
         let answer = Self {
-            command: command(&raw)?,
+            command,
             explanation: plain(&explanation, MAX_EXPLANATION),
             settings,
         };
@@ -204,6 +209,23 @@ mod tests {
         assert!(!parse("cd /\nls").single_line());
         let long = serde_json::json!({"command": "x".repeat(MAX_COMMAND + 1)}).to_string();
         assert_eq!(Answer::parse(&long), None);
+    }
+
+    #[test]
+    fn settings_changes_drop_redundant_command() {
+        let reply = serde_json::json!({
+            "command": "blitz config set ui.theme \"Tokyo Night\"",
+            "explanation": "Switches the theme to Tokyo Night.",
+            "settings": [
+                {"key": "ui.theme", "value": "Tokyo Night"}
+            ]
+        })
+        .to_string();
+        let answer = Answer::parse(&reply).expect("an answer");
+        assert!(answer.command.is_empty());
+        assert_eq!(answer.settings.len(), 1);
+        assert_eq!(answer.settings[0].key, "ui.theme");
+        assert_eq!(answer.settings[0].value, "Tokyo Night");
     }
 
     #[test]

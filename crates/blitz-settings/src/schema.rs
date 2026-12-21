@@ -53,6 +53,20 @@ pub enum AiMode {
     OpenRouter,
 }
 
+/// How much reasoning a built-in thinking model may spend before answering.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AiReasoning {
+    /// Answer right away without hidden thinking tokens.
+    Off,
+    /// Brief thinking (256 tokens) for fast command answers.
+    #[default]
+    Low,
+    /// Moderate thinking (512 tokens) for trickier questions.
+    Medium,
+    /// No token cap on thinking.
+    High,
+}
+
 /// The names of each [`Level`], as settings spell them.
 const LEVELS: &[&str] = &["off", "subtle", "strong"];
 
@@ -159,6 +173,10 @@ pub struct Ui {
 pub struct Ai {
     /// Which of the two sources answers, if any.
     pub mode: AiMode,
+    /// Built-in model ID, or `auto` for the first available one.
+    pub builtin_model: String,
+    /// How much reasoning a built-in thinking model may spend before answering.
+    pub reasoning: AiReasoning,
     /// Address of the local server.
     pub local_url: String,
     /// Model on the local server, or `auto` for the first it lists.
@@ -528,6 +546,20 @@ pub(crate) const SPECS: &[Spec] = &[
     },
     Spec {
         section: "ai",
+        key: "builtin_model",
+        about: "Built-in model to download and run on this computer. \"auto\" picks the first\n\
+                available one.",
+        kind: Kind::Text("auto"),
+    },
+    Spec {
+        section: "ai",
+        key: "reasoning",
+        about: "How long a built-in thinking model may reason before answering.\n\
+                Off skips thinking. Low uses up to 256 tokens, medium 512, high is uncapped.",
+        kind: Kind::Choice(&["off", "low", "medium", "high"], "low"),
+    },
+    Spec {
+        section: "ai",
         key: "local_url",
         about: "Address of the local server's OpenAI-compatible API. Ollama uses port 11434,\n\
                 LM Studio 1234 and llama.cpp 8080.",
@@ -729,6 +761,13 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             Value::Choice("local") => AiMode::Local,
             Value::Choice("openrouter") => AiMode::OpenRouter,
             _ => AiMode::Off,
+        },
+        builtin_model: text(get("ai", "builtin_model")),
+        reasoning: match get("ai", "reasoning") {
+            Value::Choice("off") => AiReasoning::Off,
+            Value::Choice("medium") => AiReasoning::Medium,
+            Value::Choice("high") => AiReasoning::High,
+            _ => AiReasoning::Low,
         },
         local_url: text(get("ai", "local_url")),
         local_model: text(get("ai", "local_model")),

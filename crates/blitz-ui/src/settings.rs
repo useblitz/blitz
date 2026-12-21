@@ -4,7 +4,7 @@ use crate::{
     Blitz, TabId, TextEdit,
     i18n::{Language, Text},
 };
-use blitz_settings::{AiMode, AntiAliasing, CursorStyle, Level, Settings};
+use blitz_settings::{AiMode, AiReasoning, AntiAliasing, CursorStyle, Level, Settings};
 use gpui::{Context, Pixels, Point, ScrollHandle};
 use std::{
     cell::Cell,
@@ -55,6 +55,8 @@ pub enum Field {
     Topmost,
     Updates,
     AiSource,
+    AiBuiltinModel,
+    AiReasoning,
     AiUrl,
     AiModel,
     AiKey,
@@ -67,7 +69,15 @@ pub const STEPS: &[(Text, &[Field])] = &[
     (Text::Privacy, &[BarHistory, History]),
     (
         Text::GroupAi,
-        &[AiSource, AiUrl, AiModel, AiKey, AiRouterModel],
+        &[
+            AiSource,
+            AiBuiltinModel,
+            AiReasoning,
+            AiUrl,
+            AiModel,
+            AiKey,
+            AiRouterModel,
+        ],
     ),
 ];
 
@@ -84,7 +94,7 @@ pub const GROUPS: [Text; 7] = [
     Text::GroupPlugins,
     Text::GroupUpdates,
 ];
-pub const FIELDS: [Field; 43] = [
+pub const FIELDS: [Field; 45] = [
     Language,
     Updates,
     LastTab,
@@ -124,6 +134,8 @@ pub const FIELDS: [Field; 43] = [
     MkdirCd,
     ToolRulesets,
     AiSource,
+    AiBuiltinModel,
+    AiReasoning,
     AiUrl,
     AiModel,
     AiKey,
@@ -139,13 +151,16 @@ impl Field {
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
             | Smoothing => 2,
             Cursor | ProgramBg | Confirm | Banner | Open | MkdirCd | ToolRulesets => 3,
-            AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
+            AiSource | AiBuiltinModel | AiReasoning | AiUrl | AiModel | AiKey | AiRouterModel => {
+                AI_GROUP
+            }
             Updates => UPDATES_GROUP,
         }
     }
     /// The mode a row belongs to, nested below the choice of mode.
     pub fn ai_mode(self) -> Option<AiMode> {
         match self {
+            AiBuiltinModel | AiReasoning => Some(AiMode::Builtin),
             AiUrl | AiModel => Some(AiMode::Local),
             AiKey | AiRouterModel => Some(AiMode::OpenRouter),
             _ => None,
@@ -192,6 +207,8 @@ impl Field {
             ToolRulesets => "terminal.tool_rulesets",
             ProgramBg => "terminal.program_background",
             AiSource => "ai.mode",
+            AiBuiltinModel => "ai.builtin_model",
+            AiReasoning => "ai.reasoning",
             AiUrl => "ai.local_url",
             AiModel => "ai.local_model",
             // Not a setting in the file: the key stays in the credential store.
@@ -240,8 +257,9 @@ impl Field {
             ToolRulesets => Text::ToolRulesetsTitle,
             ProgramBg => Text::ProgramBgTitle,
             AiSource => Text::AiModeTitle,
+            AiBuiltinModel | AiModel | AiRouterModel => Text::AiModelTitle,
+            AiReasoning => Text::AiReasoningTitle,
             AiUrl => Text::AiUrlTitle,
-            AiModel | AiRouterModel => Text::AiModelTitle,
             AiKey => Text::AiKeyTitle,
         }
     }
@@ -286,6 +304,8 @@ impl Field {
             ToolRulesets => Text::ToolRulesetsAbout,
             ProgramBg => Text::ProgramBgAbout,
             AiSource => Text::AiModeAbout,
+            AiBuiltinModel => Text::AiBuiltinModelAbout,
+            AiReasoning => Text::AiReasoningAbout,
             AiUrl => Text::AiUrlAbout,
             AiModel => Text::AiModelAbout,
             AiRouterModel => Text::AiRouterModelAbout,
@@ -349,6 +369,14 @@ impl Field {
                 AiMode::OpenRouter => "openrouter",
             }
             .into(),
+            AiBuiltinModel => s.ai.builtin_model.clone(),
+            AiReasoning => match s.ai.reasoning {
+                AiReasoning::Off => "off",
+                AiReasoning::Low => "low",
+                AiReasoning::Medium => "medium",
+                AiReasoning::High => "high",
+            }
+            .into(),
             AiUrl => s.ai.local_url.clone(),
             AiModel => s.ai.local_model.clone(),
             AiRouterModel => s.ai.openrouter_model.clone(),
@@ -391,6 +419,14 @@ impl Field {
                 },
                 "local" => app.tr(Text::AiLocal).to_string(),
                 "openrouter" => "OpenRouter".into(),
+                other => other.to_owned(),
+            },
+            AiBuiltinModel => app.builtin_model_label(value),
+            AiReasoning => match value {
+                "off" => app.tr(Text::LevelOff).to_string(),
+                "low" => app.tr(Text::ReasoningLow).to_string(),
+                "medium" => app.tr(Text::ReasoningMedium).to_string(),
+                "high" => app.tr(Text::ReasoningHigh).to_string(),
                 other => other.to_owned(),
             },
             AiModel if value == blitz_ai::FIRST_MODEL => app.tr(Text::AiFirstModel).to_string(),
@@ -447,6 +483,8 @@ impl Field {
                 .filter(|mode| *mode != "builtin" || app.builtin_name().is_some())
                 .map(String::from)
                 .collect(),
+            AiBuiltinModel => app.builtin_models(),
+            AiReasoning => ["off", "low", "medium", "high"].map(String::from).to_vec(),
             AiModel | AiRouterModel => app.ai_models(),
             _ => vec![],
         }
@@ -623,9 +661,10 @@ impl Page {
         let query = self.query.text.trim();
         let mode = self.value(AiSource, settings);
         let shown = move |f: Field| match f.ai_mode() {
+            Some(AiMode::Builtin) => mode == "builtin",
             Some(AiMode::Local) => mode == "local",
-            Some(_) => mode == "openrouter",
-            None => true,
+            Some(AiMode::OpenRouter) => mode == "openrouter",
+            _ => true,
         };
         let exact = FIELDS
             .into_iter()
@@ -1103,6 +1142,10 @@ impl Blitz {
                     match result {
                         Ok(loaded) => {
                             app.config.apply(Ok(loaded));
+                            cx.global::<crate::builtin::Builtin>().configure(
+                                &app.config.settings.ai.builtin_model,
+                                app.config.settings.ai.reasoning,
+                            );
                             app.refresh_language();
                             app.fetch_fonts(cx);
                         }
@@ -1372,6 +1415,11 @@ mod tests {
             page.fields(&language, settings).collect()
         };
         assert_eq!(fields(&page, &settings), [AiSource]);
+        settings.ai.mode = AiMode::Builtin;
+        assert_eq!(
+            fields(&page, &settings),
+            [AiSource, AiBuiltinModel, AiReasoning]
+        );
         settings.ai.mode = AiMode::Local;
         assert_eq!(fields(&page, &settings), [AiSource, AiUrl, AiModel]);
         settings.ai.mode = AiMode::OpenRouter;

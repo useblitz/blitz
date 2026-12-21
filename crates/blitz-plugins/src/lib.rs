@@ -427,7 +427,19 @@ pub const BUNDLED: &[Bundle] = &[
         files: &[],
     },
     Bundle {
+        manifest: include_str!("../../../plugins/blitz.voltron/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
         manifest: include_str!("../../../plugins/blitz.nanbeige/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.lfm3/plugin.toml"),
+        files: &[],
+    },
+    Bundle {
+        manifest: include_str!("../../../plugins/blitz.granite/plugin.toml"),
         files: &[],
     },
     Bundle {
@@ -1712,11 +1724,26 @@ mod tests {
                 .runnable_models()
                 .map(|(model, runtime)| (model.id.as_str(), runtime.id.as_str()))
                 .collect();
-            let expected = runnable.then_some((
-                "blitz.nanbeige/nanbeige4.3-3b",
-                "blitz.llama-cpp/llama-server",
-            ));
-            assert_eq!(models.first().copied(), expected, "{os:?} {arch:?}");
+            let expected = if runnable {
+                vec![
+                    (
+                        "blitz.voltron/voltron-1.4-mini",
+                        "blitz.llama-cpp/llama-server",
+                    ),
+                    (
+                        "blitz.nanbeige/nanbeige4.3-3b",
+                        "blitz.llama-cpp/llama-server",
+                    ),
+                    ("blitz.lfm3/lfm3-1.7b", "blitz.llama-cpp/llama-server"),
+                    (
+                        "blitz.granite/granite-4.2-3b",
+                        "blitz.llama-cpp/llama-server",
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(models, expected, "{os:?} {arch:?}");
             if let Some((_, runtime)) = catalog.runnable_models().next() {
                 let program = runtime.program();
                 assert!(program.is_absolute());
