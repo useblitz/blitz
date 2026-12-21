@@ -12,7 +12,7 @@ use blitz_core::{Frame, ImageData, SessionId};
 use blitz_diagnostics::{self as diag, Event as Log, Stage};
 use blitz_ipc::{
     Endpoint, Gate, Listener, SessionInfo, Stream,
-    protocol::{self, Reply, Request, VERSION},
+    protocol::{self, Reply, Request, Update, VERSION},
 };
 use std::{
     collections::HashMap,
@@ -73,8 +73,8 @@ struct Entry {
     order: u64,
 }
 
-/// What the connection writer sends, in order. Updates carry the frames and are diffed while
-/// serialized, so no owned copy of the changed rows is built.
+/// What the connection writer sends, in order. Updates carry the frames and are diffed by the
+/// writer, off the view that queued them.
 enum Outgoing {
     Reply(Box<Reply>),
     Update {
@@ -227,14 +227,9 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
                     (result, stage)
                 }
                 Outgoing::Update { id, previous, next } => {
-                    let result = protocol::write_update(
-                        &mut writer,
-                        id,
-                        previous.as_deref(),
-                        &next,
-                        &mut buf,
-                    )
-                    .await;
+                    let update = Update::between(previous.as_deref(), &next);
+                    let reply = Reply::Update { id, update };
+                    let result = protocol::write_with(&mut writer, &reply, &mut buf).await;
                     (result, Some(id))
                 }
             };

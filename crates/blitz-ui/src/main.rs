@@ -2917,15 +2917,18 @@ mod tests {
         };
         assert!(frame_ends_loading(&ended));
         let mut output = Frame {
-            rows: vec![vec![]],
+            rows: vec![Default::default()],
             ..Frame::default()
         };
         assert!(!frame_ends_loading(&output));
-        output.rows = vec![vec![blitz_core::Run {
-            width: 1,
-            text: "x".into(),
-            ..blitz_core::Run::default()
-        }]];
+        output.rows = vec![
+            [blitz_core::Run {
+                width: 1,
+                text: "x".into(),
+                ..blitz_core::Run::default()
+            }]
+            .into(),
+        ];
         assert!(frame_ends_loading(&output));
     }
 

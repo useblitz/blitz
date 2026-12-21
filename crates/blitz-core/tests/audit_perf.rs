@@ -9,7 +9,7 @@ fn hover() {
         ..Run::default()
     };
     let frame = Frame {
-        rows: vec![vec![run]],
+        rows: vec![vec![run].into()],
         ..Frame::default()
     };
     measure(|| {

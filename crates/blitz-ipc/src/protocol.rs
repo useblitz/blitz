@@ -5,8 +5,7 @@
 //! two versions can at least tell each other that they disagree.
 
 use blitz_core::{
-    Cell, Frame, ImageData, ImagePlacement, Key, Launch, Mods, MouseAction, MouseButton, Run,
-    SessionId, View,
+    Cell, Frame, ImageData, Key, Launch, Mods, MouseAction, MouseButton, Row, SessionId,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io;
@@ -15,7 +14,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The protocol version this build speaks. The server refuses any other.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Maximum outstanding export and text requests per client connection.
 pub const SLOW_BACKLOG: usize = 64;
@@ -69,7 +68,8 @@ pub enum Request {
     Input {
         /// The session to write to.
         id: SessionId,
-        /// Text or escape sequences, already encoded.
+        /// Text or escape sequences, already encoded. Base64 on the wire.
+        #[serde(with = "base64_bytes")]
         bytes: Vec<u8>,
     },
     /// Writes a key the server encodes against the program's current modes.
@@ -204,7 +204,7 @@ pub enum Reply {
     Image {
         /// The session owning the image.
         id: SessionId,
-        /// Matches [`ImagePlacement::id`].
+        /// Matches [`blitz_core::ImagePlacement::id`].
         image_id: u64,
         /// The pixels, base64 on the wire.
         #[serde(with = "pixels")]
@@ -232,8 +232,22 @@ pub struct SessionInfo {
     pub ended: bool,
 }
 
-/// Image pixels as base64. A JSON array of bytes would be about four times their size, past
-/// the message limit for a large image.
+/// Bytes as base64. A JSON array of bytes would be about four times their size.
+mod base64_bytes {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        let text = <std::borrow::Cow<'de, str>>::deserialize(from)?;
+        STANDARD.decode(text.as_bytes()).map_err(D::Error::custom)
+    }
+}
+
+/// Image pixels as base64, which a large image would not fit the message limit without.
 mod pixels {
     use super::{Arc, ImageData};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -272,59 +286,20 @@ mod pixels {
 /// cannot happen; a new attachment starts over with a full frame.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Update {
-    /// `rows` holds every row, and nothing is kept from before.
+    /// `changed` holds every row, and nothing is kept from before.
     pub full: bool,
     /// The number of rows in the frame.
     pub height: usize,
     /// Changed rows by index.
-    pub rows: Vec<(usize, Vec<Run>)>,
-    /// Search position and count.
-    pub matches: Option<(usize, usize)>,
-    /// Visible result spans.
-    pub highlights: Vec<(usize, usize, usize, bool)>,
-    /// See [`Frame::cursor`].
-    pub cursor: Option<(usize, usize)>,
-    /// See [`Frame::error`].
-    pub error: Option<String>,
-    /// See [`Frame::ended`].
-    pub ended: bool,
-    /// See [`Frame::exit_code`].
-    pub exit_code: Option<u32>,
-    /// See [`Frame::title`].
-    pub title: String,
-    /// See [`Frame::bracketed`].
-    pub bracketed: bool,
-    /// See [`Frame::application`].
-    pub application: bool,
-    /// See [`Frame::cwd`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<PathBuf>,
-    /// Local shell process ID.
-    pub shell_pid: Option<u32>,
-    /// Current shell integration execution state.
-    #[serde(default)]
-    pub command_running: bool,
-    /// See [`Frame::full_screen`].
-    #[serde(default)]
-    pub full_screen: bool,
-    /// See [`Frame::mouse_tracking`].
-    #[serde(default)]
-    pub mouse_tracking: bool,
-    /// See [`Frame::view`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub view: Option<View>,
-    /// See [`Frame::wrapped_rows`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub wrapped_rows: Vec<bool>,
-    /// See [`Frame::images`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<ImagePlacement>,
+    pub changed: Vec<(usize, Row)>,
+    /// Everything else in the frame. Its `rows` are left empty.
+    pub frame: Frame,
 }
 
 impl Update {
     /// What turns `previous` into `next`, or all of `next` when there is no previous frame.
     pub fn between(previous: Option<&Frame>, next: &Frame) -> Self {
-        let rows = next
+        let changed = next
             .rows
             .iter()
             .enumerate()
@@ -334,246 +309,29 @@ impl Update {
         Self {
             full: previous.is_none(),
             height: next.rows.len(),
-            rows,
-            matches: next.matches,
-            highlights: next.highlights.clone(),
-            cursor: next.cursor,
-            error: next.error.clone(),
-            ended: next.ended,
-            exit_code: next.exit_code,
-            title: next.title.clone(),
-            bracketed: next.bracketed,
-            application: next.application,
-            cwd: next.cwd.clone(),
-            shell_pid: next.shell_pid,
-            command_running: next.command_running,
-            full_screen: next.full_screen,
-            mouse_tracking: next.mouse_tracking,
-            view: next.view,
-            wrapped_rows: next.wrapped_rows.clone(),
-            images: next.images.clone(),
+            changed,
+            frame: Frame {
+                rows: Vec::new(),
+                ..next.clone()
+            },
         }
     }
 
     /// The frame this update describes, built on `previous` unless it is full.
     pub fn apply(self, previous: Option<&Frame>) -> Frame {
-        let Update {
-            full,
-            height,
-            rows: changed,
-            matches,
-            highlights,
-            cursor,
-            error,
-            ended,
-            exit_code,
-            title,
-            bracketed,
-            application,
-            cwd,
-            shell_pid,
-            command_running,
-            full_screen,
-            mouse_tracking,
-            view,
-            wrapped_rows,
-            images,
-        } = self;
-        let mut changed = changed;
-        changed.sort_by_key(|(i, _)| *i);
-        let mut changed = changed.into_iter().peekable();
-        let previous = previous.filter(|_| !full);
-        let mut rows = Vec::with_capacity(height);
-        for i in 0..height {
-            let mut replacement = None;
-            while let Some((index, _)) = changed.peek() {
-                if *index < i {
-                    changed.next();
-                    continue;
-                }
-                if *index == i {
-                    if let Some((_, row)) = changed.next() {
-                        replacement = Some(row);
-                    }
-                    continue;
-                }
-                break;
-            }
-            if let Some(row) = replacement {
-                rows.push(row);
-            } else if let Some(row) = previous.and_then(|frame| frame.rows.get(i)) {
-                rows.push(row.clone());
-            } else {
-                rows.push(Vec::new());
-            }
-        }
-        Frame {
-            rows,
-            matches,
-            highlights,
-            cursor,
-            error,
-            ended,
-            exit_code,
-            title,
-            bracketed,
-            application,
-            cwd,
-            shell_pid,
-            command_running,
-            full_screen,
-            mouse_tracking,
-            view,
-            wrapped_rows,
-            images,
-        }
-    }
-
-    /// Like [`Update::apply`], but reuses `previous`'s rows instead of cloning those that stay.
-    pub(crate) fn apply_owned(self, previous: Option<Frame>) -> Frame {
-        let Update {
-            full,
-            height,
-            rows: changed,
-            matches,
-            highlights,
-            cursor,
-            error,
-            ended,
-            exit_code,
-            title,
-            bracketed,
-            application,
-            cwd,
-            shell_pid,
-            command_running,
-            full_screen,
-            mouse_tracking,
-            view,
-            wrapped_rows,
-            images,
-        } = self;
         let mut rows = match previous {
-            Some(previous) if !full => previous.rows,
+            Some(previous) if !self.full => previous.rows.clone(),
             _ => Vec::new(),
         };
-        rows.resize_with(height, Vec::default);
-        for (i, row) in changed {
+        rows.resize_with(self.height, Row::default);
+        for (i, row) in self.changed {
             if let Some(slot) = rows.get_mut(i) {
                 *slot = row;
             }
         }
-        Frame {
-            rows,
-            matches,
-            highlights,
-            cursor,
-            error,
-            ended,
-            exit_code,
-            title,
-            bracketed,
-            application,
-            cwd,
-            shell_pid,
-            command_running,
-            full_screen,
-            mouse_tracking,
-            view,
-            wrapped_rows,
-            images,
-        }
+        Frame { rows, ..self.frame }
     }
 }
-
-struct ChangedRows<'a> {
-    previous: Option<&'a Frame>,
-    next: &'a Frame,
-}
-
-impl Serialize for ChangedRows<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(None)?;
-        for (i, row) in self.next.rows.iter().enumerate() {
-            if self.previous.is_none_or(|p| p.rows.get(i) != Some(row)) {
-                seq.serialize_element(&(i, row))?;
-            }
-        }
-        seq.end()
-    }
-}
-
-#[derive(Serialize)]
-struct UpdateRef<'a> {
-    full: bool,
-    height: usize,
-    rows: ChangedRows<'a>,
-    matches: Option<(usize, usize)>,
-    highlights: &'a [(usize, usize, usize, bool)],
-    cursor: Option<(usize, usize)>,
-    error: Option<&'a str>,
-    ended: bool,
-    exit_code: Option<u32>,
-    title: &'a str,
-    bracketed: bool,
-    application: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cwd: Option<&'a PathBuf>,
-    shell_pid: Option<u32>,
-    command_running: bool,
-    full_screen: bool,
-    mouse_tracking: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    view: Option<View>,
-    #[serde(skip_serializing_if = "slice_is_empty")]
-    wrapped_rows: &'a [bool],
-    #[serde(skip_serializing_if = "slice_is_empty")]
-    images: &'a [ImagePlacement],
-}
-
-fn slice_is_empty<T>(slice: &&[T]) -> bool {
-    slice.is_empty()
-}
-
-impl<'a> UpdateRef<'a> {
-    fn new(previous: Option<&'a Frame>, next: &'a Frame) -> Self {
-        Self {
-            full: previous.is_none(),
-            height: next.rows.len(),
-            rows: ChangedRows { previous, next },
-            matches: next.matches,
-            highlights: &next.highlights,
-            cursor: next.cursor,
-            error: next.error.as_deref(),
-            ended: next.ended,
-            exit_code: next.exit_code,
-            title: &next.title,
-            bracketed: next.bracketed,
-            application: next.application,
-            cwd: next.cwd.as_ref(),
-            shell_pid: next.shell_pid,
-            command_running: next.command_running,
-            full_screen: next.full_screen,
-            mouse_tracking: next.mouse_tracking,
-            view: next.view,
-            wrapped_rows: &next.wrapped_rows,
-            images: &next.images,
-        }
-    }
-}
-
-#[derive(Serialize)]
-enum ReplyRef<'a> {
-    Update {
-        id: SessionId,
-        update: UpdateRef<'a>,
-    },
-}
-
 fn prepare(buf: &mut Vec<u8>) {
     buf.clear();
     buf.extend_from_slice(&[0; 4]);
@@ -616,27 +374,6 @@ where
     finish(writer, buf).await
 }
 
-/// Writes a [`Reply::Update`] for `previous` to `next` straight from the frames, without
-/// building an owned update or cloning the rows it sends.
-pub async fn write_update<W>(
-    writer: &mut W,
-    id: SessionId,
-    previous: Option<&Frame>,
-    next: &Frame,
-    buf: &mut Vec<u8>,
-) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin,
-{
-    prepare(buf);
-    let reply = ReplyRef::Update {
-        id,
-        update: UpdateRef::new(previous, next),
-    };
-    serde_json::to_writer(&mut *buf, &reply)?;
-    finish(writer, buf).await
-}
-
 /// Reads one message. A clean end of stream is [`io::ErrorKind::UnexpectedEof`].
 pub async fn read<R, T>(reader: &mut R) -> io::Result<T>
 where
@@ -668,6 +405,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blitz_core::{Run, View};
 
     fn run(col: usize, text: &str) -> Run {
         Run {
@@ -681,7 +419,7 @@ mod tests {
 
     fn frame(rows: &[&str]) -> Frame {
         Frame {
-            rows: rows.iter().map(|text| vec![run(0, text)]).collect(),
+            rows: rows.iter().map(|text| vec![run(0, text)].into()).collect(),
             cursor: Some((1, 0)),
             title: "shell".into(),
             ..Frame::default()
@@ -693,7 +431,7 @@ mod tests {
         let first = frame(&["a", "b", "c"]);
         let full = Update::between(None, &first);
         assert!(full.full);
-        assert_eq!(full.rows.len(), 3);
+        assert_eq!(full.changed.len(), 3);
         assert_eq!(full.clone().apply(None), first);
 
         let mut next = frame(&["a", "B", "c", "d"]);
@@ -707,7 +445,7 @@ mod tests {
         let diff = Update::between(Some(&first), &next);
         assert!(!diff.full);
         assert_eq!(
-            diff.rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            diff.changed.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
             [1, 3]
         );
         assert_eq!(diff.apply(Some(&first)), next);
@@ -808,40 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_updates_keep_the_exact_wire_format() -> io::Result<()> {
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        runtime.block_on(async {
-            let first = frame(&["a", "b", "c"]);
-            let mut next = frame(&["a", "B", "c", "d"]);
-            next.matches = Some((1, 1));
-            next.highlights.push((0, 0, 1, true));
-            next.error = Some("failed".into());
-            next.ended = true;
-            next.exit_code = Some(2);
-            next.bracketed = true;
-            next.application = true;
-            next.cwd = Some("C:\\work".into());
-            next.shell_pid = Some(9);
-            next.command_running = true;
-            next.full_screen = true;
-            next.view = Some(View { top: 7, total: 11 });
-            let mut buf = Vec::new();
-            for (previous, next) in [(None, &first), (Some(&first), &next)] {
-                let mut borrowed = Vec::new();
-                write_update(&mut borrowed, SessionId(7), previous, next, &mut buf).await?;
-                let reply = Reply::Update {
-                    id: SessionId(7),
-                    update: Update::between(previous, next),
-                };
-                let mut expected = Vec::new();
-                write_with(&mut expected, &reply, &mut Vec::new()).await?;
-                assert_eq!(borrowed, expected);
-            }
-            Ok(())
-        })
-    }
-
-    #[test]
     fn buffered_reads_and_writes_reuse_their_storage() -> io::Result<()> {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         runtime.block_on(async {
@@ -873,22 +577,20 @@ mod tests {
     }
 
     #[test]
-    fn applying_updates_keeps_previous_rows_and_ignores_out_of_range_indices() {
+    fn applying_updates_shares_kept_rows_and_ignores_out_of_range_indices() {
         let previous = frame(&["a", "b", "c"]);
         let update = Update {
             full: false,
             height: 2,
-            rows: vec![
-                (1, vec![run(0, "B")]),
-                (0, vec![run(0, "A")]),
-                (99, vec![run(0, "x")]),
+            changed: vec![
+                (1, vec![run(0, "B")].into()),
+                (99, vec![run(0, "x")].into()),
             ],
-            ..Update::default()
+            frame: Frame::default(),
         };
-        let applied = update.clone().apply(Some(&previous));
+        let applied = update.apply(Some(&previous));
         assert_eq!(applied.rows.len(), 2);
-        assert_eq!(applied.rows[0][0].text, "A");
+        assert!(Arc::ptr_eq(&applied.rows[0], &previous.rows[0]));
         assert_eq!(applied.rows[1][0].text, "B");
-        assert_eq!(update.apply_owned(Some(previous)), applied);
     }
 }

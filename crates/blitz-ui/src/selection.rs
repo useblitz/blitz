@@ -127,6 +127,7 @@ mod tests {
                         text: line.into(),
                         ..Run::default()
                     }]
+                    .into()
                 })
                 .collect(),
             ..Frame::default()

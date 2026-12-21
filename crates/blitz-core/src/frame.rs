@@ -2,53 +2,74 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+/// One row of the grid as runs. Frames share the rows that did not change, so copying a frame
+/// costs one reference count per row.
+pub type Row = Arc<[Run]>;
+
+/// Keeps default values off the wire, which most fields of most frames and runs hold.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
 
 /// An immutable snapshot of the visible terminal grid.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Frame {
     /// Selected match (one-based) and total. None indicates an invalid pattern.
+    #[serde(skip_serializing_if = "is_default")]
     pub matches: Option<(usize, usize)>,
     /// Visible search spans as row, column, width and current flag.
+    #[serde(skip_serializing_if = "is_default")]
     pub highlights: Vec<(usize, usize, usize, bool)>,
     /// Runs per row, including blank rows.
-    pub rows: Vec<Vec<Run>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Row>,
     /// Visible cursor in zero-based columns and rows.
+    #[serde(skip_serializing_if = "is_default")]
     pub cursor: Option<(usize, usize)>,
     /// Session status on exit or failure.
+    #[serde(skip_serializing_if = "is_default")]
     pub error: Option<String>,
     /// The shell exited. Launch failures leave this unset.
+    #[serde(skip_serializing_if = "is_default")]
     pub ended: bool,
     /// The shell's exit code, when the platform reported one.
+    #[serde(skip_serializing_if = "is_default")]
     pub exit_code: Option<u32>,
     /// Sanitized OSC window title.
+    #[serde(skip_serializing_if = "is_default")]
     pub title: String,
     /// Wrap clipboard text in paste delimiters.
+    #[serde(skip_serializing_if = "is_default")]
     pub bracketed: bool,
     /// Use application cursor sequences.
+    #[serde(skip_serializing_if = "is_default")]
     pub application: bool,
     /// The local directory the shell last reported through OSC 7.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default")]
     pub cwd: Option<PathBuf>,
     /// Local shell process to check for active jobs before closing.
+    #[serde(skip_serializing_if = "is_default")]
     pub shell_pid: Option<u32>,
     /// Shell integration reported command execution without a subsequent prompt or exit.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub command_running: bool,
     /// A full-screen program is running on the alternate screen.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub full_screen: bool,
     /// The running program has mouse tracking enabled.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub mouse_tracking: bool,
-    /// Where `rows` sit in the session's history. Full-screen programs have none, and servers
-    /// that predate it never say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Where `rows` sit in the session's history. Full-screen programs have none.
+    #[serde(skip_serializing_if = "is_default")]
     pub view: Option<View>,
     /// Per-row flag indicating that `rows[i]` soft-wraps onto `rows[i + 1]`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "is_default")]
     pub wrapped_rows: Vec<bool>,
     /// Inline graphics placements visible on this frame.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImagePlacement>,
 }
 
@@ -179,50 +200,56 @@ pub enum ColorSource {
 
 /// Adjacent cells with matching attributes. A run either holds one character per cell, or a
 /// single cell whose grapheme is wide or spans several characters.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Run {
     /// Left edge in cells.
+    #[serde(skip_serializing_if = "is_default")]
     pub col: usize,
     /// Number of occupied cells.
+    #[serde(skip_serializing_if = "is_default")]
     pub width: usize,
     /// Displayable text, without control sequences.
+    #[serde(skip_serializing_if = "is_default")]
     pub text: String,
     /// Foreground RGB, or the theme default.
+    #[serde(skip_serializing_if = "is_default")]
     pub fg: Option<u32>,
     /// Background RGB, or the theme default.
+    #[serde(skip_serializing_if = "is_default")]
     pub bg: Option<u32>,
     /// When present, resolve this against the active theme before using the RGB fallback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default")]
     pub fg_source: Option<ColorSource>,
     /// Theme-relative background, including inverse text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default")]
     pub bg_source: Option<ColorSource>,
     /// Bold face.
+    #[serde(skip_serializing_if = "is_default")]
     pub bold: bool,
     /// Italic face.
+    #[serde(skip_serializing_if = "is_default")]
     pub italic: bool,
-    /// Underlined text.
-    pub underline: bool,
-    /// Specific underline decoration style.
-    #[serde(default)]
+    /// Underline decoration, if any.
+    #[serde(skip_serializing_if = "is_default")]
     pub underline_style: UnderlineStyle,
     /// Explicit underline RGB color, when set by the running program.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default")]
     pub underline_color: Option<u32>,
     /// Struck-through text.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub strikethrough: bool,
     /// Faint/dim text.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub faint: bool,
     /// Blinking text.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub blink: bool,
     /// Overlined text.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "is_default")]
     pub overline: bool,
     /// Sanitized OSC 8 hyperlink URI covering this run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default")]
     pub hyperlink: Option<String>,
 }
 
@@ -297,7 +324,7 @@ impl Frame {
             return None;
         }
         let mut areas: Vec<(Background, usize)> = Vec::new();
-        for run in self.rows.iter().flatten() {
+        for run in self.rows.iter().flat_map(|row| row.iter()) {
             let Some(bg) = run.bg.map(|rgb| (run.bg_source, rgb)) else {
                 continue;
             };
@@ -347,7 +374,7 @@ impl Frame {
             };
             let cols = first..last + 1;
             let mut at = first;
-            for run in runs {
+            for run in runs.iter() {
                 let text = run.slice(&cols);
                 if text.is_empty() {
                     continue;
@@ -401,7 +428,7 @@ impl Frame {
         let mut start: Option<usize> = None;
         let mut end = 0usize;
         let mut next = 0usize;
-        for run in runs {
+        for run in runs.iter() {
             if run.col > next
                 && let Some(first) = start
             {
@@ -563,7 +590,7 @@ mod tests {
 
     fn row(runs: Vec<Run>) -> Frame {
         Frame {
-            rows: vec![runs],
+            rows: vec![runs.into()],
             ..Frame::default()
         }
     }

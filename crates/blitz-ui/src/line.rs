@@ -69,7 +69,7 @@ pub(crate) enum Line {
 fn text(frame: &Frame, row: usize, cols: std::ops::Range<usize>) -> String {
     let mut out = String::new();
     let mut at = cols.start;
-    for run in frame.rows.get(row).into_iter().flatten() {
+    for run in frame.rows.get(row).into_iter().flat_map(|row| row.iter()) {
         let part = run.slice(&cols);
         if !part.is_empty() {
             let start = run.col.max(cols.start);
@@ -167,6 +167,7 @@ mod tests {
                         text: (*row).into(),
                         ..Run::default()
                     }]
+                    .into()
                 })
                 .collect(),
             cursor: Some(cursor),

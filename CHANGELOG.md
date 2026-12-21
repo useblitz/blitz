@@ -4,6 +4,13 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+Updating ends running shells, because the session protocol changed.
+
+### Changed
+
+- Send screen updates between the session server and windows in under a third of the bytes,
+  and copy only the rows that changed.
+
 ## [0.5.0] - 2026-12-21
 
 Updating ends running shells, because the session protocol changed.

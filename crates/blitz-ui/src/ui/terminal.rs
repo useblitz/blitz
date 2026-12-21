@@ -664,7 +664,7 @@ const DIM: f32 = 0.6;
 
 /// Which row of the startup banner's logo `rows[index]` is. Its neighbors must be the rest of
 /// the logo, as far as they are on screen, since other output could hold one such row.
-fn banner_row(rows: &[Vec<blitz_core::Run>], index: usize) -> Option<usize> {
+fn banner_row(rows: &[blitz_core::Row], index: usize) -> Option<usize> {
     let shows = |row: &[blitz_core::Run], art: &str| {
         row.first().is_some_and(|first| {
             first.col == 0 && first.bold && first.text.trim_end() == art.trim_end()
@@ -770,10 +770,14 @@ fn banner_runs_use_live_theme_colors() {
     rows[3].extend([run(column, "Blitz", true), run(column + 5, " 0.4.0", false)]);
     rows[4].push(run(column, "PowerShell 7.5", false));
     rows[6].push(run(column, "Double-click a tab to rename it.", false));
-    let colored = |rows: &[Vec<blitz_core::Run>], row: usize, at: usize| {
+    let shared = |rows: &[Vec<blitz_core::Run>]| -> Vec<blitz_core::Row> {
+        rows.iter().map(|row| row.as_slice().into()).collect()
+    };
+    let colored = |rows: &[blitz_core::Row], row: usize, at: usize| {
         banner_row(rows, row).and_then(|art| banner_color(art, &rows[row], &rows[row][at], palette))
     };
 
+    let rows = shared(&rows);
     assert_eq!(colored(&rows, 0, 0), Some(palette.accent()));
     assert_eq!(colored(&rows, 3, 1), Some(palette.fg()));
     assert_eq!(colored(&rows, 3, 2), Some(palette.muted()));
@@ -784,10 +788,10 @@ fn banner_runs_use_live_theme_colors() {
     // Scrolled half out of view, the rest keeps its colors.
     assert_eq!(colored(&rows[4..], 0, 1), Some(palette.muted()));
 
-    let other = [
+    let other = shared(&[
         vec![run(0, banner::LOGO[1], true)],
         vec![run(0, "hello world", false)],
-    ];
+    ]);
     assert_eq!(colored(&other, 0, 0), None);
     assert_eq!(colored(&other, 1, 0), None);
 }
@@ -828,8 +832,6 @@ impl Face {
     fn from_run(run: &blitz_core::Run) -> Self {
         let underline = if run.underline_style != blitz_core::UnderlineStyle::None {
             run.underline_style
-        } else if run.underline {
-            blitz_core::UnderlineStyle::Single
         } else {
             blitz_core::UnderlineStyle::None
         };
@@ -1030,7 +1032,11 @@ pub fn pane(
         .get(&id)
         .filter(|(session, _)| *session == session_id)
         .map(|(_, cell)| *cell);
-    let has_blink = frame.rows.iter().flatten().any(|r| r.blink);
+    let has_blink = frame
+        .rows
+        .iter()
+        .flat_map(|row| row.iter())
+        .any(|r| r.blink);
     let blink_dim = has_blink
         && app.ui.reduced != Some(true)
         && ((std::time::SystemTime::now()
@@ -1065,7 +1071,7 @@ pub fn pane(
             || frame
                 .rows
                 .iter()
-                .flatten()
+                .flat_map(|row| row.iter())
                 .any(|run| !run.text.trim().is_empty() || run.bg.is_some())
         {
             let alpha = arrival.opacity(Instant::now(), false);
@@ -1344,7 +1350,7 @@ pub fn pane(
                 for &(r, from, index) in &lines {
                     let row = &from.rows[index];
                     let logo = banner_row(&from.rows, index);
-                    for run in row {
+                    for run in row.iter() {
                         let face = Face::from_run(run);
                         let mut fg = logo
                             .and_then(|art| banner_color(art, row, run, palette))

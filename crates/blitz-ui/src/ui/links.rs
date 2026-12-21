@@ -77,7 +77,7 @@ fn matches(frame: &Frame, cells: (Cell, Cell), text: &str) -> bool {
         Some(expected) => actual == expected,
         None => actual == ' ',
     };
-    for run in runs {
+    for run in runs.iter() {
         let slice = run.slice(&cols);
         if slice.is_empty() {
             continue;
@@ -256,7 +256,7 @@ fn hyperlink_span(frame: &Frame, cell: Cell, uri: &str) -> (Cell, Cell) {
         let mut found_in_row = false;
         let min_col = if r == cell.row { cell.col } else { 0 };
         let mut row_end = None;
-        for run in runs {
+        for run in runs.iter() {
             if run.col + run.width <= min_col {
                 continue;
             }
@@ -292,7 +292,7 @@ fn find_wrapped_word(
             continue;
         };
         let mut col = 0;
-        for run in runs {
+        for run in runs.iter() {
             for gap in col..run.col {
                 chars.push((Cell::new(gap, r), ' '));
             }
@@ -526,11 +526,14 @@ mod tests {
 
     fn frame(line: &str) -> Frame {
         Frame {
-            rows: vec![vec![blitz_core::Run {
-                width: line.chars().count(),
-                text: line.into(),
-                ..blitz_core::Run::default()
-            }]],
+            rows: vec![
+                vec![blitz_core::Run {
+                    width: line.chars().count(),
+                    text: line.into(),
+                    ..blitz_core::Run::default()
+                }]
+                .into(),
+            ],
             ..Frame::default()
         }
     }
@@ -642,13 +645,16 @@ mod tests {
     #[test]
     fn finds_osc8_hyperlinks_and_wrapped_urls() {
         let osc8 = Frame {
-            rows: vec![vec![blitz_core::Run {
-                col: 2,
-                width: 4,
-                text: "docs".into(),
-                hyperlink: Some("https://example.com/docs".into()),
-                ..blitz_core::Run::default()
-            }]],
+            rows: vec![
+                vec![blitz_core::Run {
+                    col: 2,
+                    width: 4,
+                    text: "docs".into(),
+                    hyperlink: Some("https://example.com/docs".into()),
+                    ..blitz_core::Run::default()
+                }]
+                .into(),
+            ],
             ..Frame::default()
         };
         let found = find(&osc8, Cell::new(3, 0), None).expect("osc8 link");
@@ -662,13 +668,15 @@ mod tests {
                     width: 12,
                     text: "see https://".into(),
                     ..blitz_core::Run::default()
-                }],
+                }]
+                .into(),
                 vec![blitz_core::Run {
                     col: 0,
                     width: 11,
                     text: "example.com".into(),
                     ..blitz_core::Run::default()
-                }],
+                }]
+                .into(),
             ],
             wrapped_rows: vec![true, false],
             ..Frame::default()

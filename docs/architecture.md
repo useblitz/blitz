@@ -85,12 +85,14 @@ thread and hands the UI plain channels.
   in front of the shell. See [ADR 0002](decisions/0002-elevated-sessions.md).
 - **Authentication.** Each server run writes a fresh 256-bit token to the folder after binding.
   A client must present it in its first message. A wrong token gets no answer.
-- **Protocol.** Little-endian length-prefixed JSON, at most 64 MiB a message. The first
-  message, `Hello`, carries the protocol version and never changes shape. The server refuses
-  other versions with a message the frontend shows in the tab.
+- **Protocol.** Little-endian length-prefixed JSON, at most 64 MiB a message. Frames and runs
+  leave out fields that hold their default, and bytes travel as base64. The first message,
+  `Hello`, carries the protocol version and never changes shape. The server refuses other
+  versions with a message the frontend shows in the tab.
 - **Sessions.** Clients choose random 64-bit IDs. Attaching sends a full frame, then only the
-  rows that changed. A connection is ordered and lossless, so updates cannot go missing; a new
-  attachment starts over with a full frame. Frames a slow client has not taken are replaced,
+  rows that changed. Frames share unchanged rows, so copying one costs a reference count per
+  row. A connection is ordered and lossless, so updates cannot go missing; a new attachment
+  starts over with a full frame. Frames a slow client has not taken are replaced,
   not queued.
 - **Terminal queues.** Output and control messages share FIFO ordering with separate capacity
   limits. The PTY reader waits for output capacity. The parser never waits on the PTY writer.
@@ -132,8 +134,12 @@ attached. A maximized pane and the divider being dragged during a crash are not 
 Shells inherit the environment of the frontend that started the server. A server from an older
 build keeps running until its sessions end, and a frontend with a different protocol version
 cannot use it until then. A running server locks its executable, so rebuilding `blitz-server`
-needs every Blitz window closed. Measure the JSON transport before considering a binary
-encoding or shared memory.
+needs every Blitz window closed.
+
+A full 200 by 50 frame with ten styled runs a row is 29 KB of JSON and takes about 24 µs to
+encode and 115 µs to decode (`cargo test --release -p blitz-ipc --test wire_perf -- --ignored
+--nocapture`, i5-13500). MessagePack was 21 KB, 10 µs and 77 µs. That saves too little to
+carry a second encoding after the JSON handshake, so measure again before changing it.
 
 Shells come from declarative plugins (`blitz-plugins`). A plugin is a directory with a
 `plugin.toml` and the files it names, like `plugins/blitz.nushell`. Its `[compatibility]`

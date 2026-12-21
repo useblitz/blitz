@@ -4,7 +4,7 @@ use crate::{
 };
 use blitz_core::{
     Cell, CellRect, ColorSource, Frame, ImageData, ImagePlacement, Mods, MouseAction, MouseButton,
-    Run, UnderlineStyle, View,
+    Row, Run, UnderlineStyle, View,
 };
 use ghostty_vt::{
     RenderState, Terminal, TerminalOptions,
@@ -111,7 +111,7 @@ pub(crate) struct Screen {
     // Positions only, bounded even for a single-character search in a large history.
     search_hits: Option<Vec<(usize, usize)>>,
     cols: usize,
-    cache: Vec<Vec<Run>>,
+    cache: Vec<Row>,
     wrapped_rows: Vec<bool>,
     row_matches: Vec<Option<Vec<MatchSpan>>>,
     search_generation: u64,
@@ -363,7 +363,7 @@ impl Screen {
             search: None,
             search_hits: None,
             cols: usize::from(cols),
-            cache: vec![Vec::new(); rows],
+            cache: vec![Row::default(); rows],
             wrapped_rows: vec![false; rows],
             row_matches: vec![None; rows],
             search_generation: 0,
@@ -660,7 +660,7 @@ impl Screen {
         let mut rows_changed = resized;
         if resized {
             self.cols = cols;
-            self.cache = vec![Vec::new(); rows];
+            self.cache = vec![Row::default(); rows];
             self.marks = vec![Vec::new(); rows];
             self.wrapped_rows = vec![false; rows];
             self.row_matches = vec![None; rows];
@@ -684,92 +684,57 @@ impl Screen {
                 StyleColor::Rgb(color) => Some(rgb(color)),
             };
             let mut buf = Vec::new();
+            let mut update_row = |index: usize, row: &RowIteration<'_>| -> anyhow::Result<bool> {
+                if index >= self.cache.len() {
+                    return Ok(false);
+                }
+                let grid_row = self
+                    .term
+                    .grid_ref(Point::Viewport(PointCoordinate {
+                        x: 0,
+                        y: index as u32,
+                    }))
+                    .ok()
+                    .and_then(|r| r.row().ok());
+                let wrapped = grid_row.and_then(|r| r.is_wrapped().ok()).unwrap_or(false);
+                let has_link = grid_row
+                    .and_then(|r| r.has_hyperlink().ok())
+                    .unwrap_or(false);
+                let rewrapped =
+                    std::mem::replace(&mut self.wrapped_rows[index], wrapped) != wrapped;
+                let runs = build_row(
+                    &self.term,
+                    index,
+                    has_link,
+                    &mut self.cells,
+                    row,
+                    &mut buf,
+                    &source,
+                    &resolve_color,
+                    &mut self.marks[index],
+                )?;
+                #[cfg(test)]
+                {
+                    self.row_builds += 1;
+                }
+                // An unchanged row keeps its allocation, which later frames compare by address.
+                if *self.cache[index] == *runs {
+                    return Ok(rewrapped);
+                }
+                self.cache[index] = runs.into();
+                self.row_matches[index] = None;
+                Ok(true)
+            };
             let mut lines = self.rows.update(&snap)?;
             if full {
                 while let Some(row) = lines.next() {
-                    let y = row.viewport_y()?;
-                    if let Ok(index) = usize::try_from(y)
-                        && index < self.cache.len()
-                    {
-                        let grid_row = self
-                            .term
-                            .grid_ref(Point::Viewport(PointCoordinate {
-                                x: 0,
-                                y: index as u32,
-                            }))
-                            .ok()
-                            .and_then(|r| r.row().ok());
-                        let wrapped = grid_row.and_then(|r| r.is_wrapped().ok()).unwrap_or(false);
-                        let row_has_hyperlink = grid_row
-                            .and_then(|r| r.has_hyperlink().ok())
-                            .unwrap_or(false);
-                        if self.wrapped_rows[index] != wrapped {
-                            self.wrapped_rows[index] = wrapped;
-                            rows_changed = true;
-                        }
-                        let runs = build_row(
-                            &self.term,
-                            index,
-                            row_has_hyperlink,
-                            &mut self.cells,
-                            row,
-                            &mut buf,
-                            &source,
-                            &resolve_color,
-                            &mut self.marks[index],
-                        )?;
-                        #[cfg(test)]
-                        {
-                            self.row_builds += 1;
-                        }
-                        if self.cache[index] != runs {
-                            self.cache[index] = runs;
-                            self.row_matches[index] = None;
-                            rows_changed = true;
-                        }
+                    if let Ok(index) = usize::try_from(row.viewport_y()?) {
+                        rows_changed |= update_row(index, row)?;
                     }
                 }
             } else {
                 while let Some((y, row)) = lines.next_dirty() {
-                    let index = usize::from(y);
-                    if index < self.cache.len() {
-                        let grid_row = self
-                            .term
-                            .grid_ref(Point::Viewport(PointCoordinate {
-                                x: 0,
-                                y: index as u32,
-                            }))
-                            .ok()
-                            .and_then(|r| r.row().ok());
-                        let wrapped = grid_row.and_then(|r| r.is_wrapped().ok()).unwrap_or(false);
-                        let row_has_hyperlink = grid_row
-                            .and_then(|r| r.has_hyperlink().ok())
-                            .unwrap_or(false);
-                        if self.wrapped_rows[index] != wrapped {
-                            self.wrapped_rows[index] = wrapped;
-                            rows_changed = true;
-                        }
-                        let runs = build_row(
-                            &self.term,
-                            index,
-                            row_has_hyperlink,
-                            &mut self.cells,
-                            row,
-                            &mut buf,
-                            &source,
-                            &resolve_color,
-                            &mut self.marks[index],
-                        )?;
-                        #[cfg(test)]
-                        {
-                            self.row_builds += 1;
-                        }
-                        if self.cache[index] != runs {
-                            self.cache[index] = runs;
-                            self.row_matches[index] = None;
-                            rows_changed = true;
-                        }
-                    }
+                    rows_changed |= update_row(usize::from(y), row)?;
                 }
             }
             self.built = true;
@@ -1107,8 +1072,7 @@ fn build_row(
             std::mem::swap(&mut fg_source, &mut bg_source);
             (fg, bg) = (Some(bg.unwrap_or(0x121212)), Some(fg.unwrap_or(0xeeeeee)));
         }
-        let underline = underline_style != UnderlineStyle::None;
-        let underline_color = if underline {
+        let underline_color = if underline_style != UnderlineStyle::None {
             resolve_color(style.underline_color)
         } else {
             None
@@ -1126,7 +1090,6 @@ fn build_row(
             && last.bg_source == bg_source
             && last.bold == style.bold
             && last.italic == style.italic
-            && last.underline == underline
             && last.underline_style == underline_style
             && last.underline_color == underline_color
             && last.strikethrough == style.strikethrough
@@ -1147,7 +1110,6 @@ fn build_row(
                 bg_source,
                 bold: style.bold,
                 italic: style.italic,
-                underline,
                 underline_style,
                 underline_color,
                 strikethrough: style.strikethrough,
@@ -1683,7 +1645,6 @@ mod tests {
         assert!(styled.blink);
         assert!(styled.strikethrough);
         assert!(styled.overline);
-        assert!(styled.underline);
         assert_eq!(styled.underline_style, UnderlineStyle::Curly);
         assert_eq!(styled.underline_color, Some(0xff0080));
 
@@ -1789,7 +1750,7 @@ mod tests {
             frame
                 .rows
                 .iter()
-                .flatten()
+                .flat_map(|row| row.iter())
                 .all(|run| run.hyperlink.is_none())
         );
         Ok(())

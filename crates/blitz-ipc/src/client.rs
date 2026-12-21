@@ -513,13 +513,7 @@ async fn drive(
                         diag::session(id, Log::FirstFrame);
                     }
                     diag::stage(id, Stage::FrameReceived);
-                    let mut frame = match sink.last.take() {
-                        Some(last) => match Arc::try_unwrap(last) {
-                            Ok(previous) => update.apply_owned(Some(previous)),
-                            Err(previous) => update.apply(Some(&previous)),
-                        },
-                        None => update.apply(None),
-                    };
+                    let mut frame = update.apply(sink.last.as_deref());
                     attach_images(&mut frame, &mut sink.images);
                     let frame = Arc::new(frame);
                     sink.last = Some(frame.clone());

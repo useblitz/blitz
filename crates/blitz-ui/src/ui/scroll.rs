@@ -99,7 +99,7 @@ mod tests {
 
     fn frame(top: usize, total: usize) -> Arc<Frame> {
         Arc::new(Frame {
-            rows: vec![Vec::new(); 10],
+            rows: vec![Default::default(); 10],
             view: Some(View { top, total }),
             ..Frame::default()
         })
@@ -143,7 +143,7 @@ mod tests {
     fn output_jumps_and_full_screen_programs_snap() {
         let now = Instant::now();
         let full_screen = Arc::new(Frame {
-            rows: vec![Vec::new(); 10],
+            rows: vec![Default::default(); 10],
             ..Frame::default()
         });
         for (from, to) in [
