@@ -7,8 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-blitz-settings = { path = "../blitz-settings", version = "0.4.0" }
-blitz-core = { path = "../blitz-core", version = "0.4.0" }
+blitz-settings = { path = "../blitz-settings", version = "0.5.0" }
+blitz-core = { path = "../blitz-core", version = "0.5.0" }
 dirs = "6"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
