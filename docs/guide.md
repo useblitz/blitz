@@ -303,18 +303,24 @@ storage, and a native file picker. Terminal read/write and network calls remain 
 
 ## Settings
 
-On a fresh profile, onboarding opens before the first shell. Choose a language,
-theme, font and shell on the welcome page. Nushell is chosen to start with; each shell says in
-a sentence what sets it apart. Review history preferences and optional AI help
-on the next two pages. AI starts off. Use **Back** and **Next** to revisit choices.
+On a fresh profile, onboarding opens before the first shell. Choose a language on the welcome
+page, then **Get started**, or **Use the defaults** to begin right away with Nushell, Blitz
+Dark and Ask AI off. The pages that follow choose:
 
-**Finish** prepares the selected shell, fonts and any built-in AI model. The first terminal
-opens with your chosen shell once preparation succeeds. If a download fails, retry with
-**Finish** or go back and change the choice. Closing the window during setup leaves it
-pending for the next launch.
+1. the shell, each with a sentence on what sets it apart;
+2. the theme, terminal font and font size, with a preview; a font downloads once chosen;
+3. history and clipboard permissions;
+4. optional AI help, which starts off.
+
+Press **Enter** to move on with what is chosen, **Tab** to reach the choices, and **Back** to
+revisit them. The welcome art holds still with reduced motion.
+
+**Finish** prepares the selected shell, fonts and any built-in AI model, showing a few
+shortcuts meanwhile. The first terminal opens with your chosen shell once preparation
+succeeds. If a download fails, retry with **Finish** or go back and change the choice.
+Closing the window during setup leaves it pending for the next launch.
 
 Every onboarding choice can be changed later in Settings.
-
 Press **Ctrl+,** (**Cmd+,** on macOS) or choose **Settings** from the new-tab menu.
 Switch categories using the tabs below the heading. With the category strip focused,
 **Left** and **Right** switch tabs. In narrow panes, choose a category from the dropdown.

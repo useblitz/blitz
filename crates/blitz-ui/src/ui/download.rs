@@ -334,6 +334,7 @@ pub(super) fn preparation(app: &mut Blitz, window: &mut Window, cx: &gpui::App) 
                         .child(status),
                 ),
         )
+        .child(super::onboarding::shortcuts(app, window))
         .into_any_element()
 }
 

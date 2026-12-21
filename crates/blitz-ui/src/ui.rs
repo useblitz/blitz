@@ -12,7 +12,9 @@ mod glass;
 pub(super) mod icons;
 mod links;
 mod menu;
+mod onboarding;
 mod panes;
+mod pixels;
 mod plugin_tab;
 mod scroll;
 mod settings;
@@ -42,6 +44,7 @@ use super::Blitz;
 #[derive(Default)]
 pub(super) struct UiState {
     sound: sound::Player,
+    onboarding: onboarding::State,
     backdrop: glass::State,
     near_tabs: bool,
     reveal: Option<theme::Tween>,

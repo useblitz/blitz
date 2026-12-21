@@ -257,6 +257,34 @@ texts! {
     SetupDone => ("settings.setup_done", "Finish"),
     SetupSkip => ("settings.setup_skip", "Skip"),
     StartingModel => ("settings.starting_model", "Starting {name}"),
+    SetupStart => ("settings.setup_start", "Get started"),
+    SetupDefaults => ("settings.setup_defaults", "Use the defaults"),
+    SetupNote => (
+        "settings.setup_note",
+        "Setup takes a minute. Everything can be changed later in Settings.",
+    ),
+    SetupShellTitle => ("settings.setup_shell_title", "Pick your shell"),
+    SetupShellAbout => (
+        "settings.setup_shell_about",
+        "The program new tabs run. Switch any time from the new-tab menu.",
+    ),
+    SetupLookTitle => ("settings.setup_look_title", "Make it yours"),
+    SetupLookAbout => (
+        "settings.setup_look_about",
+        "One theme colors the window, the terminal and your code.",
+    ),
+    SetupPrivacyAbout => (
+        "settings.setup_privacy_about",
+        "What Blitz remembers, and what running programs may reach.",
+    ),
+    SetupAiAbout => (
+        "settings.setup_ai_about",
+        "Optional command help, off by default. Nothing is sent until you ask.",
+    ),
+    SetupShortcuts => (
+        "settings.setup_shortcuts",
+        "A few shortcuts while you wait",
+    ),
     GroupGeneral => ("settings.group_general", "General"),
     GroupAppearance => ("settings.group_appearance", "Appearance"),
     GroupTypography => ("settings.group_text", "Text"),
