@@ -345,15 +345,24 @@ pub const BUNDLED: &[Bundle] = &[
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.hyperfine/plugin.toml"),
-        files: &[],
+        files: &[(
+            "hyperfine.svg",
+            include_bytes!("../../../plugins/blitz.hyperfine/hyperfine.svg"),
+        )],
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.eza/plugin.toml"),
-        files: &[],
+        files: &[(
+            "eza.svg",
+            include_bytes!("../../../plugins/blitz.eza/eza.svg"),
+        )],
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.direnv/plugin.toml"),
-        files: &[],
+        files: &[(
+            "direnv.svg",
+            include_bytes!("../../../plugins/blitz.direnv/direnv.svg"),
+        )],
     },
     Bundle {
         manifest: include_str!("../../../plugins/blitz.geist/plugin.toml"),
@@ -917,9 +926,22 @@ impl Catalog {
                 continue;
             }
             let (tabs, bar_searches) = loaded_disk.unwrap_or_default();
-            let plugin_icon = tabs
-                .first()
-                .and_then(|t| t.icon.clone())
+            let plugin_icon = manifest
+                .icon
+                .as_deref()
+                .and_then(|path| {
+                    let bytes = fs::read(plugin_dir.join(path)).ok()?;
+                    let format = if path.ends_with(".png") {
+                        IconFormat::Png
+                    } else {
+                        IconFormat::Svg
+                    };
+                    Some(OwnedIcon {
+                        format,
+                        bytes: Cow::Owned(bytes),
+                    })
+                })
+                .or_else(|| tabs.first().and_then(|t| t.icon.clone()))
                 .or_else(|| bar_searches.first().and_then(|s| s.icon.clone()));
             let is_wasm = if active {
                 !tabs.is_empty() || !bar_searches.is_empty()
@@ -978,10 +1000,26 @@ impl Catalog {
             }
             match contributions(bundle, &manifest, platform, &program) {
                 Ok(loaded) => {
-                    let plugin_icon = loaded
-                        .tabs
-                        .first()
-                        .and_then(|t| t.icon.clone())
+                    let plugin_icon = manifest
+                        .icon
+                        .as_deref()
+                        .and_then(|path| {
+                            let bytes = bundle
+                                .files
+                                .iter()
+                                .find(|(name, _)| *name == path)
+                                .map(|(_, bytes)| *bytes)?;
+                            let format = if path.ends_with(".png") {
+                                IconFormat::Png
+                            } else {
+                                IconFormat::Svg
+                            };
+                            Some(OwnedIcon {
+                                format,
+                                bytes: Cow::Borrowed(bytes),
+                            })
+                        })
+                        .or_else(|| loaded.tabs.first().and_then(|t| t.icon.clone()))
                         .or_else(|| loaded.bar_searches.first().and_then(|s| s.icon.clone()))
                         .or_else(|| {
                             loaded.shells.first().and_then(|s| {

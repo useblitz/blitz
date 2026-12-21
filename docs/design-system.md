@@ -425,7 +425,7 @@ off, hide the switcher and keep the bar on commands only. Keep shell and directo
 behind an explicit choice so opening the bar never reveals them. Use newest-first order there,
 with the terminal typeface for command history and the UI sans-serif typeface for directory
 history. Change the Enter hint from run to insert. Never append a newline.
-Ctrl+Shift+K (Cmd+K on macOS) leaves Ctrl+K and Ctrl+R with the shell.
+Ctrl+Shift+P (Cmd+Shift+P on macOS) leaves Ctrl+P, Ctrl+K and Ctrl+R with the shell.
 
 ### Settings tab
 

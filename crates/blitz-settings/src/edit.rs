@@ -28,8 +28,8 @@ fn edit(text: &str, key: &str, input: Option<&str>) -> io::Result<(String, Loade
                     Raw::Bool(s.parse().map_err(|_| invalid("Expected true or false"))?)
                 }
                 Kind::Choice(..) | Kind::Text(_) => Raw::Text(s),
-                Kind::List if s.trim().is_empty() => Raw::List(vec![]),
-                Kind::List => Raw::List(s.split(',').map(Some).collect()),
+                Kind::List(_) if s.trim().is_empty() => Raw::List(vec![]),
+                Kind::List(_) => Raw::List(s.split(',').map(Some).collect()),
             };
             spec.kind
                 .check(raw)

@@ -2,6 +2,7 @@ id = "blitz.hyperfine"
 name = "hyperfine"
 version = "2.0.0"
 license = "MIT OR Apache-2.0"
+icon = "hyperfine.svg"
 description = "Benchmarks shell commands with warmup runs and statistics, in every new tab."
 
 [compatibility]

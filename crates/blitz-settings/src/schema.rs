@@ -94,8 +94,12 @@ pub struct Terminal {
     pub cursor_style: CursorStyle,
     /// How to smooth terminal text.
     pub anti_aliasing: AntiAliasing,
+    /// Show a compact Blitz logo and shell version when a terminal opens.
+    pub banner: bool,
     /// Provide an `open` command in shells to open files in their default application.
     pub open_command: bool,
+    /// Adapt `mkdir <dir>` in shells to also enter the created directory.
+    pub mkdir_cd: bool,
     /// Apply bundled speed and resilience settings for common tools to new tabs,
     /// for variables the user has not already set.
     pub tool_rulesets: bool,
@@ -181,8 +185,8 @@ pub(crate) enum Kind {
     Choice(&'static [&'static str], &'static str),
     /// A non-empty name.
     Text(&'static str),
-    /// Non-empty names, empty by default.
-    List,
+    /// Non-empty names, with these by default.
+    List(&'static [&'static str]),
 }
 
 /// One setting in the file.
@@ -197,6 +201,9 @@ pub(crate) struct Spec {
 
 /// The terminal font when none is set.
 pub const DEFAULT_FONT: &str = "Geist Mono";
+/// The default fallback font, for the Nerd Font icons prompt themes draw. A font plugin
+/// downloads it the first time it is listed.
+pub const NERD_FONT_SYMBOLS: &str = "Symbols Nerd Font Mono";
 /// Always bundled as a fallback.
 pub const DEFAULT_THEME: &str = "Blitz Dark";
 /// Built-in interface language, also used when a translation is missing.
@@ -235,8 +242,9 @@ pub(crate) const SPECS: &[Spec] = &[
         section: "terminal",
         key: "font_fallbacks",
         about: "Fonts tried, in order, for characters the terminal font lacks.\n\
-                [\"Symbols Nerd Font Mono\"] adds Nerd Font icons; it downloads when first listed.",
-        kind: Kind::List,
+                Symbols Nerd Font Mono supplies the Nerd Font icons that prompt themes use;\n\
+                it downloads the first time it is listed. [] turns fallbacks off.",
+        kind: Kind::List(&[NERD_FONT_SYMBOLS]),
     },
     Spec {
         section: "terminal",
@@ -253,9 +261,23 @@ pub(crate) const SPECS: &[Spec] = &[
     },
     Spec {
         section: "terminal",
+        key: "banner",
+        about: "Show a compact Blitz logo, version, and shell version when a terminal opens.\n\
+                Applies to new tabs.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
         key: "open_command",
         about: "Provide an \"open\" command in shells to open files and folders in their\n\
                 default application. Applies to new tabs.",
+        kind: Kind::Bool(true),
+    },
+    Spec {
+        section: "terminal",
+        key: "mkdir_cd",
+        about: "Adapt \"mkdir <dir>\" in shells to change into the created directory immediately\n\
+                and print a muted note referring to this setting. Applies to new tabs.",
         kind: Kind::Bool(true),
     },
     Spec {
@@ -603,7 +625,7 @@ impl Kind {
             Self::Bool(default) => Value::Bool(default),
             Self::Choice(_, default) => Value::Choice(default),
             Self::Text(default) => Value::Text(default.to_owned()),
-            Self::List => Value::List(Vec::new()),
+            Self::List(default) => Value::List(default.iter().map(|&s| s.to_owned()).collect()),
         }
     }
 
@@ -638,13 +660,13 @@ impl Kind {
                 name(text).map(Value::Text).ok_or(InvalidReason::NotEmpty)
             }
             (Self::Text(_), _) => Err(InvalidReason::NameInQuotes),
-            (Self::List, Raw::List(items)) => items
+            (Self::List(_), Raw::List(items)) => items
                 .into_iter()
                 .map(|item| item.and_then(name))
                 .collect::<Option<Vec<_>>>()
                 .map(Value::List)
                 .ok_or(InvalidReason::NamesInQuotes),
-            (Self::List, _) => Err(InvalidReason::ListInBrackets),
+            (Self::List(_), _) => Err(InvalidReason::ListInBrackets),
         }
     }
 
@@ -655,7 +677,7 @@ impl Kind {
             Self::Bool(_) => "Either true or false.".into(),
             Self::Choice(options, _) => format!("One of {}.", one_of(options, true)),
             Self::Text(_) => "A name in quotes.".into(),
-            Self::List => "A list of names in quotes.".into(),
+            Self::List(_) => "A list of names in quotes.".into(),
         }
     }
 }
@@ -732,6 +754,7 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
         _ => AntiAliasing::Subpixel,
     };
     let open_command = matches!(get("terminal", "open_command"), Value::Bool(true));
+    let mkdir_cd = matches!(get("terminal", "mkdir_cd"), Value::Bool(true));
     let restore_history = matches!(get("terminal", "restore_history"), Value::Bool(true));
     let history = matches!(get("terminal", "history"), Value::Bool(true));
     let new_tab_on_last_close = matches!(get("ui", "new_tab_on_last_close"), Value::Bool(true));
@@ -751,7 +774,9 @@ pub(crate) fn resolve(mut lookup: impl FnMut(&Spec) -> Option<Value>) -> Setting
             font_fallbacks,
             cursor_style,
             anti_aliasing,
+            banner: matches!(get("terminal", "banner"), Value::Bool(true)),
             open_command,
+            mkdir_cd,
             tool_rulesets: matches!(get("terminal", "tool_rulesets"), Value::Bool(true)),
             program_background: matches!(get("terminal", "program_background"), Value::Bool(true)),
             restore_history,

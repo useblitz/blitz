@@ -283,6 +283,9 @@ pub fn install_from_zip(
 
     let mut wanted = BTreeSet::new();
     wanted.insert("plugin.toml".to_owned());
+    if let Some(icon) = &manifest.icon {
+        wanted.insert(icon.replace('\\', "/"));
+    }
     for tab in &manifest.contributes.tabs {
         wanted.insert(tab.wasm.replace('\\', "/"));
         if let Some(icon) = &tab.icon {

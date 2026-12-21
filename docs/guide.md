@@ -151,7 +151,7 @@ instead, and one that does not, such as `less`, receives arrow keys.
 
 | Input | Action |
 | --- | --- |
-| Ctrl+Shift+K (Cmd+K on macOS) | Open or close the Command Bar. When History is enabled, Tab cycles between commands, command history and directory history. |
+| Ctrl+Shift+P (Cmd+Shift+P on macOS) | Open or close the Command Bar. When History is enabled, Tab cycles between commands, command history and directory history. |
 | Ctrl+Shift+I (Cmd+I on macOS) | Open or close Ask AI, if a source is chosen in Settings |
 | Ctrl+Shift+T, plus button, double-click empty ribbon space | New tab |
 | Ctrl+F (Cmd+F on macOS), magnifier | Find output in the focused terminal. Enter and Shift+Enter cycle through matches. Escape in the field restores the viewport. |
@@ -182,7 +182,7 @@ maximizes. Alt+Arrow and Alt+Shift+Arrow reach the shell unless a split is on sc
 
 ## Command Bar
 
-Open **Command Bar** from the new-tab dropdown or press **Ctrl+Shift+K** (**Cmd+K**
+Open **Command Bar** from the new-tab dropdown or press **Ctrl+Shift+P** (**Cmd+Shift+P**
 on macOS). Type a few letters, such as **ntb** for **New tab**. Use **Up** and **Down**
 to move, then **Enter** or a click to choose. **Escape** clears the search first and closes
 the bar when the field is empty.
@@ -430,8 +430,10 @@ scroll themselves. **Reduce motion** disables both. Older files with `smooth_typ
 
 Geist and Geist Mono are bundled. Blitz uses installed families first and downloads missing
 plugin fonts on demand. The catalog includes JetBrains Mono, Cascadia Mono, Zed Mono,
-Iosevka, IBM Plex Mono, Fira Code and Symbols Nerd Font Mono. The last supplies Nerd Font
-icons. Leave the font settings at their defaults to use Geist Mono without a download.
+Iosevka, IBM Plex Mono, Fira Code and Symbols Nerd Font Mono. The last supplies the Nerd Font
+icons that prompt themes such as Oh My Posh and Starship draw, and is the default
+`terminal.font_fallbacks`, so it downloads once on first launch. Geist Mono itself
+needs no download. Set `font_fallbacks = []` to turn fallbacks off.
 
 Full-screen programs that fill the window with their own background show the theme's background
 instead, and keep their other colors. A light program in a dark theme, or the reverse, is left
@@ -445,6 +447,11 @@ edges without color fringing. Tabs and menus follow the system setting.
 By default (`terminal.open_command = true`), new tabs provide an `open <file>` command across
 shells that opens files, folders and URLs in their default application. Set `open_command = false`
 under `[terminal]` to disable it (and restore Nushell's built-in `open`).
+
+By default (`terminal.mkdir_cd = true`), new tabs adapt `mkdir <dir>` in PowerShell, Nushell
+and Xonsh to change into the created directory immediately and print a muted note naming the
+setting. Multiple arguments or flags run `mkdir` unchanged. Set `mkdir_cd = false` under
+`[terminal]` to disable it.
 
 ## Troubleshooting a stalled session
 

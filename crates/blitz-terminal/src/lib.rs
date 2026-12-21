@@ -389,6 +389,23 @@ fn dimensions(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+/// Lets shells receive Ctrl+C. A process started with CREATE_NEW_PROCESS_GROUP, or by one that
+/// ignores Ctrl+C, ignores it too and passes that on to every program it starts, so ConPTY's
+/// interrupt for a typed ^C would reach no shell. Clearing the flag here keeps it from being
+/// inherited, whoever started this process.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn allow_ctrl_c() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: a null handler with FALSE only clears this process's ignore-Ctrl+C flag.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0);
+        }
+    });
+}
+
 /// Bound pending bytes instead of the number of keystrokes. A single wake covers all
 /// writes accumulated while the PTY is busy. Never hold the buffer lock during PTY I/O.
 struct PtyWriter {
@@ -444,6 +461,8 @@ fn run(
     let host = hostname();
     let mut encoder = Encoder::new()?;
     let mut event = KeyEvent::new()?;
+    #[cfg(windows)]
+    allow_ctrl_c();
     let pair = native_pty_system().openpty(size)?;
     let mut read = pair.master.try_clone_reader()?;
     let mut write = pair.master.take_writer()?;

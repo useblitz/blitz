@@ -2,6 +2,7 @@ id = "blitz.direnv"
 name = "direnv"
 version = "2.38.2"
 license = "MIT OR Apache-2.0"
+icon = "direnv.svg"
 description = "Loads a folder's .envrc when you enter it, once hooked into your shell."
 
 [compatibility]

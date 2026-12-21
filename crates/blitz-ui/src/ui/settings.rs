@@ -483,6 +483,7 @@ fn row(
             | Field::Updates
             | Field::History
             | Field::BarHistory
+            | Field::Banner
             | Field::Open
             | Field::ProgramBg
     );
@@ -975,13 +976,16 @@ fn plugin_install(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
 }
 
 /// The heading over the installed plugins, in the accent like the group headings of search
-/// results, with a bordered Plugins folder button at its end that opens the folder installed
-/// plugins live in. Element puts a section's action at the end of its heading, as Sessions
-/// does with its sign-out action; the button has the Updates page's settings-control style.
+/// results, with a bordered Plugins folder button and an icon-only refresh button at its end.
+/// Element puts a section's action at the end of its heading, as Sessions does with its
+/// sign-out action; the buttons have the Updates page's settings-control style.
 fn plugins_heading(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
     let p = app.palette();
-    let keyboard = app.settings.keyboard_navigation && app.settings.focus == Target::PluginsFolder;
-    let action = div()
+    let folder_keyboard =
+        app.settings.keyboard_navigation && app.settings.focus == Target::PluginsFolder;
+    let refresh_keyboard =
+        app.settings.keyboard_navigation && app.settings.focus == Target::PluginsRefresh;
+    let folder = div()
         .id("plugins-folder")
         .flex_none()
         .h(px(INPUT_HEIGHT))
@@ -994,12 +998,37 @@ fn plugins_heading(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
         .text_color(p.fg())
         .cursor_pointer()
         .hover(move |d| d.bg(p.hover()))
-        .when(keyboard, |d| d.bg(p.hover()))
+        .when(folder_keyboard, |d| d.bg(p.hover()))
         .on_click(cx.listener(|app, _: &ClickEvent, w, cx| {
             cx.stop_propagation();
             app.activate_setting(Target::PluginsFolder, w, cx);
         }))
         .child(app.tr(Text::PluginsFolder));
+    let refresh = div()
+        .id("plugins-refresh")
+        .flex_none()
+        .size(px(INPUT_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(p.radius))
+        .border_1()
+        .border_color(p.border())
+        .cursor_pointer()
+        .hover(move |d| d.bg(p.hover()))
+        .when(refresh_keyboard, |d| d.bg(p.hover()))
+        .on_click(cx.listener(|app, _: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            app.activate_setting(Target::PluginsRefresh, w, cx);
+        }))
+        .child(icon(icons::UPDATE, icons::SIZE, p.fg()));
+    let actions = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .child(folder)
+        .child(refresh);
     div()
         .flex()
         .flex_none()
@@ -1015,7 +1044,7 @@ fn plugins_heading(app: &Blitz, cx: &mut Context<Blitz>) -> Div {
                 .text_color(p.accent())
                 .child(app.tr(Text::InstalledPlugins)),
         )
-        .child(action)
+        .child(actions)
 }
 
 /// The Updates page below the updates toggle: one settings row naming the running version,
@@ -1305,6 +1334,7 @@ pub fn view(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> An
         list = list.child(plugins_heading(app, cx));
         let plugins: Vec<_> = app
             .managed_plugins()
+            .into_iter()
             .map(|(index, plugin)| (index, plugin.clone()))
             .collect();
         for (index, plugin) in plugins {

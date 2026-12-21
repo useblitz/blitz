@@ -413,7 +413,17 @@ texts! {
         "settings.bar_history_about",
         "Search command and directory history in the Command Bar, and remember visited folders.",
     ),
+    BannerTitle => ("settings.banner_title", "Shell banner"),
+    BannerAbout => (
+        "settings.banner_about",
+        "Show a compact Blitz logo, version, and shell version when a new terminal opens.",
+    ),
     OpenTitle => ("settings.open_title", "Open command"),
+    MkdirCdTitle => ("settings.mkdir_cd_title", "Mkdir enters directory"),
+    MkdirCdAbout => (
+        "settings.mkdir_cd_about",
+        "Adapt mkdir <dir> in new shells to enter the created directory and print a muted note.",
+    ),
     ToolRulesetsTitle => ("settings.tool_rulesets_title", "Tool rulesets"),
     ToolRulesetsAbout => (
         "settings.tool_rulesets_about",

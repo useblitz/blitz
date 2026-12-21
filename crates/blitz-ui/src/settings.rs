@@ -36,7 +36,9 @@ pub enum Field {
     LogLevel,
     History,
     BarHistory,
+    Banner,
     Open,
+    MkdirCd,
     ToolRulesets,
     ProgramBg,
     Confirm,
@@ -82,7 +84,7 @@ pub const GROUPS: [Text; 7] = [
     Text::GroupPlugins,
     Text::GroupUpdates,
 ];
-pub const FIELDS: [Field; 41] = [
+pub const FIELDS: [Field; 43] = [
     Language,
     Updates,
     LastTab,
@@ -117,7 +119,9 @@ pub const FIELDS: [Field; 41] = [
     Cursor,
     ProgramBg,
     Confirm,
+    Banner,
     Open,
+    MkdirCd,
     ToolRulesets,
     AiSource,
     AiUrl,
@@ -134,7 +138,7 @@ impl Field {
             | Compact | Titles | Radius | Smooth | Scrolling | Motion => 1,
             Font | Size | UiSize | Weight | Tracking | Ligatures | Height | Fallbacks
             | Smoothing => 2,
-            Cursor | ProgramBg | Confirm | Open | ToolRulesets => 3,
+            Cursor | ProgramBg | Confirm | Banner | Open | MkdirCd | ToolRulesets => 3,
             AiSource | AiUrl | AiModel | AiKey | AiRouterModel => AI_GROUP,
             Updates => UPDATES_GROUP,
         }
@@ -182,7 +186,9 @@ impl Field {
             LogLevel => "terminal.log_level",
             History => "terminal.restore_history",
             BarHistory => "terminal.history",
+            Banner => "terminal.banner",
             Open => "terminal.open_command",
+            MkdirCd => "terminal.mkdir_cd",
             ToolRulesets => "terminal.tool_rulesets",
             ProgramBg => "terminal.program_background",
             AiSource => "ai.mode",
@@ -228,7 +234,9 @@ impl Field {
             LogLevel => Text::LogTitle,
             History => Text::HistoryTitle,
             BarHistory => Text::BarHistoryTitle,
+            Banner => Text::BannerTitle,
             Open => Text::OpenTitle,
+            MkdirCd => Text::MkdirCdTitle,
             ToolRulesets => Text::ToolRulesetsTitle,
             ProgramBg => Text::ProgramBgTitle,
             AiSource => Text::AiModeTitle,
@@ -272,7 +280,9 @@ impl Field {
             LogLevel => Text::LogAbout,
             History => Text::HistoryAbout,
             BarHistory => Text::BarHistoryAbout,
+            Banner => Text::BannerAbout,
             Open => Text::OpenAbout,
+            MkdirCd => Text::MkdirCdAbout,
             ToolRulesets => Text::ToolRulesetsAbout,
             ProgramBg => Text::ProgramBgAbout,
             AiSource => Text::AiModeAbout,
@@ -327,7 +337,9 @@ impl Field {
             LogLevel => t.log_level.into(),
             History => t.restore_history.to_string(),
             BarHistory => t.history.to_string(),
+            Banner => t.banner.to_string(),
             Open => t.open_command.to_string(),
+            MkdirCd => t.mkdir_cd.to_string(),
             ToolRulesets => t.tool_rulesets.to_string(),
             ProgramBg => t.program_background.to_string(),
             AiSource => match s.ai.mode {
@@ -502,6 +514,8 @@ pub enum Target {
     PluginInstall,
     /// Opens the folder installed plugins live in.
     PluginsFolder,
+    /// Reloads bundled and disk-installed plugins.
+    PluginsRefresh,
     /// Shows or hides a plugin's details, by catalog index.
     Plugin(usize),
     PluginSwitch(usize),
@@ -808,6 +822,7 @@ impl Blitz {
             Target::File => self.open_settings_file(cx),
             Target::PluginInstall => {}
             Target::PluginsFolder => self.open_plugins_folder(cx),
+            Target::PluginsRefresh => self.reload_plugins(cx),
             Target::PluginSetting(plugin_index, setting_index) => {
                 let Some((plugin, setting)) = self.plugin_setting_at(plugin_index, setting_index)
                 else {
@@ -891,7 +906,8 @@ impl Blitz {
             }
             Target::Control(field) => match field {
                 Glass | Sounds | Motion | Vertical | LastTab | Confirm | Ligatures | Compact
-                | Topmost | Updates | History | BarHistory | Open | ToolRulesets | ProgramBg => {
+                | Topmost | Updates | History | BarHistory | Banner | Open | MkdirCd
+                | ToolRulesets | ProgramBg => {
                     let on = self.settings.value(field, &self.config.settings) == "true";
                     self.save_setting(field, Some((!on).to_string()), cx);
                 }
@@ -923,8 +939,9 @@ impl Blitz {
     /// The plugins worth managing here, with their catalog index: those that run code and those
     /// the user installed. Themes, fonts, shells, sounds and languages that come with Blitz are
     /// chosen in their own settings.
-    pub fn managed_plugins(&self) -> impl Iterator<Item = (usize, &blitz_plugins::PluginInfo)> {
-        self.shells
+    pub fn managed_plugins(&self) -> Vec<(usize, &blitz_plugins::PluginInfo)> {
+        let mut plugins: Vec<_> = self
+            .shells
             .plugins
             .iter()
             .enumerate()
@@ -934,6 +951,15 @@ impl Blitz {
                     || !plugin.settings.is_empty()
                     || !plugin.is_bundled()
             })
+            .collect();
+        plugins.sort_by(|(_, a), (_, b)| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        plugins
     }
     pub fn focus_next_setting(&mut self, back: bool) {
         let mut order = if self.settings.setup.is_some() {
@@ -969,7 +995,11 @@ impl Blitz {
             order.push(Target::Update);
         } else if self.settings.group == PLUGINS_GROUP && self.settings.query.text.trim().is_empty()
         {
-            order.extend([Target::PluginInstall, Target::PluginsFolder]);
+            order.extend([
+                Target::PluginInstall,
+                Target::PluginsFolder,
+                Target::PluginsRefresh,
+            ]);
             for (index, plugin) in self.managed_plugins() {
                 order.extend([Target::Plugin(index), Target::PluginSwitch(index)]);
                 if self.settings.open_plugins.contains(&plugin.id) {
@@ -1012,7 +1042,9 @@ impl Blitz {
                 .scroll_to_item(STEPS[0].1.len() + choice.map_or(2, |i| i + 3)),
             // The message comes first, then the install field, the heading and the plugins.
             Target::PluginInstall => self.settings.scroll.scroll_to_item(1),
-            Target::PluginsFolder => self.settings.scroll.scroll_to_item(2),
+            Target::PluginsFolder | Target::PluginsRefresh => {
+                self.settings.scroll.scroll_to_item(2)
+            }
             // The message comes first, then the Automatic updates row, then the check row.
             Target::Update => self.settings.scroll.scroll_to_item(2),
             Target::Plugin(i)
@@ -1021,7 +1053,11 @@ impl Blitz {
             | Target::PluginSetting(i, _)
             | Target::PluginSettingReset(i, _)
             | Target::PluginRemove(i) => {
-                if let Some(row) = self.managed_plugins().position(|(index, _)| index == i) {
+                if let Some(row) = self
+                    .managed_plugins()
+                    .into_iter()
+                    .position(|(index, _)| index == i)
+                {
                     self.settings.scroll.scroll_to_item(row + 3);
                 }
             }

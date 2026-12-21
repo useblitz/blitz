@@ -2,6 +2,7 @@ id = "blitz.eza"
 name = "eza"
 version = "0.23.5"
 license = "MIT OR Apache-2.0"
+icon = "eza.svg"
 description = "A modern ls with colors, icons, trees and Git status, in every new tab."
 
 # eza publishes no macOS builds, and on Windows only an x86_64 one.

@@ -26,7 +26,7 @@ pub use edit::update;
 pub use prefs::Prefs;
 pub use schema::{
     Ai, AiMode, AntiAliasing, CursorStyle, DEFAULT_FONT, DEFAULT_LANGUAGE, DEFAULT_THEME, Level,
-    Settings, Terminal, Ui, template,
+    NERD_FONT_SYMBOLS, Settings, Terminal, Ui, template,
 };
 use schema::{Raw, SPECS, Value};
 
@@ -597,6 +597,32 @@ mod tests {
     }
 
     #[test]
+    fn mkdir_cd_defaults_on_and_accepts_false() {
+        // Arrange & Act: the default and an explicit setting.
+        let disabled = parse("terminal.mkdir_cd = false").expect("parses");
+        // Assert: on by default, off when set, and on again for a bad value.
+        assert!(Settings::default().terminal.mkdir_cd);
+        assert!(disabled.problems.is_empty());
+        assert!(!disabled.settings.terminal.mkdir_cd);
+        let invalid = parse("terminal.mkdir_cd = \"yes\"").expect("valid TOML");
+        assert_eq!(invalid.problems.len(), 1);
+        assert!(invalid.settings.terminal.mkdir_cd);
+    }
+
+    #[test]
+    fn banner_defaults_on_and_accepts_false() {
+        // Arrange & Act: the default and an explicit setting.
+        let disabled = parse("terminal.banner = false").expect("parses");
+        // Assert: on by default, off when set, and on again for a bad value.
+        assert!(Settings::default().terminal.banner);
+        assert!(disabled.problems.is_empty());
+        assert!(!disabled.settings.terminal.banner);
+        let invalid = parse("terminal.banner = \"yes\"").expect("valid TOML");
+        assert_eq!(invalid.problems.len(), 1);
+        assert!(invalid.settings.terminal.banner);
+    }
+
+    #[test]
     fn tool_rulesets_default_on_and_accept_false() {
         // Arrange & Act: the default and an explicit setting.
         let disabled = parse("terminal.tool_rulesets = false").expect("parses");
@@ -701,9 +727,15 @@ mod tests {
             [
                 "terminal.font_family must not be empty; using Geist Mono",
                 "terminal.font_fallbacks must list names in quotes, such as [\"A\", \"B\"]; \
-                 using none",
+                 using Symbols Nerd Font Mono",
             ]
         );
+        assert_eq!(bad.settings.terminal.font_fallbacks, [NERD_FONT_SYMBOLS]);
+
+        // An explicit empty list turns the default fallback off.
+        let none = parse("[terminal]\nfont_fallbacks = []\n").expect("parses");
+        assert!(none.problems.is_empty());
+        assert!(none.settings.terminal.font_fallbacks.is_empty());
     }
 
     #[test]

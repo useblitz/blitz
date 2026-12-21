@@ -313,10 +313,10 @@ fn pane_key(key: &str, m: gpui::Modifiers, split: bool) -> Option<Action> {
 }
 
 fn command_bar_key(key: &str, m: gpui::Modifiers, mac: bool) -> bool {
-    key == "k"
+    key == "p"
         && !m.alt
         && if mac {
-            m.platform && !m.control && !m.shift
+            m.platform && m.shift && !m.control
         } else {
             m.control && m.shift && !m.platform
         }
@@ -1112,15 +1112,17 @@ mod tests {
             platform: true,
             ..Default::default()
         };
+        let cmd_shift = gpui::Modifiers { shift: true, ..cmd };
         let ctrl_shift = gpui::Modifiers {
             shift: true,
             ..ctrl
         };
-        assert!(command_bar_key("k", cmd, true));
-        assert!(command_bar_key("k", ctrl_shift, false));
+        assert!(command_bar_key("p", cmd_shift, true));
+        assert!(command_bar_key("p", ctrl_shift, false));
         for mac in [false, true] {
             assert!(!command_bar_key("k", ctrl, mac));
-            assert!(!command_bar_key("p", ctrl_shift, mac));
+            assert!(!command_bar_key("p", ctrl, mac));
+            assert!(!command_bar_key("k", ctrl_shift, mac));
             // Ctrl+I is Tab to a shell.
             assert!(!ask_key("i", ctrl, mac));
         }

@@ -59,9 +59,9 @@ pub(crate) enum Bar {
 }
 
 pub(super) const SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "Cmd+K"
+    "Cmd+Shift+P"
 } else {
-    "Ctrl+Shift+K"
+    "Ctrl+Shift+P"
 };
 
 fn rank(label: &str, query: &str) -> Option<usize> {

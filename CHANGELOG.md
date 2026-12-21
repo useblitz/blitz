@@ -4,6 +4,33 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Show a compact Blitz banner with the Blitz and shell versions when a new PowerShell, Nushell
+  or Xonsh tab opens (`terminal.banner`, on by default).
+- Adapt `mkdir <dir>` in PowerShell, Nushell and Xonsh to enter the created directory and
+  print a muted note naming the setting (`terminal.mkdir_cd`, on by default).
+- Support a top-level `icon` field in plugin manifests (`.svg` or `.png`) and bundle icons for
+  the `direnv`, `eza` and `hyperfine` plugins.
+- Add a refresh button beside the Plugins folder button in **Settings > Plugins** and sort
+  managed plugins alphabetically by name.
+
+### Changed
+
+- Fall back to Symbols Nerd Font Mono by default (`terminal.font_fallbacks`), so Oh My Posh,
+  Starship and other prompt themes show their icons instead of empty boxes with any terminal
+  font. It downloads once, on first use. Files that set `font_fallbacks` keep their list, and
+  `font_fallbacks = []` turns fallbacks off.
+- Change the Command Bar shortcut from `Ctrl+Shift+K` (`Cmd+K` on macOS) to `Ctrl+Shift+P`
+  (`Cmd+Shift+P` on macOS).
+
+### Fixed
+
+- Ctrl+C interrupts programs again on Windows. The session server was started in its own
+  process group, which turned Ctrl+C off for every shell it launched, and child shells now
+  clear the ignore-Ctrl+C flag before spawning. Shells already running keep ignoring it until
+  the session server restarts (close every Blitz window and tab).
+
 ### Removed
 
 - Remove the Linux-only try plugin. Its saved settings are no longer used.

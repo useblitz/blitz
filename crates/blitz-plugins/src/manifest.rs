@@ -193,6 +193,9 @@ pub struct Manifest {
     /// SPDX license expression for the plugin's own files.
     #[serde(default)]
     pub license: Option<String>,
+    /// Optional icon path relative to the plugin directory, either an SVG or PNG.
+    #[serde(default)]
+    pub icon: Option<String>,
     /// Explicit permissions requested by an executable plugin.
     #[serde(default)]
     pub permissions: Vec<Permission>,
@@ -917,6 +920,11 @@ impl Manifest {
         }
         if self.compatibility.os.is_empty() {
             return Err(ManifestError::NoOs);
+        }
+        if let Some(icon) = &self.icon
+            && (!relative(icon) || !(icon.ends_with(".svg") || icon.ends_with(".png")))
+        {
+            return Err(ManifestError::Icon(icon.clone()));
         }
         let mut seen = HashSet::new();
         for shell in &self.contributes.shells {

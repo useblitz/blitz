@@ -620,9 +620,10 @@ fn start_server(server: &Path, dir: &Path) -> io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        // No CREATE_NEW_PROCESS_GROUP: it turns Ctrl+C off for the server and every shell it
+        // starts. Without a console, the server receives no console signals anyway.
+        let flags = DETACHED_PROCESS;
         // A job that closes with the frontend would take the server along; leave it if the
         // job allows.
         command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
