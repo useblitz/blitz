@@ -6,6 +6,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 Updating ends running shells, because the session protocol changed.
 
+### Added
+
+- Drop files or folders onto a pane to type their paths, quoted for its shell.
+
 ### Changed
 
 - Send screen updates between the session server and windows in under a third of the bytes,

@@ -1,14 +1,15 @@
 use super::{Action, Blitz, Command, Context, Pixels, Point, Window};
 use crate::{
+    TabId, history,
     line::Input,
     settings::{Field, SETTINGS, Target},
 };
-use blitz_core::{Key, Mods};
+use blitz_core::{Key, Launch, Mods};
 use gpui::{
     App, Bounds, ClipboardItem, ElementInputHandler, Entity, EntityInputHandler, KeyDownEvent,
     UTF16Selection,
 };
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) fn install_input(
@@ -343,6 +344,16 @@ fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// What dropping `paths` on a shell types: each path quoted, then a space. A path holding
+/// control characters is left out, as a line break among them would run what precedes it.
+fn dropped_text(launch: &Launch, paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .filter_map(|path| path.to_str())
+        .filter(|path| !path.chars().any(char::is_control))
+        .map(|path| history::quote_path(launch, path) + " ")
+        .collect()
+}
 fn cycle_match(tabs: &[crate::Tab], back: bool) -> Option<crate::TabId> {
     let n = tabs.len();
     if n == 0 {
@@ -438,6 +449,24 @@ impl Blitz {
 
     pub fn paste_text(&mut self, text: &str) {
         self.send(paste_bytes(text, self.frame().bracketed))
+    }
+
+    /// Files or folders dropped on a pane: focuses it and pastes their paths, so nothing
+    /// runs until Enter.
+    pub fn drop_paths(
+        &mut self,
+        id: TabId,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(launch) = self.live.get(&id).map(|tab| tab.launch.clone()) else {
+            return;
+        };
+        window.activate_window();
+        self.dispatch(Action::Select(id), window, cx);
+        self.paste_text(&dropped_text(&launch, paths));
+        cx.notify();
     }
 
     pub fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -1235,6 +1264,15 @@ mod tests {
         assert!(pane_key("enter", mods(false, true, true), false).is_none());
     }
 
+    #[test]
+    fn dropped_paths_are_quoted_for_the_shell_and_never_run() {
+        let paths = ["C:\\a.txt", "C:\\My Docs", "C:\\bad\nname"].map(PathBuf::from);
+        assert_eq!(
+            dropped_text(&Launch::new("pwsh.exe"), &paths),
+            "C:\\a.txt 'C:\\My Docs' "
+        );
+        assert_eq!(dropped_text(&Launch::new("pwsh.exe"), &paths[2..]), "");
+    }
     #[test]
     fn paste_respects_shell_mode() {
         assert_eq!(paste_bytes("echo\r\nx", false), b"echo\rx");
