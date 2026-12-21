@@ -24,7 +24,7 @@ server locks that file, so close every Blitz window before rebuilding the server
 | `just run` | Build the session server and launch Blitz |
 | `just release` | Build optimized Blitz and session server binaries in `target/release/` |
 | `just dist` | Build maximum-optimization release binaries in `target/dist/` |
-| `just reset` | Start the next run like a fresh install: deletes settings, saved tabs, plugins, downloads, logs and stored keys, after asking. Quit Blitz first. `--keep-downloads` spares fonts, shells and models; `--dry-run` only lists. `BLITZ_CONFIG_DIR` and `BLITZ_DATA_DIR` choose a test profile |
+| `just fresh` | Launch Blitz temporarily like a fresh install with isolated `BLITZ_CONFIG_DIR`, `BLITZ_DATA_DIR` and `BLITZ_SERVER_DIR` under the system temp folder, removed after exit. Leaves existing user config and data untouched |
 | `just fmt` | Apply rustfmt |
 | `just test` | Run workspace tests and doctests with Cargo |
 | `just nextest` | Run cargo-nextest and doctests, as in CI |

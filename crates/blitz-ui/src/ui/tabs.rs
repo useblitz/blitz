@@ -495,15 +495,15 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
     let vertical = app.config.settings.ui.vertical_tabs && !gated;
     let compact =
         vertical && viewport - column_width(app, window) - controls_width() - DRAG_SPACE < 160.;
-    let download = if compact || app.settings.preparing {
+    let download = if app.settings.preparing {
         None
     } else {
-        super::download::view(app, window, cx)
+        super::download::ribbon_trailing(app, compact, window, cx)
     };
-    let download_width = if download.is_some() {
-        metrics.width + super::download::RIBBON_GAP
+    let download_hairline = if app.settings.preparing {
+        None
     } else {
-        0.
+        super::download::ribbon_hairline(app, window, cx)
     };
     let lead = if cfg!(target_os = "macos") && !vertical {
         78.
@@ -512,14 +512,8 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
     };
     let tabs = (!vertical && !gated && app.restored).then(|| {
         let logo_w = BUTTON + TAB_GAP;
-        let avail = (viewport
-            - lead
-            - download_width
-            - controls_width()
-            - 2. * BUTTON
-            - logo_w
-            - DRAG_SPACE)
-            .max(0.);
+        let avail =
+            (viewport - lead - controls_width() - 2. * BUTTON - logo_w - DRAG_SPACE).max(0.);
         let tabs = app.tabs();
         // Keep at least one minimum-width result beside the field.
         let limit = (avail - 2. * GUTTER - TAB_MIN.min(metrics.width) - TAB_GAP).max(BUTTON);
@@ -577,6 +571,7 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
 
     div()
         .id("ribbon")
+        .relative()
         .flex_none()
         .h(px(ribbon_height))
         .w_full()
@@ -599,6 +594,7 @@ pub fn ribbon(app: &mut Blitz, window: &mut Window, cx: &mut Context<Blitz>) -> 
         .when(cfg!(target_os = "windows"), |d| {
             d.child(window_controls(app.palette(), maximized))
         })
+        .children(download_hairline)
         .into_any_element()
 }
 

@@ -1,5 +1,6 @@
-//! One striped progress track shared by all active transfers. Each occupies a horizontal
-//! band, clipped to the outer corners. Partial fills have a straight moving edge.
+//! One striped progress hairline along the bottom edge of the ribbon, paired with a compact
+//! trailing label. When sizes are known, the hairline fills left-to-right; when mixed with
+//! indeterminate transfers, a softer full-width stripe runs behind the known progress.
 use super::{
     icons::{self, icon},
     tabs::{TAB_LINE_HEIGHT, TabMetrics},
@@ -25,8 +26,12 @@ const PERIOD: f32 = 8.;
 const STRIPE: f32 = 4.;
 /// How fast the stripes travel, in pixels per second.
 const SPEED: f32 = 16.;
-/// The room between the ribbon's track and what follows it, the window controls included.
-pub(super) const RIBBON_GAP: f32 = 12.;
+/// The room between the ribbon's compact status label and what follows it.
+pub(super) const RIBBON_GAP: f32 = 4.;
+/// Height of the compact hairline label, matching `settings_warning` and `update_ready`.
+const CONTROL_HEIGHT: f32 = 26.;
+/// Height of the full-width hairline track along the bottom edge of the ribbon.
+const HAIRLINE_HEIGHT: f32 = 2.;
 /// Checking a cached file takes a moment too; only longer work shows.
 const DELAY: Duration = Duration::from_millis(400);
 /// Straight pieces per rounded corner, enough for a smooth edge at the largest radius.
@@ -80,8 +85,13 @@ fn share(done: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| (done as f32 / total as f32).clamp(0., 1.))
 }
 
-/// The shared track, or nothing while nothing has been downloading for long.
-pub(super) fn view(app: &mut Blitz, window: &mut Window, cx: &gpui::App) -> Option<AnyElement> {
+/// Advances the animation clock and returns the active transfers and stripe shift once the
+/// delay has passed.
+fn active_state(
+    app: &mut Blitz,
+    window: &mut Window,
+    cx: &gpui::App,
+) -> Option<(Vec<Download>, f32)> {
     let downloads = current(app, cx);
     let now = Instant::now();
     if downloads.is_empty() {
@@ -97,23 +107,141 @@ pub(super) fn view(app: &mut Blitz, window: &mut Window, cx: &gpui::App) -> Opti
     if now < since + DELAY {
         return None;
     }
-    let p = app.palette();
     let shift = if reduced {
         0.
     } else {
         (now.duration_since(since).as_secs_f32() * SPEED) % PERIOD
     };
-    let title = label(app, &names(&downloads));
-    let title = if downloads.len() > 1 {
-        format!("{} · {}", downloads.len(), title).into()
+    Some((downloads, shift))
+}
+
+/// How to paint the ribbon hairline: an optional determinate share from known transfers, and
+/// whether any transfer has an unknown size (which draws a softer full-width striped track
+/// behind the determinate fill).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HairlineProgress {
+    known: Option<f32>,
+    indeterminate: bool,
+}
+
+fn hairline_progress(downloads: &[Download]) -> HairlineProgress {
+    let mut sum = 0.;
+    let mut count = 0usize;
+    let mut indeterminate = false;
+    for download in downloads {
+        match download.progress {
+            Some(p) => {
+                sum += p.clamp(0., 1.);
+                count += 1;
+            }
+            None => indeterminate = true,
+        }
+    }
+    let known = (count > 0).then(|| sum / count as f32);
+    HairlineProgress {
+        known,
+        indeterminate,
+    }
+}
+
+fn summary(app: &Blitz, downloads: &[Download]) -> SharedString {
+    let text = label(app, &names(downloads));
+    if downloads.len() > 1 {
+        format!("{} · {text}", downloads.len()).into()
     } else {
-        title
-    };
-    // As large as a tab, labelled like the active one: the shared tab metrics.
-    let metrics = TabMetrics::from_app(app);
+        text
+    }
+}
+
+fn percent_label(progress: HairlineProgress) -> Option<SharedString> {
+    progress
+        .known
+        .map(|p| format!("{}%", (p * 100.).round() as u32).into())
+}
+
+/// Compact trailing ribbon label paired with [`ribbon_hairline`].
+pub(super) fn ribbon_trailing(
+    app: &mut Blitz,
+    compact: bool,
+    window: &mut Window,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let (downloads, _) = active_state(app, window, cx)?;
+    let p = app.palette();
+    let title = summary(app, &downloads);
+    let pct = percent_label(hairline_progress(&downloads));
     Some(
-        track(p, downloads, title, shift, metrics.height, metrics)
+        div()
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
             .mr(px(RIBBON_GAP))
+            .px(px(if compact { 4. } else { 8. }))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(11.))
+            .text_color(p.muted())
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .max_w(px(220.))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(title),
+                )
+            })
+            .when_some(pct, |d, pct| {
+                d.child(div().flex_none().text_color(p.accent()).child(pct))
+            })
+            .into_any_element(),
+    )
+}
+
+/// Full-width 2 px slanted-stripe hairline along the bottom edge of the ribbon.
+pub(super) fn ribbon_hairline(
+    app: &mut Blitz,
+    window: &mut Window,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let (downloads, shift) = active_state(app, window, cx)?;
+    let p = app.palette();
+    let progress = hairline_progress(&downloads);
+    let bg_tint = p.accent().opacity(0.12);
+    let bg_stripes = p.accent().opacity(0.24);
+    let fg_tint = p.accent().opacity(0.35);
+    let fg_stripes = p.accent().opacity(0.85);
+    Some(
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(HAIRLINE_HEIGHT))
+            .bg(p.border())
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        if progress.indeterminate {
+                            let bg = Fill::band(size, 0., 1., shift, 0., size.1);
+                            paint(window, bounds, std::slice::from_ref(&bg.done), bg_tint);
+                            paint(window, bounds, &bg.stripes(), bg_stripes);
+                        }
+                        if let Some(share) = progress.known {
+                            let fg = Fill::band(size, 0., share, shift, 0., size.1);
+                            paint(window, bounds, std::slice::from_ref(&fg.done), fg_tint);
+                            paint(window, bounds, &fg.stripes(), fg_stripes);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .into_any_element(),
     )
 }
@@ -533,5 +661,34 @@ mod tests {
     fn nothing_done_paints_nothing() {
         let fill = Fill::band((WIDTH, HEIGHT), 7., 0., 0., 0., HEIGHT);
         assert!(fill.done.is_empty() && fill.stripes().is_empty());
+    }
+
+    #[test]
+    fn hairline_shows_known_progress_alongside_indeterminate_transfers() {
+        let d = |progress| Download {
+            label: SharedString::default(),
+            progress,
+        };
+        assert_eq!(
+            hairline_progress(&[d(None)]),
+            HairlineProgress {
+                known: None,
+                indeterminate: true,
+            }
+        );
+        assert_eq!(
+            hairline_progress(&[d(Some(0.25)), d(Some(0.75))]),
+            HairlineProgress {
+                known: Some(0.5),
+                indeterminate: false,
+            }
+        );
+        assert_eq!(
+            hairline_progress(&[d(None), d(Some(0.62))]),
+            HairlineProgress {
+                known: Some(0.62),
+                indeterminate: true,
+            }
+        );
     }
 }
