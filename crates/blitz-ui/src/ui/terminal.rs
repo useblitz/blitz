@@ -17,7 +17,7 @@ use std::{
 
 use blitz_core::TabId;
 use gpui::{
-    AnyElement, Bounds, ContentMask, Context, Entity, FontStyle, FontWeight, Hsla,
+    AnyElement, Bounds, ContentMask, Context, Entity, ExternalPaths, FontStyle, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, TextAlign,
     TextRun, UnderlineStyle, Window, canvas, div, fill, font, outline, point,
@@ -1542,6 +1542,10 @@ pub fn pane(
             app.ui.menu_was_open = app.menu.is_some();
         }))
         .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, _, cx| {
+            // A dragged tab or file is not the program's pointer.
+            if cx.has_active_drag() {
+                return;
+            }
             let idle = event.pressed_button.is_none() && app.menu.is_none();
             if mouse_tracking && !event.modifiers.shift && app.menu.is_none() {
                 if let Some(cell) = grid_cell_at(app, id, event.position)
@@ -1588,6 +1592,9 @@ pub fn pane(
             }
             let link = link_at(app, id, event.position);
             links::hover(app, id, link, cx);
+        }))
+        .on_drop(cx.listener(move |app, paths: &ExternalPaths, window, cx| {
+            app.drop_paths(id, paths.paths(), window, cx);
         }))
         .on_hover(cx.listener(move |app, inside: &bool, _, cx| {
             if !*inside {

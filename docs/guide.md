@@ -144,6 +144,10 @@ file manager and never run. Drag from a link to select its text. Relative paths 
 reported directory or its launch folder, and `~/` is your home folder. Compiler locations like
 `src/main.rs:12:3` open the file. Detection uses a single visible word on one row.
 
+Drop files or folders from a file manager onto a pane to type their paths there, quoted for
+its shell. Nothing runs until you press Enter. Windows does not let a window running as
+administrator accept drops from one that is not.
+
 The wheel scrolls history. A full-screen program that supports the mouse receives the wheel
 instead, and one that does not, such as `less`, receives arrow keys. Clicks and pointer movement
 reach such a program too; hold Shift to select text instead.

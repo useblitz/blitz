@@ -240,60 +240,77 @@ pub fn open_command(launch: &Launch, path: &str) -> String {
     path_command(launch, "open", path, false)
 }
 
-/// Quotes `path` after `verb` for the launch's shell, sharing the rules
-/// directory history already uses for `cd`. Command Prompt always gets a
-/// quoted path, and its `cd` also gets `/d` so another drive is switched to.
+/// `verb` and the quoted `path`. Command Prompt's `cd` also gets `/d`, so another drive
+/// is switched to.
 fn path_command(launch: &Launch, verb: &str, path: &str, switch_drive: bool) -> String {
-    let program = launch
+    let flag = if switch_drive && program(launch) == "cmd" {
+        "/d "
+    } else {
+        ""
+    };
+    format!("{verb} {flag}{}", quote_path(launch, path))
+}
+
+/// The launch's program by name, such as `pwsh` or `nu`.
+fn program(launch: &Launch) -> String {
+    launch
         .program
         .file_stem()
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match program.as_str() {
-        "cmd" => {
-            if switch_drive {
-                format!("{verb} /d \"{path}\"")
-            } else {
-                format!("{verb} \"{path}\"")
-            }
-        }
+        .unwrap_or_default()
+}
+
+/// `path` as one argument of the launch's shell, left bare where that is safe. Command
+/// Prompt always gets a quoted path.
+pub fn quote_path(launch: &Launch, path: &str) -> String {
+    match program(launch).as_str() {
+        "cmd" => format!("\"{path}\""),
         "pwsh" | "powershell" => {
             if is_simple_windows_path(path) {
-                format!("{verb} {path}")
+                path.into()
             } else {
-                format!("{verb} '{}'", path.replace('\'', "''"))
+                // PowerShell takes typographic single quotes for plain ones.
+                let mut quoted = String::from("'");
+                for c in path.chars() {
+                    if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                        quoted.push(c);
+                    }
+                    quoted.push(c);
+                }
+                quoted.push('\'');
+                quoted
             }
         }
         "nu" => {
             if is_simple_windows_path(path) {
-                format!("{verb} {path}")
+                path.into()
             } else if !path.contains('\'') {
-                format!("{verb} '{path}'")
+                format!("'{path}'")
             } else {
                 let escaped = path.replace('\\', r"\\").replace('"', r#"\""#);
-                format!("{verb} \"{escaped}\"")
+                format!("\"{escaped}\"")
             }
         }
         // Xonsh reads quoted words as Python strings, so `\n` in `C:\new` would be a newline.
         // Raw strings keep backslashes, but cannot end in one.
         "xonsh" => {
             if is_simple_windows_path(path) {
-                format!("{verb} {path}")
+                path.into()
             } else if !path.ends_with('\\') && !path.contains('\'') {
-                format!("{verb} r'{path}'")
+                format!("r'{path}'")
             } else if !path.ends_with('\\') && !path.contains('"') {
-                format!("{verb} r\"{path}\"")
+                format!("r\"{path}\"")
             } else {
                 let escaped = path.replace('\\', r"\\").replace('\'', r"\'");
-                format!("{verb} '{escaped}'")
+                format!("'{escaped}'")
             }
         }
         _ => {
             if is_simple_posix_path(path) {
-                format!("{verb} {path}")
+                path.into()
             } else {
-                format!("{verb} '{}'", path.replace('\'', r"'\''"))
+                format!("'{}'", path.replace('\'', r"'\''"))
             }
         }
     }
@@ -388,6 +405,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn powershell_doubles_typographic_quotes_too() {
+        assert_eq!(
+            quote_path(&Launch::new("pwsh"), "C:\\It\u{2019}s; calc"),
+            "'C:\\It\u{2019}\u{2019}s; calc'"
+        );
+    }
     #[test]
     fn cd_command_quotes_paths_per_shell() {
         assert_eq!(

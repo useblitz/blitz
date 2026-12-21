@@ -4,6 +4,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Drop files or folders onto a pane to type their paths, quoted for its shell.
+
 ### Fixed
 
 - Start Xonsh from a deeply nested profile folder on Windows, where it ended at once with
