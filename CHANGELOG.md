@@ -12,6 +12,7 @@ Updating ends running shells, because the session protocol changed.
   and copy only the rows that changed.
 - Draw a flood of output at a steady rate, and never let screen updates queue up behind a
   slow window.
+- Stop waking several times a second to look for work while nothing happens.
 
 ### Fixed
 
