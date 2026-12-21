@@ -47,6 +47,10 @@ use windows_sys::Win32::{
 /// Ask for the process handle and wait for startup, as the caller connects right after.
 const ELEVATE_FLAGS: u32 = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
 
+/// Built-in Administrators group SID. An elevated session server creates its endpoint
+/// directory and token owned by this group by default.
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
 /// The descriptor of an elevated server's pipe: SYSTEM, Administrators and the launching
 /// user may read and write it, and its Medium integrity label keeps a low-integrity process
 /// from writing to it. An elevated process would otherwise give the pipe its own High label
@@ -256,7 +260,7 @@ fn verify_dacl(path: &Path, kind: PrivateKind) -> io::Result<()> {
         if sid == current {
             saw_user = true;
         }
-        if !matches!(sid.as_str(), "S-1-5-18" | "S-1-5-32-544") && sid != current {
+        if !matches!(sid.as_str(), "S-1-5-18" | ADMINISTRATORS_SID) && sid != current {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("{} grants access to another account", path.display()),
@@ -516,10 +520,11 @@ fn current_user_sid() -> io::Result<String> {
     })
 }
 
-/// Whether `owner` is this user or the owner this process gives the objects it creates. An
-/// elevated administrator's objects belong to the Administrators group by default.
+/// Whether `owner` is this user, the owner this process gives the objects it creates, or the
+/// Administrators group. An elevated administrator's objects belong to the Administrators group
+/// by default, and the non-elevated frontend must still read the elevated server's token.
 fn owned_by_this_user(owner: &str) -> io::Result<bool> {
-    if owner == current_user_sid()? {
+    if owner == ADMINISTRATORS_SID || owner == current_user_sid()? {
         return Ok(true);
     }
     let default = with_process_token(|token| {
@@ -592,6 +597,14 @@ fn sid_to_string(sid: PSID) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn administrators_owner_is_accepted_from_a_non_elevated_process() -> io::Result<()> {
+        assert!(owned_by_this_user(ADMINISTRATORS_SID)?);
+        assert!(owned_by_this_user(&current_user_sid()?)?);
+        assert!(!owned_by_this_user("S-1-5-21-0-0-0-9999")?);
+        Ok(())
+    }
 
     #[test]
     fn arguments_are_quoted_for_command_line_to_argv() {
