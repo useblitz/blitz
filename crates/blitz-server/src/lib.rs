@@ -18,10 +18,10 @@ use std::{
     collections::HashMap,
     io,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::AbortHandle,
     time::Instant as TokioInstant,
 };
@@ -119,6 +119,40 @@ struct State {
     created: u64,
     clients: usize,
     served: bool,
+    /// Signalled when the last of something that keeps the server running may have gone, or
+    /// the first arrived.
+    changed: Arc<Notify>,
+}
+
+impl State {
+    fn remove(&mut self, id: SessionId) -> Option<Entry> {
+        let entry = self.sessions.remove(&id);
+        self.changed.notify_one();
+        entry
+    }
+}
+
+/// Counts one frontend for as long as its connection is served, however that ends.
+struct Connected(Shared);
+
+impl Connected {
+    fn new(state: Shared) -> Self {
+        {
+            let mut state = lock(&state);
+            state.clients += 1;
+            state.served = true;
+            state.changed.notify_one();
+        }
+        Self(state)
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0);
+        state.clients -= 1;
+        state.changed.notify_one();
+    }
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -133,10 +167,9 @@ async fn serve(options: Options) -> io::Result<()> {
         None => options.endpoint.bind()?,
     };
     let state = Shared::default();
+    let changed = lock(&state).changed.clone();
     tokio::spawn(accept(listener, state.clone(), options.client));
-    let mut idle_since: Option<Instant> = None;
     loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
         let (idle, served) = {
             let state = lock(&state);
             (
@@ -144,8 +177,9 @@ async fn serve(options: Options) -> io::Result<()> {
                 state.served,
             )
         };
+        // A change stored while this was read ends the wait below at once.
         if !idle {
-            idle_since = None;
+            changed.notified().await;
             continue;
         }
         let grace = match (served, options.client) {
@@ -154,7 +188,11 @@ async fn serve(options: Options) -> io::Result<()> {
             (true, Some(_)) => Duration::ZERO,
             (true, None) => options.idle_grace,
         };
-        if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
+        // Any change starts the grace over.
+        if tokio::time::timeout(grace, changed.notified())
+            .await
+            .is_err()
+        {
             return Ok(());
         }
     }
@@ -209,12 +247,8 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
     {
         return;
     }
-    {
-        let mut state = lock(&state);
-        diag::event(Log::ClientConnected);
-        state.clients += 1;
-        state.served = true;
-    }
+    diag::event(Log::ClientConnected);
+    let _connected = Connected::new(state.clone());
     let (out, mut outgoing) = mpsc::channel::<Outgoing>(64);
     let writing = tokio::spawn(async move {
         let mut buf = Vec::new();
@@ -265,7 +299,6 @@ async fn connection(stream: Stream, gate: Gate, state: Shared) {
         view.abort();
         detach(&state, id);
     }
-    lock(&state).clients -= 1;
 }
 
 async fn serve_slow(mut requests: mpsc::Receiver<Slow>, out: mpsc::Sender<Outgoing>) {
@@ -449,7 +482,7 @@ async fn handle(
                 view.abort();
             }
             // Dropping the session ends its shell.
-            let entry = lock(state).sessions.remove(&id);
+            let entry = lock(state).remove(id);
             drop(entry);
         }
     }
@@ -493,6 +526,7 @@ fn spawn(
     let (side_events, _) = broadcast::channel(64);
     guard.created += 1;
     let order = guard.created;
+    guard.changed.notify_one();
     guard.sessions.insert(
         id,
         Entry {
@@ -532,7 +566,7 @@ async fn pump(
     if let Some(entry) = state.sessions.get_mut(&id) {
         entry.ended = true;
         if entry.viewers == 0 {
-            state.sessions.remove(&id);
+            state.remove(id);
         }
     }
 }
@@ -568,7 +602,7 @@ fn detach(state: &Shared, id: SessionId) {
     if let Some(entry) = state.sessions.get_mut(&id) {
         entry.viewers = entry.viewers.saturating_sub(1);
         if entry.ended && entry.viewers == 0 {
-            state.sessions.remove(&id);
+            state.remove(id);
         }
     }
 }
